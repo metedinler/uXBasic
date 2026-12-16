@@ -10877,3 +10877,8 @@ reddediliyor; WASM da aynı sağlayıcı yüzeyi için fail-closed kapıda. AST/
 çalışması daha önce doğrulandı. Bu nedenle RATIONAL alt işi kapanmış sayılmadı;
 native/WASM sağlayıcı implementasyonu gerçek sonraki geliştirme olarak açık.
 
+**2026-12-16 R2-A3 güncellemesi:** `DIM values AS LIST = [...]` AST çalışma yolunda
+collection handle kaybı düzeltildi. `ExecEvalDIM`, LIST/DICT/SET metadata
+kurulduktan sonra initializer'ı yeniden değerlendirip opaque handle'ı koruyor.
+Pozitif fixture AST'de `3,20,3,20` veriyor; kaynak commit `26ddfff`.
+MIR/native/JS/WASM initializer matrisi sonraki koşuda ayrıca doğrulanacak.

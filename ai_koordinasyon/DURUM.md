@@ -4351,3 +4351,5 @@ Testler (a12f/a12g): 34 paketlik karşılaştırma cli0 tabanına göre yalnız 
 
 2026-12-16 Codex A1 JS ilerleme: JS RATIONAL_REFERENCE provider + normalize embedded runtime eklendi. run_rational_web_tests 2/2, s499 8/8, library_type_contract 47/47 PASS. Surum 0.2.1. Kalan A1: WASM/native x64 provider parity.
 2026-12-16 Codex SONUC — RATIONAL WASM gerçek yürütme: derleme başarılı; `rational_mir_ops_value.uxb` WAT/WASM/Node çıktısı `2/1`, `24/1`, `3/2`, exit 0. `run_rational_web_tests.ps1` 2/2 PASS. WASM runtime artık RATIONAL tutamaklarını pay/payda biçiminde yazıyor ve ham tamsayı girdilerini birim kesre çeviriyor. Native x64 RATIONAL provider hâlâ kontrollü fail-closed.
+2026-12-16 Codex A3: typed LIST initializer (`DIM values AS LIST = [...]`) AST
+handle koruması düzeltildi; fixture AST sonucu 3,20,3,20. Commit 26ddfff.
