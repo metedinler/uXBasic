@@ -6,7 +6,8 @@ Function UXBWasmRuntimeBridgeJs(ByRef moduleValue As MIRModule) As String
     Dim s As String
     s = ""
     s &= "(() => {" & Chr(10)
-    s &= "const objects = new Map(); const arrays = new Map(); const inlineFields = new Map(); const collections = new Map(); const iterators = new Map(); const dataItems = []; const dataLabels = new Map(); let dataCursor = 0; let iteratorLastHasValue = 0; let iteratorLastAggregateIndex = -1; let nextHandle = 1;" & Chr(10)
+    s &= "const objects = new Map(); const arrays = new Map(); const inlineFields = new Map(); const collections = new Map(); const iterators = new Map(); const rationals = new Map(); const dataItems = []; const dataLabels = new Map(); let dataCursor = 0; let iteratorLastHasValue = 0; let iteratorLastAggregateIndex = -1; let nextHandle = 1; let nextRational = 1;" & Chr(10)
+    s &= "const ratNorm=(n,d)=>{n=BigInt(n);d=BigInt(d);if(d===0n)throw new Error('RATIONAL divide by zero');if(d<0n){n=-n;d=-d;}let a=n<0n?-n:n,b=d;while(b){const t=a%b;a=b;b=t;}return [n/a,d/a];}; const ratNew=(n,d)=>{const p=ratNorm(n,d),h=nextRational++;rationals.set(h,p);return h;}; const rat=(h)=>{const p=rationals.get(h|0);if(!p)throw new Error('RATIONAL handle missing');return p;};" & Chr(10)
     s &= "const classes = new Map();" & Chr(10)
     s &= "const fields = new Map();" & Chr(10)
     ' S-142b: the language's floating text rule (16 significant digits, no padding zeros, exponent >= 2 digits);
@@ -17,7 +18,7 @@ Function UXBWasmRuntimeBridgeJs(ByRef moduleValue As MIRModule) As String
     s &= "const hashField = (v) => { let h=0x811c9dc5; for(const c of String(v).toUpperCase()){ h ^= c.charCodeAt(0); h = Math.imul(h,0x01000193); } return h|0; };" & Chr(10)
     s &= "const hostCall4 = (id,a,b,c,d) => {" & Chr(10)
     s &= "  switch(id|0) {" & Chr(10)
-    s &= "    case 1: write(a|0); return a|0; case 1000: if(globalThis.ux&&globalThis.ux.println) { globalThis.ux.println(); advanceWasmCursor('\n'); } else write((typeof process!=='undefined'&&process.platform==='win32')?'\r\n':'\n'); return 0;" & Chr(10)
+    s &= "    case 1: write(a|0); return a|0; case 170: return ratNew(BigInt(a|0),1n); case 171: return ratNew(BigInt(a|0),BigInt(b|0)); case 172: {const x=rat(a),y=rat(b);return ratNew(x[0]*y[1]+y[0]*x[1],x[1]*y[1]);} case 173: {const x=rat(a),y=rat(b);return ratNew(x[0]*y[1]-y[0]*x[1],x[1]*y[1]);} case 174: {const x=rat(a),y=rat(b);return ratNew(x[0]*y[0],x[1]*y[1]);} case 175: {const x=rat(a),y=rat(b);return ratNew(x[0]*y[1],x[1]*y[0]);} case 176: {const x=rat(a),y=rat(b);return x[0]===y[0]&&x[1]===y[1]?-1:0;} case 177: {const x=rat(a),y=rat(b);return x[0]*y[1]>y[0]*x[1]?-1:0;} case 1000: if(globalThis.ux&&globalThis.ux.println) { globalThis.ux.println(); advanceWasmCursor('\n'); } else write((typeof process!=='undefined'&&process.platform==='win32')?'\r\n':'\n'); return 0;" & Chr(10)
     ' S-776 (2026-12-12): under node the PRINT line end is the platform newline (CRLF on Windows), as on AST/MIR/native.
     s &= "    case 1001: write(' '.repeat(14-(printColumn%14))); return 0; case 1002: write(' '); return 0;" & Chr(10)
     s &= "    case 3: { const d=new Date(); return (d.getHours()*3600+d.getMinutes()*60+d.getSeconds())|0; } case 4: return (Math.random()*2147483647)|0; case 5: return a|0;" & Chr(10)
