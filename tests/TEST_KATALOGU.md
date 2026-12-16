@@ -1,6 +1,6 @@
 # uXBasic test kataloğu
 
-Üretim: `pwsh -NoProfile -File tests/uxb_test.ps1 -KatalogYenile` (2026-12-16 16:04). Elle düzenlemeyin; açıklama koşucunun `.SYNOPSIS`/ilk yorum satırından gelir.
+Üretim: `pwsh -NoProfile -File tests/uxb_test.ps1 -KatalogYenile` (2026-12-16 19:16). Elle düzenlemeyin; açıklama koşucunun `.SYNOPSIS`/ilk yorum satırından gelir.
 
 Koşu: `pwsh -NoProfile -File tests/uxb_test.ps1 -Uxb <exe> [-Paket ...] [-Haric ...] [-Aralik 1-20] [-Paralel N] [-Zorla]` — sonuçlar `reports/test_son_durum.md`.
 
@@ -139,7 +139,7 @@ Toplam 233 klasör; koşuculu 93.
 | 129 | r2_len_array | `run_tests.ps1` | Compiler | 5 | 0 |  |
 | 130 | r2_len_selectors | `run_probe.ps1` |  | 2 | 0 |  |
 | 131 | r2_numeric_surface | `run_r2_numeric_surface_tests.ps1` | Compiler | 4 | 0 |  |
-| 132 | r2_option_result | `run_frontend_tests.ps1` | Compiler | 15 | 0 |  |
+| 132 | r2_option_result | `run_frontend_tests.ps1` | Compiler | 17 | 0 |  |
 | 133 | r2_ptr_ref | `run_inline_field_backend_tests.ps1` | Compiler | 27 | 0 |  |
 | 134 | r2_record_return | `run_tests.ps1` | Compiler | 17 | 0 |  |
 | 135 | r2_recursive_type | `run_tests.ps1` | Uxb | 9 | 0 |  |

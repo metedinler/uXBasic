@@ -1,5 +1,13 @@
 # uXBasic çalışma durumu
 
+## 2026-12-16 — R2-A6 ISTYPE OPTION/RESULT (DOĞRULANDI)
+
+`ISTYPE(value, OPTION)` ve `ISTYPE(outcome, RESULT)` artık erken tip çıkarımında
+tip adını çalışma zamanı sembolü gibi çözmeden BOOLEAN üretir. Yeni iki fixture
+ile OPTION/RESULT paketi **17/17 PASS**; `tests/test_katalogu.json` ve
+`TEST_KATALOGU.md` yeniden üretildi. Tagged Some/Ok/Err taşıyıcı uygulaması
+ayrı açık iştir.
+
 ## 2026-12-10 — S-539 namespace/module qualified array AST parity (DOĞRULANDI)
 
 Candidate `uxb_x64.new.exe` ile `namespace_shared_vars.uxb` AST yürütmesi

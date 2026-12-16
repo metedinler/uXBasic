@@ -20,5 +20,7 @@ $out=@(& $Compiler run (Join-Path $PSScriptRoot 'neg_result_implicit_ok.uxb') '-
 $out=@(& $Compiler run (Join-Path $PSScriptRoot 'neg_option_implicit_some.uxb') '--interpreter-backend' AST 2>&1);Check 'OPTION_IMPLICIT_SOME_REJECTS' ($LASTEXITCODE -ne 0 -and (($out -join "`n") -match 'TYPE_I32.*TYPE_OPTION')) (($out -join ' | '))
 $out=@(& $Compiler run (Join-Path $PSScriptRoot 'nested_option.uxb') '--interpreter-backend' AST 2>&1);Check 'NESTED_OPTION' ($LASTEXITCODE -eq 0 -and (($out -join "`n") -match '(?m)^-1$')) (($out -join ' | '))
 $out=@(& $Compiler run (Join-Path $PSScriptRoot 'nested_result.uxb') '--interpreter-backend' AST 2>&1);Check 'NESTED_RESULT' ($LASTEXITCODE -eq 0 -and (($out -join "`n") -match '(?m)^-1$')) (($out -join ' | '))
+$out=@(& $Compiler run (Join-Path $PSScriptRoot 'istype_option.uxb') '--interpreter-backend' AST 2>&1);Check 'ISTYPE_OPTION' ($LASTEXITCODE -eq 0 -and (($out -join "`n") -match '(?m)^-1$')) (($out -join ' | '))
+$out=@(& $Compiler run (Join-Path $PSScriptRoot 'istype_result.uxb') '--interpreter-backend' AST 2>&1);Check 'ISTYPE_RESULT' ($LASTEXITCODE -eq 0 -and (($out -join "`n") -match '(?m)^-1$')) (($out -join ' | '))
 Write-Host "Toplam: $($pass+$fail) PASS: $pass FAIL: $fail"; if($fail){exit 1}
 exit 0
