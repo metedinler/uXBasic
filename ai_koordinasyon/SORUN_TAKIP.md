@@ -10996,3 +10996,12 @@ görülmesi tasarımdaki paylaşılmış-owner davranışıyla eşleşti: AST/MI
 çıktı `2,2,2,2`, WASM koşucusu **10/10 PASS**. Bu kanıt bağımsız CLONE değildir;
 deep-copy yüzeyi ayrıca açık bırakılmıştır.
 
+## 2026-12-16 — D-063 CLONE fail-closed checkpoint
+
+R2 D-063 açık bağımsız koleksiyon kopyası için belgede tanımlanan `CLONE(x)` çağrısı
+henüz çekirdek/provider yüzeyi olarak uygulanmış değil. `tests/r2_collection_literals/
+neg_collection_clone_unsupported.uxb` eklendi; mevcut derleyici bunu sessizce aliaslamak
+yerine `UXB_UNDEFINED_ROUTINE` ile reddediyor. Bu, özellik tamamlandı kanıtı değildir;
+S-146/CLONE uygulaması için açık negatif kapıdır ve provider sözleşmesi netleşene kadar
+fail-closed korunacaktır.
+
