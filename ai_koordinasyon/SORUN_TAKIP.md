@@ -10404,6 +10404,7 @@ eklenmeli (şu an `AST MIR x64 AST-x64`).
 (4) anlam geçitlerinin bildirim/kayıt/sabit/rutin aramaları her atamada tüm AST'yi geziyordu → `semantic/ast_name_index.fbs` ad dizini (gruplar 0–8; 5 TYPE, 6 SUB, 7 ENUM, 8 eski INTERFACE yeni), kullananlar `semantic_value_copy.fbs`, `semantic_field_init.fbs`, `parser_stmt_dispatch.fbs`, `type_infer_expr.fbs`, `layout_type_table.fbs`; `semantic_task_isolation.fbs` rutin/sınıf/DECLARE listeleri (`StiListsBuild`). (5) `symbols/symbol_table.fbs` `UXBStep3SymbolFindExact` türsüz ("her tür") sorguda doğrusal taramaya düşüyordu; Step5 tür olguları her adlı düğüm için soruyordu (2048 yerel: `.s9_tip_yer` 9,7 sn) → her sembol ayrıca ayrılmış `!"\001ANY"` türüyle, yalnız yoksa eklenir (en küçük sıra = eski taramanın yanıtı); `UXBStep3SymbolFindExactLinear` kaldırıldı. (6) `semantic/type_binding.fbs` `VarBindingFindByName` her bildirimde tüm bağlamaları tarıyordu (`.t2_bildirim` 4,2 sn) → açık adresli ad→sıra tablosu (`VarBindingHashPut`, ilk bağlama kazanır). (7) `hir_ast_bridge.fbs` `HIRAstChildAt` türü iki kez normalleştiriyordu, `HIRAstChildCount`/`FindChildByKind` ve `hir_scope_bridge.fbs` kapsam haritası çocukları `ChildAt(i)` ile her seferinde baştan yürüyordu → liste düğümlerinde kardeş zinciri tek geçişte.
 Ölçüm (`tests/compiler_consolidation/large_local_frame.uxb`, 2048 yerel, `-exx` aday, eşzamanlı yük altında): ANLAM 41 sn (a12x öncesi c1024) / 15,4 sn (a13e) → 5,3 sn (a13g); `fb_StrUcase2` profil payı %25 → %3. Ölçek: 1024→4096 yerel ANLAM 4,3→19,3 sn, MIR 1,1→4,1 sn, SOZCUK 1,0→3,1 sn (artık doğrusala yakın). Regresyon: a13c tam kv_kapanis 790/790; a13g tam kv_kapanis **790/790**. HIR çocuk yürüyüşü düzeltmesi a13h/a13i adaylarında (tam kv sırada).
 **Kalan (sabit katsayı, karesel değil):** HIR köprüsü aynı koşuda 2–3 kez kuruluyor (`HIRSemanticAnalyze`, düzenleyici `hir_bridge`, `UXBSemanticStep5Run`); sözcük çözücü karakter başına `Mid`/`ByVal String`; MIR yorumlayıcı `UXBMIRInterpFindVar` doğrusal (ayrı ölçülecek).
+**2026-12-16 öğleden sonra (Claude):** (8) `parser_shared.fbs` `ParserFindTokenOffsetByLineCol` kaynak konumu olmayan her düğüm için bütün belirteçleri tarıyordu → `ParserBackfillAstSourceOffsets` süresince (satır,sütun)→ilk belirteç karması (AYRISTIRMA 1,4→1,0 sn, 47 KB program). (9) MIR yorumlayıcı değişkenlerine `nameHash` (FNV-1a) eklendi; `FindVar`/`FindCurrentVar` önce sayıyı karşılaştırır (SON 21→8,5 sn). (10) `main_program_entry.fbs` MIR aşamasına alt işaretler (`.m1_kur`, `.m2_iyilestir`, `.m3_json`, `.m4_dogrula`, `.m5_kanonik`). Ölçüm (a13l, `-e mir`, 2048 yerel, yük altında): `.m1_kur` 13,7 sn (`MIRBuildModuleFromAST`), `.m5_kanonik` 20,6 sn (`UXBSemanticMIRToCanonicalMIR`: rutin başına yerel × parametre `UCase` karşılaştırması ve talimat başına kayıt kopyası görülüyor), kalan ~8 sn kanonik JSON + `AfterMir`. **Sıradaki iş:** bu iki işlevdeki karesel aramalar (aynı ad dizini yöntemi). Adaylar a13j/a13k/a13l; tam kv a13i sürüyor.
 
 ## S-767 — `--error-summary-json-out` / `diagnostics/error_summary.json` kabul ediliyordu ama hiçbir kod yazmıyordu (seçenek etkisizdi)
 **Bulundu:** 2026-12-11 (Claude, S-759 artefakt sözleşmesi ölçülürken) · **Durum:** `YAPILDI` · Önceden de vardı (yol `main_output_contract_bridge.fbs:219`'da tanımlı, CLI kaydı `items(133)` "dosya oluşacak, JSON okunacak, schema/status denetlenecek" diyor; dosya hiçbir koşuda oluşmuyordu).
@@ -11053,3 +11054,14 @@ korunuyor. Deklarasyonların AST ve semantic çalıştırması başarılı (`OPT
 `RESULT_DECL`), eksik RESULT hata tipi frontend'de reddediliyor; frontend testi
 **3/3 PASS**. SOME/OK/NONE variant değerleri, MATCH ve backend payload ABI henüz
 uygulanmadı; bu nedenle A6/BIS nullable sistemi açık kalıyor.
+## 2026-12-16 — BIS COBOL/BIGINIT karar düzeltmesi ve OPTION class layout açığı
+
+Mete açıklamasıyla netleştirildi: COBOL komutları uXBasic lexer/parser yüzeyine
+eklenmeyecek; UX-COBOL ayrı frontend kalacak. Buna karşılık COBOL uyumluluk kayıt
+tipi/type-system profili ve `BIGINIT` exact numeric/provider sözleşmesi BIS planında
+korunacak ve bağımlılık sırası geldiğinde uygulanacak.
+
+Ek ölçüm: OPTION/RESULT generic parser DIM/FUNCTION semantic taşıyıcısında çalışıyor;
+CLASS field/property layout registration hâlâ `unknown type: OPTION` veriyor. Bu
+başarısızlık gizlenmedi; CLASS/TYPE layout registry entegrasyonu ayrı açık iş olarak
+korundu.

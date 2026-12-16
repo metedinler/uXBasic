@@ -40,6 +40,12 @@ eşler.
   Bu R2 native layout kararlarıyla çelişmez, fakat aynı fixture'ın native ve wire
   olarak yanlış paylaşılmaması gerekir.
 - UX-COBOL ayrı frontend'dir; uXBasic lexer'ına COBOL keyword'leri eklenmeyecek.
+  Mete'nin netleştirmesiyle COBOL uyumluluk kayıt/decimal profili type-system ve
+  ortak codec/provider sözleşmesinde yer alacak; COBOL komutları yine ayrı frontend
+  grammar'ında kalacak.
+- `BIGINIT` hedefi kaldırılmadı: BIGI/BIGF/BIGD/BALL ve ileride COBOL exact decimal
+  profilleri ortak typed numeric/provider girişinden kurulacak; yeni public grammar
+  veya ayrı DLL, mevcut provider envanteri ve P2/P3 kanıtından önce açılmayacak.
 - TABLE/STREAM/closure hedef sözdizimleri BIS'te örnek/öneridir; çalışan kod gibi
   belgelenmeyecek. Her biri önce capability ve fail-closed fixture ile açılacak.
 
