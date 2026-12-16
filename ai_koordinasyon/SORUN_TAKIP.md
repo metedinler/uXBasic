@@ -10932,3 +10932,8 @@ implicit assignment testleri AST/MIR/x64/JS yüzeylerinde başarılı.
 **2026-12-16 library/RATIONAL regresyonu:** `run_library_type_tests.ps1`
 **47 PASS, 0 FAIL**. RATIONAL transfer, arithmetic, lifecycle, provider gates,
 managed target matrix ve B3 ownership/drop testleri başarılı.
+**2026-12-16 DATA/READ/RESTORE parity:** AST/MIR/JS pozitif akış `10,20`;
+native x64 ve WASM pozitif çıkış 0. Native/WASM exhausted-read ve unknown
+RESTORE negatifleri çıkış 1 ile geçti. Mevcut bilinen boşluk: semantic negative
+`DATA` exhausted READ kaynağı hâlâ kabul ediyor; runtime fail-closed davranışı
+var, compile-time ret kapısı ayrı açık iş olarak tutuluyor.
