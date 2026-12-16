@@ -5,6 +5,15 @@ Bu dosya her oturum sonunda güncellenir (en yeni kayıt en üstte). Kurallar:
 
 ---
 
+## 2026-12-16 — Codex: ISNONE OPTION semantic gate — bildirim
+
+`ISNONE(value)` artık `OPTION OF I32 = NONE` fixture’ında semantic/runtime
+koşusunda true (`-1`) olarak doğrulandı. `tests/r2_option_result` **10/10 PASS**.
+`Some/Ok/Err` tagged constructor/provider davranışı henüz uygulanmadı; bilinmeyen
+constructor mevcut fail-closed undefined-routine tanısı veriyor.
+
+---
+
 ## 2026-12-16 — Codex: RESULT NONE positive gate — bildirim
 
 `RESULT OF I32, STRING` için `NONE` ataması da doğrulandı. OPTION/RESULT koşucusu

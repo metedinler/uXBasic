@@ -13,6 +13,7 @@ $out=@(& $Compiler run (Join-Path $PSScriptRoot 'neg_result_unknown_error.uxb') 
 $out=@(& $Compiler run (Join-Path $PSScriptRoot 'member_layout.uxb') '--interpreter-backend' AST 2>&1);Check 'OPTION_RESULT_MEMBER_LAYOUT' ($LASTEXITCODE -eq 0) (($out -join ' | '))
 $out=@(& $Compiler run (Join-Path $PSScriptRoot 'option_none_assignment.uxb') '--interpreter-backend' AST 2>&1);Check 'OPTION_NONE_ASSIGNMENT' ($LASTEXITCODE -eq 0 -and (($out -join "`n") -match 'OPTION_NONE_OK')) (($out -join ' | '))
 $out=@(& $Compiler run (Join-Path $PSScriptRoot 'result_none_assignment.uxb') '--interpreter-backend' AST 2>&1);Check 'RESULT_NONE_ASSIGNMENT' ($LASTEXITCODE -eq 0 -and (($out -join "`n") -match 'RESULT_NONE_OK')) (($out -join ' | '))
+$out=@(& $Compiler run (Join-Path $PSScriptRoot 'isnone_option.uxb') '--interpreter-backend' AST 2>&1);Check 'ISNONE_OPTION' ($LASTEXITCODE -eq 0 -and (($out -join "`n") -match '(?m)^-1$')) (($out -join ' | '))
 $out=@(& $Compiler run (Join-Path $PSScriptRoot 'neg_option_string_assignment.uxb') '--interpreter-backend' AST 2>&1);Check 'OPTION_STRING_ASSIGNMENT_REJECTS' ($LASTEXITCODE -ne 0 -and (($out -join "`n") -match 'TYPE_STRING.*TYPE_OPTION')) (($out -join ' | '))
 Write-Host "Toplam: $($pass+$fail) PASS: $pass FAIL: $fail"; if($fail){exit 1}
 exit 0

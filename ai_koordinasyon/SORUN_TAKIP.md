@@ -1,5 +1,11 @@
 # uXBasic Sorun Takip Defteri
 
+## 2026-12-16 — R2-A6 ISNONE(OPTION) (KAPANDI: semantic gate)
+
+`ISNONE` typed OPTION üzerinde `NONE` durumunu doğru bildiriyor; fixture çıktısı
+FreeBASIC true değeri `-1`, koşucu 10/10 PASS. Tagged constructor/provider
+semantiği (`Some/Ok/Err`) ayrı açık R2/BIS işidir.
+
 ## 2026-12-16 — R2-A6 RESULT NONE assignment (KAPANDI: type gate)
 
 `RESULT OF I32, STRING = NONE` pozitif fixture ile doğrulandı; OPTION/RESULT
