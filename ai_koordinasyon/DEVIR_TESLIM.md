@@ -5,6 +5,14 @@ Bu dosya her oturum sonunda güncellenir (en yeni kayıt en üstte). Kurallar:
 
 ---
 
+## 2026-12-16 — Codex: no implicit RESULT Ok gate — bildirim
+
+R2 D30-20 kararını koruyan negatif fixture eklendi: çıplak `0` değeri `RESULT OF
+I32, STRING` değişkenine atanamıyor; otomatik `Ok(0)` üretilmiyor. OPTION/RESULT
+koşucusu **12/12 PASS**.
+
+---
+
 ## 2026-12-16 — Codex: ISNONE RESULT semantic gate — bildirim
 
 `ISNONE(outcome)` için `RESULT OF I32, STRING = NONE` fixture’ı eklendi ve

@@ -1,5 +1,10 @@
 # uXBasic Sorun Takip Defteri
 
+## 2026-12-16 — R2 D30-20 implicit RESULT Ok reddi (KAPANDI: type gate)
+
+`RESULT OF I32, STRING = 0` artık negatif fixture ile reddediliyor; derleyici
+örtük `Ok(0)` oluşturmuyor. OPTION/RESULT paketi 12/12 PASS.
+
 ## 2026-12-16 — R2-A6 ISNONE(RESULT) (KAPANDI: semantic gate)
 
 `RESULT OF I32, STRING` için `NONE` durumu `ISNONE` ile doğru bildiriliyor;

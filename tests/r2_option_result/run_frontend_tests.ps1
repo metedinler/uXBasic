@@ -16,5 +16,6 @@ $out=@(& $Compiler run (Join-Path $PSScriptRoot 'result_none_assignment.uxb') '-
 $out=@(& $Compiler run (Join-Path $PSScriptRoot 'isnone_option.uxb') '--interpreter-backend' AST 2>&1);Check 'ISNONE_OPTION' ($LASTEXITCODE -eq 0 -and (($out -join "`n") -match '(?m)^-1$')) (($out -join ' | '))
 $out=@(& $Compiler run (Join-Path $PSScriptRoot 'isnone_result.uxb') '--interpreter-backend' AST 2>&1);Check 'ISNONE_RESULT' ($LASTEXITCODE -eq 0 -and (($out -join "`n") -match '(?m)^-1$')) (($out -join ' | '))
 $out=@(& $Compiler run (Join-Path $PSScriptRoot 'neg_option_string_assignment.uxb') '--interpreter-backend' AST 2>&1);Check 'OPTION_STRING_ASSIGNMENT_REJECTS' ($LASTEXITCODE -ne 0 -and (($out -join "`n") -match 'TYPE_STRING.*TYPE_OPTION')) (($out -join ' | '))
+$out=@(& $Compiler run (Join-Path $PSScriptRoot 'neg_result_implicit_ok.uxb') '--interpreter-backend' AST 2>&1);Check 'RESULT_IMPLICIT_OK_REJECTS' ($LASTEXITCODE -ne 0 -and (($out -join "`n") -match 'TYPE_I32.*TYPE_RESULT')) (($out -join ' | '))
 Write-Host "Toplam: $($pass+$fail) PASS: $pass FAIL: $fail"; if($fail){exit 1}
 exit 0
