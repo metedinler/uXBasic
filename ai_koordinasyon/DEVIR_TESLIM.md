@@ -5,6 +5,14 @@ Bu dosya her oturum sonunda güncellenir (en yeni kayıt en üstte). Kurallar:
 
 ---
 
+## 2026-12-16 — Codex: recursive RESULT TypeRef checkpoint — bildirim
+
+`RESULT OF OPTION OF I32, RESULT OF STRING, I32` nested success/error TypeRef’i
+doğru ayrıştırılıyor ve `NONE` semantic gate’inden geçiyor. Aday binary ile
+OPTION/RESULT koşucusu **15/15 PASS**.
+
+---
+
 ## 2026-12-16 — Codex: recursive OPTION TypeRef checkpoint — bildirim
 
 `ParserTryParseOptionResultOf` recursive hale getirildi; `OPTION OF OPTION OF

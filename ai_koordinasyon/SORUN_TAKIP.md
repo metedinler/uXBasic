@@ -1,5 +1,10 @@
 # uXBasic Sorun Takip Defteri
 
+## 2026-12-16 — R2-A6 recursive RESULT TypeRef (KAPANDI: parser/semantic)
+
+Nested RESULT success/error TypeRef fixture’ı başarılı; OPTION/RESULT paketi
+15/15 PASS. Tagged runtime/provider uygulaması ayrı açık iştir.
+
 ## 2026-12-16 — R2-A6 recursive OPTION TypeRef (KAPANDI: parser/semantic)
 
 Nested `OPTION OF OPTION OF I32` fixture’ı artık başarılı; önceki parser hatası
