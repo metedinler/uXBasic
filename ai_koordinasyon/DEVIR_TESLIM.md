@@ -5,6 +5,15 @@ Bu dosya her oturum sonunda güncellenir (en yeni kayıt en üstte). Kurallar:
 
 ---
 
+## 2026-12-16 — Codex: generic TypeBinding accessor checkpoint — bildirim
+
+Provider-facing read-only accessors `TypeBindingGenericValueType` ve
+`TypeBindingGenericErrorType` eklendi. Aday binary yeniden derlendi (FreeBASIC
+compile/link exit 0; packaging imza politikası uyarısı) ve OPTION/RESULT paketi
+**13/13 PASS**.
+
+---
+
 ## 2026-12-16 — Codex: generic TypeBinding metadata checkpoint — bildirim
 
 `OPTION OF T` ve `RESULT OF T,E` artık tek global OPTION/RESULT binding’ine

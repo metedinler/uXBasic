@@ -1,5 +1,11 @@
 # uXBasic Sorun Takip Defteri
 
+## 2026-12-16 — Generic TypeBinding provider API (KISMİ KAPANDI)
+
+Tagged provider’ın TypeBinding dizisine doğrudan bağlanmaması için generic
+payload/error read-only accessor’ları eklendi. Aday binary ile 13/13 test geçti;
+runtime constructor/provider uygulaması açık kaldı.
+
 ## 2026-12-16 — R2-A6 generic TypeBinding metadata (KISMİ KAPANDI)
 
 Generic OPTION/RESULT TypeRef adları artık binding kaydında korunuyor; carrier
