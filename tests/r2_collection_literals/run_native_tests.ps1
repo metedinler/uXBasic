@@ -1,0 +1,24 @@
+param([string]$Compiler = '.\bin\uxb.exe')
+$ErrorActionPreference = 'Continue'
+$root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$workspace = Resolve-Path (Join-Path $root '..\..')
+$cases = @(
+  @{ Name='LIST'; File='list_literal_basic.uxb'; Expected='3' },
+  @{ Name='DICT'; File='dict_literal_basic.uxb'; Expected='2' },
+  @{ Name='SET'; File='set_literal_basic.uxb'; Expected='2' }
+)
+$pass = 0; $fail = 0
+foreach($c in $cases) {
+  $runId = 'r2_collection_' + $c.Name.ToLowerInvariant() + '_native'
+  $exe = Join-Path $workspace ("build\{0}\exe\x64_build\program.exe" -f $runId)
+  if(Test-Path $exe) { Remove-Item $exe -Force }
+  & $Compiler bld (Join-Path $root $c.File) --quiet --run-id $runId 2>&1 | Out-Null
+  $code = $LASTEXITCODE
+  if($code -eq 0 -and (Test-Path $exe)) {
+    $text = (& $exe 2>&1 | Out-String)
+    if($LASTEXITCODE -eq 0 -and $text -match [regex]::Escape($c.Expected)) { $pass++; Write-Host "PASS native $($c.Name)" }
+    else { $fail++; Write-Host "FAIL native $($c.Name) output=$($text.Trim())" }
+  } else { $fail++; Write-Host "FAIL native $($c.Name) build=$code" }
+}
+Write-Host "Toplam: $($pass + $fail) PASS: $pass FAIL: $fail"
+if($fail -ne 0) { exit 1 }

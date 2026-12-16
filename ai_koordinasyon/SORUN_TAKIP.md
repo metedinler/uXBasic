@@ -10942,3 +10942,9 @@ etiketsiz DATA akışında toplam DATA öğesi READ hedeflerinden azsa derleme
 kapısını kapatıyor (`DATA stream exhausted at compile time`). Runtime ve
 backend negatifleri korunuyor; `run_tests.ps1` compile/runtime tanısını PASS
 olarak raporluyor. Önceki compile-time known-gap kapandı.
+**2026-12-16 R2-A3 backend checkpoint’i:** Yeni native ve WASM koşucuları
+`tests/r2_collection_literals/run_native_tests.ps1` ve
+`run_wasm_tests.ps1` ile LIST/DICT/SET literal gerçek yürütmelerini doğruladı:
+native **3/3 PASS**, WASM **3/3 PASS**. Ana koşucu ile birlikte katalog kapsamı
+19 pozitif/4 negatif hücreye çıkarıldı; koleksiyon ownership/copy sözleşmesi
+ayrı açık karardır.
