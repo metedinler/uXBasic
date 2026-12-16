@@ -10859,3 +10859,11 @@ runtime `BigInt(value)` yoluna giriyor. `tests/validation` tüm yolları
 ile ENUM negatif testi dahil. S-760 ve S-778 için kalan gerçek parity açığı
 kalmadı.
 
+## 2026-12-16 — RATIONAL native/WASM parity ölçümü
+
+`rational_mir_ops_value.uxb` native x64 çalıştırmasında sağlayıcı kapısı
+`UXB_LIBTYPE_PROVIDER_UNAVAILABLE: ... NATIVE: RATIONAL` ile kontrollü olarak
+reddediliyor; WASM da aynı sağlayıcı yüzeyi için fail-closed kapıda. AST/MIR/JS
+çalışması daha önce doğrulandı. Bu nedenle RATIONAL alt işi kapanmış sayılmadı;
+native/WASM sağlayıcı implementasyonu gerçek sonraki geliştirme olarak açık.
+
