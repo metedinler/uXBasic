@@ -1,4 +1,5 @@
 #include once "layout_shared_core.fbs"
+#include once "../ast_name_index.fbs"
 
 #include once "../library_type_contract.fbs"
 #include once "../library_type_manifest_io.fbs"
@@ -293,12 +294,40 @@ Private Function ResolveTypeLayout(ByRef ps As ParseState, ByRef rawTypeName As 
     End If
     If normalizedTypeName = "PTR" Then normalizedTypeName = "POINTER"
     If normalizedTypeName = "BIGI" Then normalizedTypeName = "BIGINT"
+
+    ' R2-A6/BIS: OPTION OF T and RESULT OF T,E carry their payload/error
+    ' type roles in the AST, but the public object layout is an opaque managed
+    ' handle until the runtime provider is selected.  Keep member/property
+    ' layout registration consistent with DIM and parameter declarations.
+    If normalizedTypeName = "OPTION" Or normalizedTypeName = "RESULT" _
+        Or Left(normalizedTypeName, 10) = "OPTION OF " Or Left(normalizedTypeName, 10) = "RESULT OF " Then
+        sizeOut = 8
+        alignOut = 8
+        Return 1
+    End If
+
     If UXBStep3GenericCollectionFamily(normalizedTypeName) <> "" Then normalizedTypeName = UXBStep3GenericCollectionFamily(normalizedTypeName)
 
     ' ENUM names retain nominal identity, while storage follows their integer base.
     ' SIZEOF also runs while parsing, before the semantic binding registry exists.
-    For enumNode As Integer = 0 To ps.ast.count - 1
-        If UCase(ps.ast.nodes(enumNode).kind) <> "ENUM_STMT" Or UCase(ps.ast.nodes(enumNode).value) <> normalizedTypeName Then Continue For
+    ' S-766: her DIM'in turu icin butun AST iki kez (ENUM, INTERFACE) UCase ile taraniyordu; 2048 yerelli islevde
+    ' .s9 11 sn. Adaylar ad dizininden (grup 7 ENUM_STMT; grup 4 INTERFACE_STMT + grup 8 INTERFACE) gelir, kaynak
+    ' sirasiyla ve asagidaki ayni kosullarla denetlenir: sonuc eski taramayla birebir ayni. Dizin kullanilamazsa
+    ' eski tarama.
+    Dim useNameIdx As Integer = UXBAstNameIndexEnsure(ps)
+    Dim enumEntry As Integer = -1
+    If useNameIdx <> 0 Then enumEntry = UXBAstNameIndexFirst(7, normalizedTypeName)
+    Dim enumNode As Integer = -1
+    Do
+        If useNameIdx <> 0 Then
+            If enumEntry = -1 Then Exit Do
+            enumNode = UXBAstNameIndexNode(enumEntry)
+            enumEntry = UXBAstNameIndexNext(enumEntry)
+        Else
+            enumNode += 1
+            If enumNode >= ps.ast.count Then Exit Do
+        End If
+        If UCase(ps.ast.nodes(enumNode).kind) <> "ENUM_STMT" Or UCase(ps.ast.nodes(enumNode).value) <> normalizedTypeName Then Continue Do
         Dim enumBaseType As String = "I32"
         Dim enumChild As Integer = ps.ast.nodes(enumNode).firstChild
         Do While enumChild <> -1
@@ -306,7 +335,7 @@ Private Function ResolveTypeLayout(ByRef ps As ParseState, ByRef rawTypeName As 
             enumChild = ps.ast.nodes(enumChild).nextSibling
         Loop
         If IsBuiltinLayoutType(enumBaseType, sizeOut, alignOut) <> 0 Then Return 1
-    Next enumNode
+    Loop
 
     If IsBuiltinLayoutType(normalizedTypeName, builtinSize, builtinAlign) Then
         sizeOut = builtinSize
@@ -324,14 +353,32 @@ Private Function ResolveTypeLayout(ByRef ps As ParseState, ByRef rawTypeName As 
     Dim interfaceNode As Integer
     interfaceNode = -1
     Dim astI As Integer
-    For astI = 0 To ps.ast.count - 1
-        If UCase(Trim(ps.ast.nodes(astI).kind)) = "INTERFACE" Or UCase(Trim(ps.ast.nodes(astI).kind)) = "INTERFACE_STMT" Then
-            If UCase(Trim(ps.ast.nodes(astI).value)) = normalizedTypeName Then
-                interfaceNode = astI
-                Exit For
+    If useNameIdx <> 0 Then
+        ' iki grubun ilk gecerli adaylarinin kucugu = eski taramanin ilk eslesmesi
+        Dim ifGrp As Integer
+        For ifGrp = 0 To 1
+            Dim ifEntry As Integer = UXBAstNameIndexFirst(IIf(ifGrp = 0, 4, 8), normalizedTypeName)
+            Do While ifEntry <> -1
+                astI = UXBAstNameIndexNode(ifEntry)
+                ifEntry = UXBAstNameIndexNext(ifEntry)
+                If UCase(Trim(ps.ast.nodes(astI).kind)) = "INTERFACE" Or UCase(Trim(ps.ast.nodes(astI).kind)) = "INTERFACE_STMT" Then
+                    If UCase(Trim(ps.ast.nodes(astI).value)) = normalizedTypeName Then
+                        If interfaceNode = -1 OrElse astI < interfaceNode Then interfaceNode = astI
+                        Exit Do
+                    End If
+                End If
+            Loop
+        Next ifGrp
+    Else
+        For astI = 0 To ps.ast.count - 1
+            If UCase(Trim(ps.ast.nodes(astI).kind)) = "INTERFACE" Or UCase(Trim(ps.ast.nodes(astI).kind)) = "INTERFACE_STMT" Then
+                If UCase(Trim(ps.ast.nodes(astI).value)) = normalizedTypeName Then
+                    interfaceNode = astI
+                    Exit For
+                End If
             End If
-        End If
-    Next astI
+        Next astI
+    End If
     If interfaceNode <> -1 Then
         sizeOut = 8
         alignOut = 8

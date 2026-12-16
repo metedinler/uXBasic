@@ -1,5 +1,13 @@
 # uXBasic Sorun Takip Defteri
 
+## 2026-12-16 — R2-A6/BIS OPTION/RESULT CLASS üye layout (KAPANDI: frontend/layout)
+
+`OPTION OF T` ve `RESULT OF T,E` alan/property bildirimi artık parser’ın
+kanonik OPTION/RESULT taşıyıcısını layout resolver’da da tanıyor; 8 baytlık
+opaque managed slot ile sınıf yerleşimi tamamlanıyor. `tests/r2_option_result`
+4/4 PASS. Bu kayıt yalnızca frontend/layout kapsamındadır; SOME/OK/ERR runtime
+provider ve exact/COBOL uyumluluk kararları açık BIS maddeleridir.
+
 ## 2026-12-10 — S-539 namespace/module qualified array (DOĞRULAMA KAPANDI)
 
 Nitelikli `sayac.kutu(i)` dizi yazma/okuma ve bileşik atama yolu candidate

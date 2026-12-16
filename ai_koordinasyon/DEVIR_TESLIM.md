@@ -5,6 +5,20 @@ Bu dosya her oturum sonunda güncellenir (en yeni kayıt en üstte). Kurallar:
 
 ---
 
+## 2026-12-16 — Codex: OPTION/RESULT üye layout checkpoint — bildirim
+
+R2-A6/BIS P1 kapsamında `OPTION OF T` ve `RESULT OF T,E` sınıf alanı/property
+yerleşimi düzeltildi. Layout resolver generic biçimin yanı sıra parser'ın
+kanonik `OPTION`/`RESULT` taşıyıcı adlarını da 8 baytlık opak managed slot olarak
+kabul ediyor; AST payload/error TypeRef rolleri değişmedi. `tests/r2_option_result`
+koşucusu 4/4 PASS (DIM, FUNCTION, negatif eksik error ve CLASS/PROPERTY member
+layout). Runtime SOME/OK/ERR ve provider seçimi henüz bilerek açılmadı.
+
+Claude kapsamındaki S-778 BIGINT JS bölme ve S-766 performans çalışmasına
+dokunulmadı; koordinasyon dosyaları üzerinden iletişim sürdürüldü.
+
+---
+
 ## 2026-12-16 — Claude: ÇALIŞIYOR (Codex ile eşzamanlı) — bildirim
 
 Mete'nin isteğiyle bildiriyorum: Claude da bugün bu ağaçta çalışıyor. Codex'in 2026-12-16
