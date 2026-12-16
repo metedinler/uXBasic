@@ -391,6 +391,49 @@ Private Function UXBStep3DeclaredVarTypeRawFromAst(ByRef ps As ParseState, ByRef
     Return 0
 End Function
 
+' R2 D-063: generic collection reads preserve the declared element/value type.
+' The builtin registry intentionally returns TYPE_OBJECT for LISTGET/DICTGET,
+' but a typed `LIST OF T`/`DICT OF K,V` receiver gives the call a stronger
+' result type before assignment compatibility is checked.
+Private Function UXBStep3GenericReadElementType(ByRef ps As ParseState, ByVal callNode As Integer, ByRef typeOut As String) As Integer
+    typeOut = ""
+    Dim firstArg As Integer = UXBStep3ChildNodeAt(ps, callNode, 0)
+    If firstArg = -1 Then Return 0
+    Dim fk As String = UCase(Trim(ps.ast.nodes(firstArg).kind))
+    If fk <> "IDENT" AndAlso fk <> "IDENTIFIER" Then Return 0
+    Dim declared As String
+    If UXBStep3DeclaredVarTypeRawFromAst(ps, ps.ast.nodes(firstArg).value, declared) = 0 Then Return 0
+    declared = UCase(Trim(declared))
+    ' Generic parser stores the physical family on DIM_DECL/TYPE_REF and
+    ' parameter types as child TYPE_REF nodes, so inspect those children first.
+    For di As Integer = 0 To ps.ast.count - 1
+        If UCase(Trim(ps.ast.nodes(di).kind)) <> "DIM_DECL" Then Continue For
+        If UCase(Trim(ps.ast.nodes(di).value)) <> UCase(Trim(ps.ast.nodes(firstArg).value)) Then Continue For
+        Dim tr As Integer = ps.ast.nodes(di).firstChild
+        Do While tr <> -1
+            If UCase(Trim(ps.ast.nodes(tr).kind)) = "TYPE_REF" Then
+                Dim family As String = UCase(Trim(ps.ast.nodes(tr).value))
+                Dim tc As Integer = ps.ast.nodes(tr).firstChild
+                If Left(family, 4) = "LIST" And tc <> -1 Then typeOut = UXBStep3TypeCanonical(ps.ast.nodes(tc).value): Return IIf(typeOut <> "", 1, 0)
+                If Left(family, 4) = "DICT" Then
+                    Dim keyNode As Integer = tc
+                    If keyNode <> -1 Then
+                        Dim valueNode As Integer = ps.ast.nodes(keyNode).nextSibling
+                        If valueNode <> -1 Then typeOut = UXBStep3TypeCanonical(ps.ast.nodes(valueNode).value): Return IIf(typeOut <> "", 1, 0)
+                    End If
+                End If
+            End If
+            tr = ps.ast.nodes(tr).nextSibling
+        Loop
+    Next di
+    If Left(declared, 8) = "LIST OF " Then typeOut = UXBStep3TypeCanonical(Mid(declared, 9)): Return IIf(typeOut <> "", 1, 0)
+    If Left(declared, 9) = "DICT OF " Then
+        Dim commaPos As Integer = InStr(Mid(declared, 9), ",")
+        If commaPos > 0 Then typeOut = UXBStep3TypeCanonical(Trim(Mid(declared, 9 + commaPos))): Return IIf(typeOut <> "", 1, 0)
+    End If
+    Return 0
+End Function
+
 Private Function UXBStep3DeclaredRoutineReturnTypeFromAst(ByRef ps As ParseState, ByRef nameText As String, ByRef typeOut As String) As Integer
     typeOut = ""
     Dim target As String
@@ -1867,6 +1910,16 @@ Function UXBStep3InferExprType(ByRef ps As ParseState, ByVal nodeIdx As Integer,
             End If
         End If
 
+        If UCase(Trim(callName)) = "LISTGET" Or UCase(Trim(callName)) = "DICTGET" Then
+            Dim genericReadType As String
+            If UXBStep3GenericReadElementType(ps, nodeIdx, genericReadType) <> 0 Then
+                typeOut = genericReadType
+                ps.ast.nodes(nodeIdx).typeName = typeOut
+                errText = ""
+                Return 1
+            End If
+        End If
+
         If UCase(Trim(callName)) = "LIST_LITERAL" Then
             typeOut = "LIST"
             ps.ast.nodes(nodeIdx).typeName = typeOut
@@ -2276,52 +2329,3 @@ Function UXBExprIsWide64(ByRef ps As ParseState, ByVal nodeIdx As Integer) As In
     Return UXBStep3TypeIsWide64(exprType)
 End Function
 #endif
-' R2 D-063: generic collection reads preserve the declared element/value type.
-' The builtin registry intentionally returns TYPE_OBJECT for LISTGET/DICTGET,
-' but a typed `LIST OF T`/`DICT OF K,V` receiver gives the call a stronger
-' result type before assignment compatibility is checked.
-Private Function UXBStep3GenericReadElementType(ByRef ps As ParseState, ByVal callNode As Integer, ByRef typeOut As String) As Integer
-    typeOut = ""
-    Dim firstArg As Integer = UXBStep3ChildNodeAt(ps, callNode, 0)
-    If firstArg = -1 Then Return 0
-    Dim fk As String = UCase(Trim(ps.ast.nodes(firstArg).kind))
-    If fk <> "IDENT" AndAlso fk <> "IDENTIFIER" Then Return 0
-    Dim declared As String
-    If UXBStep3DeclaredVarTypeRawFromAst(ps, ps.ast.nodes(firstArg).value, declared) = 0 Then Return 0
-    declared = UCase(Trim(declared))
-    For di As Integer = 0 To ps.ast.count - 1
-        If UCase(Trim(ps.ast.nodes(di).kind)) <> "DIM_DECL" Then Continue For
-        If UCase(Trim(ps.ast.nodes(di).value)) <> UCase(Trim(ps.ast.nodes(firstArg).value)) Then Continue For
-        Dim tr As Integer = ps.ast.nodes(di).firstChild
-        Do While tr <> -1
-            If UCase(Trim(ps.ast.nodes(tr).kind)) = "TYPE_REF" Then
-                Dim family As String = UCase(Trim(ps.ast.nodes(tr).value))
-                Dim tc As Integer = ps.ast.nodes(tr).firstChild
-                If family = "LIST" And tc <> -1 Then typeOut = UXBStep3TypeCanonical(ps.ast.nodes(tc).value): Return IIf(typeOut <> "", 1, 0)
-                If family = "DICT" Then
-                    Dim keyNode As Integer = tc
-                    If keyNode <> -1 Then
-                        Dim valueNode As Integer = ps.ast.nodes(keyNode).nextSibling
-                        If valueNode <> -1 Then typeOut = UXBStep3TypeCanonical(ps.ast.nodes(valueNode).value): Return IIf(typeOut <> "", 1, 0)
-                    End If
-                End If
-            End If
-            tr = ps.ast.nodes(tr).nextSibling
-        Loop
-    Next di
-    If Left(declared, 8) = "LIST OF " Then typeOut = UXBStep3TypeCanonical(Mid(declared, 9)): Return IIf(typeOut <> "", 1, 0)
-    If Left(declared, 9) = "DICT OF " Then
-        Dim commaPos As Integer = InStr(Mid(declared, 9), ",")
-        If commaPos > 0 Then typeOut = UXBStep3TypeCanonical(Trim(Mid(declared, 9 + commaPos))): Return IIf(typeOut <> "", 1, 0)
-    End If
-    Return 0
-End Function
-        If UCase(Trim(callName)) = "LISTGET" Or UCase(Trim(callName)) = "DICTGET" Then
-            Dim genericReadType As String
-            If UXBStep3GenericReadElementType(ps, nodeIdx, genericReadType) <> 0 Then
-                typeOut = genericReadType
-                ps.ast.nodes(nodeIdx).typeName = typeOut
-                errText = ""
-                Return 1
-            End If
-        End If

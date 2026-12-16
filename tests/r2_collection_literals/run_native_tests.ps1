@@ -7,6 +7,7 @@ $cases = @(
   @{ Name='DICT'; File='dict_literal_basic.uxb'; Expected='2' },
   @{ Name='SET'; File='set_literal_basic.uxb'; Expected='2' }
   @{ Name='ELEMENT_COPY'; File='collection_element_copy.uxb'; Expected='10' }
+  @{ Name='DICT_ELEMENT_COPY'; File='dict_element_copy.uxb'; Expected='10' }
 )
 $pass = 0; $fail = 0
 foreach($c in $cases) {
