@@ -11,7 +11,7 @@ Claude devrinden devam edildi. `RATIONAL(n)` ve `RATIONAL(n,d)` kurucuları sema
 
 Doğrulama: `build_64.ps1 -Force` başarılı; library type sözleşmesi **47/47**; RATIONAL web olumlu/olumsuz **2/2**; S-499 hedef kapısı **8/8**; S-500 diagnostic tutarlılığı **3/3**. AST/MIR/JS değer testi `2/1`, `24/1`, `3/2` çıktılarını eşitledi. WASM ve native x64 RATIONAL sağlayıcı eşdeğerliği hâlâ açık.
 
-Sıradaki: S-776 PRINT ham bayt sözleşmesi, S-760 BIGINT, S-758 yüzey kaydı ve R2 Faz 2–5; ardından RATIONAL için WASM/native x64 gerçek çalışma kanıtı.
+S-776 PRINT ham bayt sözleşmesi de kapatıldı: `tests/print_bayt` AST, MIR, native x64, JS ve WASM üzerinde **5/5** geçti. S-760 BIGINT validation 24/24 ve S-758 yüzey kaydı düzeltmesi tamamlandı. Sıradaki işler R2 Faz 2–5 ve RATIONAL için WASM/native x64 gerçek çalışma kanıtıdır.
 
 ---
 
