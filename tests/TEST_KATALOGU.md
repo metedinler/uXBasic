@@ -80,6 +80,7 @@ Toplam 230 klasör; koşuculu 90.
 | 70 | libraries | — |  | 42 | 0 |  |
 | 71 | library_surface_gaps | `run_library_surface_tests.ps1` | Uxb | 35 | 0 |  |
 | 72 | library_type_contract | `run_library_type_tests.ps1`, `run_rational_web_tests.ps1`, `run_rational_wasm_native_tests.ps1` | Compiler | 37 | 0 | RATIONAL JS/WASM gerçek yürütme ve native fail-closed kapısı |
+| 73 | r2_collection_literals | `list_literal_basic.uxb`, `neg_list_literal_missing_bracket.uxb` | AST/MIR/x64/JS/WASM | 4 | 1 | A3 `[]` LIST literal dikey dilimi; hedef değişkene initializer copy hâlâ açık |
 | 73 | logic_bridges | `run_logic_bridges_tests.ps1` | Uxb | 2 | 0 | uxlogic koprusu (Lua 5.4, SWI-Prolog, bulanik mantik) testleri: logic_smoke (olumlu) ve logic_negative (bozuk Lua, olmayan dosya, olmayan Prolog betigi) prog... |
 | 74 | magic_guards | — |  | 1 | 0 |  |
 | 75 | manifests | — |  | 0 | 0 |  |

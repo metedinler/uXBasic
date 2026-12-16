@@ -1827,6 +1827,23 @@ Private Function MIRLowerExprNode(ByRef ps As ParseState, ByVal nodeIdx As Integ
             Return 1
         End If
 
+        If callName = "LIST_LITERAL" Then
+            Dim literalHandle As String = MIRNextTemp(tempSeed)
+            MIRSetCurrentSourceFromAstNode ps, nodeIdx
+            MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, literalHandle, 1, "LIST_NEW"
+            MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "LIST"
+            Dim literalPos As Integer
+            For literalPos = 0 To MIRChildCount(ps, nodeIdx) - 1
+                Dim literalValue As String
+                If MIRLowerExprNode(ps, MIRChildAt(ps, nodeIdx, literalPos), module, fnIdx, blkIdx, tempSeed, literalValue, errText) = 0 Then Return 0
+                Dim literalAddResult As String = MIRNextTemp(tempSeed)
+                MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, literalAddResult, 3, "LISTADD", literalHandle, literalValue
+                MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "LIST"
+            Next literalPos
+            valueNameOut = literalHandle
+            Return 1
+        End If
+
 If callName = "CHAIN" Then Return MIRLowerChainExpr(ps, nodeIdx, module, fnIdx, blkIdx, tempSeed, valueNameOut, errText)
         If callName = "ZIP" Then Return MIRLowerZipExpr(ps, nodeIdx, module, fnIdx, blkIdx, tempSeed, valueNameOut, errText)
 

@@ -10856,6 +10856,10 @@ WASM RATIONAL sağlayıcısı host ID 170-177 ile BigInt tabanlı normalize kesi
 
 **2026-12-16 native kapanış:** `RATIONAL_X64_REFERENCE` kaydı native hedefe açıldı. MIR-x64 `RATIONAL.*` CALL hedeflerini host ABI’ye indiriyor; `native/uxb_runtime/uxb_runtime_mir.cpp` exact `__int128` numerator/denominator tablosu, normalize kurucular, ADD/SUB/MUL/DIV ve karşılaştırmaları sağlıyor. Native PRINT `pay/payda` biçimini kullanıyor. Gerçek x64 derleme/çalıştırma sonucu `2/1`, `24/1`, `3/2`, çıkış 0. `run_rational_wasm_native_tests.ps1` WASM + native **2/2 PASS**. S-365/R2-A1’in AST/MIR/JS/WASM/native ana işlemleri kapanmıştır; lifecycle/compound genişletilmiş matrisi ayrıca sürdürülür.
 
+## 2026-12-16 — R2-A3 LIST literal ilk dikey dilimi
+
+`[...]` parser’da `LIST_LITERAL` çağrı işaretine ayrılıyor; type binding sonucu `LIST`, canonical MIR mevcut `LIST_NEW/LISTADD` ABI’sini kullanıyor, AST yürütücüsü heap LIST sağlayıcısına bağlı. `tests/r2_collection_literals/list_literal_basic.uxb` gerçek AST/MIR/native x64/JS/WASM çıktısı `3`, `20` verdi; `neg_list_literal_missing_bracket.uxb` ortak parser hatasıyla reddedildi. A3’ün hedef değişkene `DIM values AS LIST = [...]` initializer/copy yolu henüz açık; bu dilim doğrudan expression kullanımını kapatır, A3 tamamlandı sayılmaz.
+
 ## 2026-12-16 — S-760/S-778 BIGINT JS kapandı
 
 `UXBJsArgsForCall` ile `BIGINIT` ilk tür argümanı artık `BIGINT`/`BIGF` gibi

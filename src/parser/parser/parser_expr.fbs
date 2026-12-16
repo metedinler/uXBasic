@@ -400,6 +400,29 @@ Private Function ParsePrimary(ByRef ps As ParseState) As Integer
     Dim tk As Token
     tk = CurToken(ps)
 
+    ' R2-A3: first collection-literal vertical slice. Keep [] as a CALL_EXPR
+    ' marker so existing AST child traversal and LIST_NEW/LISTADD providers are reused.
+    If tk.kind = "OP" And tk.lexeme = "[" Then
+        AdvanceTok ps
+        Dim literalNode As Integer
+        literalNode = MakeNodeFromToken(ps, "CALL_EXPR", "LIST_LITERAL", "", tk)
+        If literalNode = -1 Then Return -1
+        If MatchOp(ps, "]") = 0 Then
+            Do
+                Dim itemExpr As Integer
+                itemExpr = ParseExpression(ps)
+                If itemExpr = -1 Then Return -1
+                ASTAddChild ps.ast, literalNode, itemExpr
+                If MatchOp(ps, ",") = 0 Then Exit Do
+            Loop
+            If MatchOp(ps, "]") = 0 Then
+                ps.lastError = "missing ] in LIST literal"
+                Return -1
+            End If
+        End If
+        Return literalNode
+    End If
+
     If tk.kind = "KEYWORD" And UCase(tk.lexeme) = "NEW" Then
         Return ParseNewPrimary(ps, tk)
     End If
