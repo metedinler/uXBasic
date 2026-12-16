@@ -10885,3 +10885,7 @@ MIR/native/JS/WASM initializer matrisi de doğrulandı: her backend `3,20,3,20`,
 çıkış 0 verdi. Eksik-köşeli parantez negatif testi kontrollü parser hatasıyla
 reddedildi. A3 LIST initializer dilimi bu kapsamda kapandı; DICT/SET literal
 şekilleri ve kopyalama/ownership genişletmesi ayrı açık işlerdir.
+**2026-12-16 R2-A3 DICT literal:** Lexer `{}` tokenizasyonu, parser `DICT_LITERAL`,
+type binding, AST collection runtime ve MIR `DICT_NEW/DICTSET` lowering eklendi.
+`dict_literal_basic.uxb` AST/MIR/native x64/JS/WASM’da `2,20` verdi; eksik `:`
+fixture kontrollü parser hatası verdi. Duplicate-key ve SET literal dilimleri açık.

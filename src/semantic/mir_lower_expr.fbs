@@ -1843,6 +1843,23 @@ Private Function MIRLowerExprNode(ByRef ps As ParseState, ByVal nodeIdx As Integ
             valueNameOut = literalHandle
             Return 1
         End If
+        If callName = "DICT_LITERAL" Then
+            Dim dictHandle As String = MIRNextTemp(tempSeed)
+            MIRSetCurrentSourceFromAstNode ps, nodeIdx
+            MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, dictHandle, 1, "DICT_NEW"
+            MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "DICT"
+            Dim dictPos As Integer
+            For dictPos = 0 To MIRChildCount(ps, nodeIdx) - 1 Step 2
+                Dim dictKey As String, dictVal As String
+                If MIRLowerExprNode(ps, MIRChildAt(ps, nodeIdx, dictPos), module, fnIdx, blkIdx, tempSeed, dictKey, errText) = 0 Then Return 0
+                If MIRLowerExprNode(ps, MIRChildAt(ps, nodeIdx, dictPos + 1), module, fnIdx, blkIdx, tempSeed, dictVal, errText) = 0 Then Return 0
+                Dim dictSetResult As String = MIRNextTemp(tempSeed)
+                MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, dictSetResult, 4, "DICTSET", dictHandle, dictKey, dictVal
+                MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "DICT"
+            Next dictPos
+            valueNameOut = dictHandle
+            Return 1
+        End If
 
 If callName = "CHAIN" Then Return MIRLowerChainExpr(ps, nodeIdx, module, fnIdx, blkIdx, tempSeed, valueNameOut, errText)
         If callName = "ZIP" Then Return MIRLowerZipExpr(ps, nodeIdx, module, fnIdx, blkIdx, tempSeed, valueNameOut, errText)

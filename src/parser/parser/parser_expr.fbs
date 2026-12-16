@@ -423,6 +423,26 @@ Private Function ParsePrimary(ByRef ps As ParseState) As Integer
         Return literalNode
     End If
 
+    If tk.kind = "OP" And tk.lexeme = "{" Then
+        AdvanceTok ps
+        Dim dictNode As Integer
+        dictNode = MakeNodeFromToken(ps, "CALL_EXPR", "DICT_LITERAL", "", tk)
+        If dictNode = -1 Then Return -1
+        If MatchOp(ps, "}") = 0 Then
+            Do
+                Dim keyExpr As Integer = ParseExpression(ps)
+                If keyExpr = -1 Or MatchOp(ps, ":") = 0 Then ps.lastError = "DICT literal expects key:value": Return -1
+                Dim valExpr As Integer = ParseExpression(ps)
+                If valExpr = -1 Then Return -1
+                ASTAddChild ps.ast, dictNode, keyExpr
+                ASTAddChild ps.ast, dictNode, valExpr
+                If MatchOp(ps, ",") = 0 Then Exit Do
+            Loop
+            If MatchOp(ps, "}") = 0 Then ps.lastError = "missing } in DICT literal": Return -1
+        End If
+        Return dictNode
+    End If
+
     If tk.kind = "KEYWORD" And UCase(tk.lexeme) = "NEW" Then
         Return ParseNewPrimary(ps, tk)
     End If

@@ -239,3 +239,4 @@ Toplam 230 klasör; koşuculu 90.
 | 228 | yama4_trigger | — |  | 4 | 0 |  |
 | 229 | yama5_runtime_tasktable | — |  | 5 | 0 |  |
 | 230 | yama6_runtime | — |  | 5 | 0 |  |
+| 231 | r2_collection_literals | — | Uxb | 6 | 2 | R2-A3: [] LIST ve {} DICT literal pozitifleri AST/MIR/native x64/JS/WASM; eksik ] ve DICT ':' negatif parser testleri. |
