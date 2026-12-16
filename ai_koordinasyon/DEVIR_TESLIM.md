@@ -5,6 +5,14 @@ Bu dosya her oturum sonunda güncellenir (en yeni kayıt en üstte). Kurallar:
 
 ---
 
+## 2026-12-16 — Codex: RESULT NONE positive gate — bildirim
+
+`RESULT OF I32, STRING` için `NONE` ataması da doğrulandı. OPTION/RESULT koşucusu
+9/9 PASS ve script çıkışı 0. Bu yalnız nullable assignment kapısıdır; tagged
+success/error constructors ve runtime provider henüz açılmadı.
+
+---
+
 ## 2026-12-16 — Codex: OPTION/RESULT NONE coercion checkpoint — bildirim
 
 Tip coercion kuralı `TYPE_OPTION` ve `TYPE_RESULT` için `NONE` atamasını kabul

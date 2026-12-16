@@ -1,5 +1,11 @@
 # uXBasic Sorun Takip Defteri
 
+## 2026-12-16 — R2-A6 RESULT NONE assignment (KAPANDI: type gate)
+
+`RESULT OF I32, STRING = NONE` pozitif fixture ile doğrulandı; OPTION/RESULT
+nullable assignment kapısı 9/9 PASS. Constructor/provider semantiği ayrı açık BIS
+işidir.
+
 ## 2026-12-16 — R2-A6 OPTION/RESULT NONE coercion (KAPANDI: type gate)
 
 `NONE`, `OPTION OF T` ve `RESULT OF T,E` taşıyıcılarına atanabilir hale getirildi;
