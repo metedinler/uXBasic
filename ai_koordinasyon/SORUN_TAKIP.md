@@ -10953,3 +10953,9 @@ koşucusu **13/13 PASS** verdi; LIST/DICT/SET generic tür bağlama, native
 mutator/provider işlemleri, nested LIST OF DICT ve negatif tür/index kapıları
 korundu. R2 D-063’e göre handle ataması paylaşım, eleman erişimi normal copy
 olmalıdır; bağımsız container kopyası için açık CLONE yüzeyi ayrıca izlenecek.
+**2026-12-16 D-063 typed element copy düzeltmesi:** `LISTGET`/`DICTGET`
+type-binding artık `LIST OF T` ve `DICT OF K,V` bildiriminin eleman/değer
+tipini çağrı sonucuna taşır; böylece normal eleman kopyası `TYPE_OBJECT` olarak
+zayıflamaz. `collection_element_copy.uxb` AST/MIR/JS/native/WASM yollarında
+başarılıdır; literal koşucuları yeni testle birlikte **16/16**, native **4/4**,
+WASM **4/4** PASS verdi. Container handle paylaşımı değişmedi.
