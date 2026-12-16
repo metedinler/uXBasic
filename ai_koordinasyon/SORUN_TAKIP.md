@@ -10926,3 +10926,6 @@ checkpoint’lerinde ayrıca doğrulanmaya devam edecek.
 **2026-12-16 R2 sözleşme regresyonu:** `tests/r2_contracts/run_tests.ps1`
 tamamlandı: **102 geçti, 0 kaldı, 0 atlandı**; pozitif ve negatif fixture’lar
 AST/MIR/x64 AST/x64 MIR/JS/WASM yüzeylerinde doğrulandı.
+**2026-12-16 validation regresyonu:** `tests/validation/run_validation_tests.ps1`
+**24 geçti, 0 kaldı, 0 atlandı**; enum, bigint, numeric literal ve negatif
+implicit assignment testleri AST/MIR/x64/JS yüzeylerinde başarılı.
