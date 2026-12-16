@@ -10937,3 +10937,8 @@ native x64 ve WASM pozitif çıkış 0. Native/WASM exhausted-read ve unknown
 RESTORE negatifleri çıkış 1 ile geçti. Mevcut bilinen boşluk: semantic negative
 `DATA` exhausted READ kaynağı hâlâ kabul ediyor; runtime fail-closed davranışı
 var, compile-time ret kapısı ayrı açık iş olarak tutuluyor.
+**2026-12-16 S-R2-A2 exhausted READ düzeltmesi:** Semantic Step3 artık
+etiketsiz DATA akışında toplam DATA öğesi READ hedeflerinden azsa derleme
+kapısını kapatıyor (`DATA stream exhausted at compile time`). Runtime ve
+backend negatifleri korunuyor; `run_tests.ps1` compile/runtime tanısını PASS
+olarak raporluyor. Önceki compile-time known-gap kapandı.

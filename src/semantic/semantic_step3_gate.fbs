@@ -2481,6 +2481,30 @@ Function UXBSemanticWriteEnumsJson(ByRef ps As ParseState, ByRef outPath As Stri
     Return Step3WriteEnumJson(ps, outPath, errText)
 End Function
 
+' R2-A2: fail closed for a statically exhausted, unlabeled DATA stream.  A
+' labeled RESTORE or dynamic control flow remains a runtime responsibility;
+' this gate only rejects the unambiguous module-level DATA/READ count mismatch.
+Private Function Step3ValidateUnlabeledDataReadCapacity(ByRef ps As ParseState, ByRef errText As String) As Integer
+    Dim dataItems As Integer = 0
+    Dim readTargets As Integer = 0
+    Dim hasRestore As Integer = 0
+    For i As Integer = 0 To ps.ast.count - 1
+        Dim k As String = Step3NodeKind(ps, i)
+        If k = "DATA_STMT" Then
+            dataItems += Step3ChildCount(ps, i)
+        ElseIf k = "READ_STMT" Then
+            readTargets += Step3ChildCount(ps, i)
+        ElseIf k = "RESTORE_STMT" Then
+            hasRestore = 1
+        End If
+    Next i
+    If hasRestore = 0 And readTargets > dataItems Then
+        errText = "semantic: DATA stream exhausted at compile time (READ targets=" & LTrim(Str(readTargets)) & ", DATA items=" & LTrim(Str(dataItems)) & ")"
+        Return 0
+    End If
+    Return 1
+End Function
+
 Function SemStep3SemanticTypeLayoutGate(ByRef ps As ParseState, ByRef errText As String, ByRef diagnostic As UXBSemanticDiagnostic) As Integer
     errText = ""
     UXBSemanticDiagnosticInit diagnostic
@@ -2503,6 +2527,7 @@ Function SemStep3SemanticTypeLayoutGate(ByRef ps As ParseState, ByRef errText As
     If Step3BindDeclarations(ps, errText) = 0 Then Return 0
     If Step3ValidateExpressions(ps, errText, diagnostic) = 0 Then Return 0
     If Step3ValidateStatements(ps, errText) = 0 Then Return 0
+    If Step3ValidateUnlabeledDataReadCapacity(ps, errText) = 0 Then Return 0
     Dim typeFailureNode As Integer = -1
     If Step3ValidateDimInitializers(ps, errText, typeFailureNode) = 0 Then
         Step3SetTypeFailureDiagnostic diagnostic, errText, typeFailureNode
