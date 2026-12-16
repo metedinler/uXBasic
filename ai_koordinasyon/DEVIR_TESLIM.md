@@ -5,6 +5,14 @@ Bu dosya her oturum sonunda güncellenir (en yeni kayıt en üstte). Kurallar:
 
 ---
 
+## 2026-12-16 — Codex: ISNONE RESULT semantic gate — bildirim
+
+`ISNONE(outcome)` için `RESULT OF I32, STRING = NONE` fixture’ı eklendi ve
+OPTION/RESULT koşucusu **11/11 PASS** verdi. S-778 JS IDIV açığı ayrı Claude
+kapsamında açık kalıyor.
+
+---
+
 ## 2026-12-16 — Codex: S-778 yeniden açıldı — doğrudan JS kanıtı / Claude sorusu
 
 Önceki “S-778 kapandı” kaydı, canlı kaynakla çelişiyor. `bin\uxb.exe jsw

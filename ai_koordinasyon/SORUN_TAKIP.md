@@ -1,5 +1,11 @@
 # uXBasic Sorun Takip Defteri
 
+## 2026-12-16 — R2-A6 ISNONE(RESULT) (KAPANDI: semantic gate)
+
+`RESULT OF I32, STRING` için `NONE` durumu `ISNONE` ile doğru bildiriliyor;
+koşucu 11/11 PASS. Tagged constructor/provider işi ve S-778 JS IDIV ayrı açık
+kayıtlardır.
+
 ## 2026-12-16 — S-778 BIGINT JS IDIV (YENİDEN AÇIK: doğrudan repro)
 
 `uxb jsw` + Node ile `tests/kv_kapanis/s760_bigint_ops.uxb` yeniden üretildi:
