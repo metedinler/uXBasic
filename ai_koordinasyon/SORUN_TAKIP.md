@@ -10198,7 +10198,7 @@ Denetim kaynakta `asm/x64/output.asm`, `web/js/output.js`, `web/browser/index.ht
 **Seçenekler:** A) Denetim derleyicinin bugünkü sözleşmesine çekilir (yol listesi `artifact_standard.fbs`'ten okunur; bir örnek koşunun gerçekten bu yolları ürettiği sınanır). B) Derleyici Haziran planına taşınır (çok sayıda testin beklediği yollar değişir). **Öneri: A** — davranışı değiştirmez, denetimi gerçek ürüne bağlar.
 
 ## S-760 — BIGINT: eski AST-x64 sessizce yanlış değer (adres) basıyor, MIR-x64 bağlanamıyor (`__uxb_rt_biginit` yok), JS açık ret; AST/MIR doğru
-**Bulundu:** 2026-12-11 (Claude, `tests/validation/numeric_literals_bigint.bas`) · **Durum:** `KISMEN` (2026-12-12) · İlgili: S-214, S-416, S-422 (aynı büyük sayı ailesi). Codex'in A1 kütüphane tipi sağlayıcı işiyle aynı katman; Claude dokunmadı.
+**Bulundu:** 2026-12-11 (Claude, `tests/validation/numeric_literals_bigint.bas`) · **Durum:** `YAPILDI` (2026-12-16; AST/MIR/native x64/eski AST-x64. JS/WASM'ın kalan kısmı S-778'de) · İlgili: S-214, S-416, S-422 (aynı büyük sayı ailesi). Codex'in A1 kütüphane tipi sağlayıcı işiyle aynı katman; Claude dokunmadı.
 Yeniden üretim: `DIM x AS BIGINT` / `x = BIGINIT(BIGINT, "12345678901234567890")` / `PRINT x` / `PRINT x + x`. AST ve MIR: `12345678901234567890`, `24691357802469135780` (doğru). Eski AST-x64: her koşuda farklı sayı (`1669110960060`, `2515323912124`) — değer yerine bir adres basılıyor, sessiz. MIR-x64: bağlayıcı `undefined reference to __uxb_rt_biginit` (bugünkü hiçbir `uxb_runtime.dll` bu adı dışa vermiyor; MIR-x64 kod üreticisi `mir_x64_builtins.fbs:43` onu çağırıyor). JS: `BIGINIT requires a real external precision runtime` (açık ret; R2 yüzey matrisi BIGINIT'i altı yolda `R` = sağlayıcı ile çalışır diyor).
 **Kabul:** test beş yolda iki doğru değeri basar; sağlayıcı yoksa bütün yollarda aynı açık ret, hiçbir yolda sessiz yanlış değer yok.
 **Düzeltme (2026-12-12, Claude, aday `uxb_claude_a12x`):**
@@ -10239,6 +10239,7 @@ Yeniden üretim: `DIM x AS BIGINT` / `x = BIGINIT(BIGINT, "12345678901234567890"
 
 *JS ve WASM:* açık ret (sessiz yanlış yok); gerçek destek S-778'de.
 *Doğrulama durumu (2026-12-12):* AST, MIR ve MIR-x64 a12w'de dört programın hepsinde beklenen çıktıyı verdi. Eski AST-x64 a12w'de bağlanamadı (yeni DLL işlevleri için `extern` eksikti); düzeltme canlıda, aday `uxb_claude_a12x` derleniyor, sınanmadı. Bu yüzden durum `KISMEN`; a12x'te `run_kv_kapanis_tests.ps1 -Filtre s760` ve tam kv_kapanis geçince `YAPILDI` olur.
+*Kapanış (2026-12-16):* aday `uxb_claude_a12x` (eski AST-x64 `extern` düzeltmesi dahil) ile `kv_kapanis -Filtre s760` **18/18**, tam `kv_kapanis` **790/790 PASS** (`-Paralel 2`). Codex'in `tests/validation` ölçümü 24/24.
 
 
 ## S-761 — R2 A12 sözleşmeleri (D30-25, N07): REQUIRES / ENSURES / OLD / RESULT yoktu; `REQUIRES b <> 0` ayrıştırma hatası veriyordu
@@ -10922,3 +10923,6 @@ backend parity testi açık tutuldu.
 LIST/DICT/SET için AST/MIR/JS pozitiflerini ve dört negatif testi tek komutta
 koşuyor: **13/13 PASS**. Native/WASM gerçek yürütmeleri toplu backend
 checkpoint’lerinde ayrıca doğrulanmaya devam edecek.
+**2026-12-16 R2 sözleşme regresyonu:** `tests/r2_contracts/run_tests.ps1`
+tamamlandı: **102 geçti, 0 kaldı, 0 atlandı**; pozitif ve negatif fixture’lar
+AST/MIR/x64 AST/x64 MIR/JS/WASM yüzeylerinde doğrulandı.
