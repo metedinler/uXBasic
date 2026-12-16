@@ -10965,3 +10965,8 @@ tipini çağrı sonucuna taşır; böylece normal eleman kopyası `TYPE_OBJECT` 
 zayıflamaz. `collection_element_copy.uxb` AST/MIR/JS/native/WASM yollarında
 başarılıdır; literal koşucuları yeni testle birlikte **16/16**, native **4/4**,
 WASM **4/4** PASS verdi. Container handle paylaşımı değişmedi.
+**2026-12-16 D-062 nested generic read checkpoint’i:** `DICT OF STRING, LIST OF
+I32` içinden `DICTGET` ile alınan LIST değeri `LIST OF I32` hedefinde korunuyor;
+`nested_dict_list_read.uxb` AST/MIR/JS/native/WASM yollarında `20` çıktısıyla
+geçti. Koleksiyon literal/read koşucusu **22/22** pozitif, **4/4** negatif;
+native **6/6**, WASM **6/6** PASS oldu.
