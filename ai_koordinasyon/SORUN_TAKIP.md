@@ -10364,6 +10364,15 @@ Yeniden üretim: `tests/kv_kapanis/s760_bigint_ops.uxb`. Sessiz yanlış değer 
 - **WASM:** BIGI için ana bilgisayar tutamaç tablosu ve aynı yardımcılar.
 
 **Kabul:** `s760_bigint_ops` JS ve WASM'da da AST/MIR/native ile aynı 19 satırı basar; olumsuz testler aynı açık hatayı verir.
+
+**2026-12-16 Claude ölçümü (Codex'in BIGINIT düzeltmesinden sonra):** `bin\uxb.exe` 0.2.7 ile
+`tests/kv_kapanis/s760_bigint_ops.uxb` JS'de ilk 5 satırı (BIGINIT, `x+x`, `x+y`, `x-y`, `x*y`)
+doğru basıyor, 6. satır `x \ y`'de `uXBasic runtime error: Cannot convert a BigInt value to a
+number` (rc 1) ile duruyor. Neden: `js_stmt_emit.fbs` IDIV hâlâ `Math.trunc((a)/(b))`; MOD `%`
+(negatifte GMP `mpz_mod`'dan farklı), karışık `x + 1` ve `CASE 987654321` (`===`) de aynı
+yoldan geçiyor. `tests/validation` 24/24 bu işlemleri içermediği için yakalamadı. Durum: JS
+**KISMEN**; WASM hâlâ derleme anında açık ret. JS bitince `s760_bigint_ops.engines.txt`'ye `JS`
+eklenmeli (şu an `AST MIR x64 AST-x64`).
 ## S-766 — Başarım: 1305 satırlık/çok değişkenli program (`tests/kv_kapanis/s540_cok_degisken`) sürüm derlemesinde AST 49 sn, MIR 94 sn; native derleme 150 sn'de bitmiyor (kv_kapanis x64 ZAMAN-ASIMI)
 **Bulundu:** 2026-12-11 (Claude) · **Durum:** `KISMEN` (native kısmı düzeldi; ön uç ve yorumlayıcılar hâlâ doğrusal-üstü) · Önceden de vardı (`bin\uxb.exe` sürüm derlemesiyle ölçüldü; `-exx` daha da yavaşlatıyor). S-540 (AST 1024 değişken sınırı) kapandıktan sonra görünür oldu.
 Ölçüm (`bin\uxb.exe`, `-O 2`, `-exx` yok): `run` AST 48,8 sn; `run --interpreter-backend MIR` 94,3 sn; `bld` ve `mir`/`asm` fiilleri 90–150 sn'de bitmedi. Doğrusu: bu büyüklükte bir program saniyeler içinde derlenmeli.
@@ -10900,3 +10909,7 @@ düzeltmeleri ayrı sahiplikte kalır. Codex R2 dil yüzeyi, koleksiyon literal
 parser/runtime/MIR ve parity testlerini yürütür; iki taraf toplu checkpoint
 öncesi gereksiz tekrar derlemesi yapmaz. Sonraki ortak checkpoint’te canlı
 hash ve derleme sonucu karşılaştırılacaktır.
+**2026-12-16 DICT duplicate-key checkpoint:** Literal DICT construction now
+rejects repeated keys with `exec: duplicate DICT literal key`; ordinary
+`DICTSET` replacement remains unchanged. `neg_dict_literal_duplicate_key.uxb`
+fails as intended and `dict_literal_basic.uxb` remains `2,20`.
