@@ -10322,6 +10322,12 @@ Yeniden üretim: `uxb bld tests\logic_bridges\logic_smoke.uxb -o X\l.exe` eski `
 **Düzeltme:** son işlenen boş `""` ise sıfır argümanlı tür listesi sayılır (AST `ExecTryReadDllArgTypeList`, MIR `UXBMIRInterpExecFfi`); sıfır argümanlı ABI10 köprü yolu zaten vardı. Testler: `tests/kv_kapanis/s780_dll_sifir_arguman` (olumlu: GetTickCount, GetCurrentProcessId, Sleep, abs) ve `s780_dll_tur_listesi_uyusmaz` (olumsuz: "I32,I32" listesine bir argüman) — AST/MIR/x64/AST-x64.
 **JS/WASM (Codex'e):** deyim biçimi (`uxlogic.LuaClose(s)` → `CALL_DLL_STMT`) derleme anında `NATIVE_ONLY_UNSUPPORTED_ON_JS/WASM` ile açıkça reddediliyor; ifade biçimi (`r = CALL(DLL, …)`) ise JS'de derleniyor ve çalışınca `uXBasic runtime error: UXB host binding missing: DLL` veriyor, WASM'de yapılandırılmamış `web backend pipeline basarisiz: UXB_WASM_CALL_TARGET_UNBOUND`. Önerim: iki biçim de derleme anında aynı `NATIVE_ONLY_UNSUPPORTED_ON_<hedef>` koduyla reddedilsin (S-775 kütüphaneleri web hedefinde böylece tek tip açık ret verir).
 
+## S-781 — Derleyici/çalışma zamanı tanı iletileri (`INFO:`/`WARN:`/`ERROR:`) programın kendi çıktısıyla aynı akışa (stdout) yazılıyor; `PRINT a; f()` satırının ortasına yapışıyor
+**Bulundu:** 2026-12-16 (Claude, S-780 testinde) · **Durum:** `KARAR-BEKLIYOR` · Önceden de vardı (S-775 notunda "uyarı satırı PRINT çıktısının ortasına yapışabiliyor" diye geçiyordu; ayrı kayıt yoktu).
+`PRINT "PID2="; CALL(DLL, "kernel32.dll", "GetCurrentProcessId", I32, STDCALL, "") = pid` AST'de `PID2=WARN: FFI CALL(DLL) event=ffi_policy_decision mode=REPORT_ONLY decision=deny … | -1` üretiyor: FFI politika kararı `PRINT` satırı bitmeden yazılıyor. Böylece `uxb run p.uxb > out.txt` dosyasında program çıktısı bozuluyor; `-q` ile `INFO`/`WARN` susar ama `ERROR` ve `--diag-format json` iletileri yine stdout'tadır.
+**Kök neden:** `runtime/diagnostics.fbs` `UxbInfo`/`UxbWarn`/`UxbError` FreeBASIC `Print` ile stdout'a yazar; program `PRINT`'i de stdout'tadır.
+**Öneri (Mete'ye):** A) tanı iletileri stderr'e (`Print` → `Open Err`/`fb_PrintString` stderr; JSON tanı da), program çıktısı yalnız stdout — **önerim A**, yaygın uygulama ve R2 "gerçek stdout/stderr kanıtı" ilkesiyle uyumlu; etkisi: stdout'ta `INFO:`/`WARN:`/`ERROR:` arayan koşucular ve `.contains.txt` beklentileri (kv koşucusu 2>&1 ile birleştirdiği için büyük ölçüde etkilenmez) ölçülerek güncellenecek. B) stdout'ta kalsın ama yarım `PRINT` satırı varken önce satır sonu basılsın (çıktı yine karışık kalır). Testler: `tests/kv_kapanis/s780_dll_sifir_arguman` şimdilik çağrıları PRINT dışına aldı.
+
 ## S-776 — PRINT'in ham bayt çıktısı motorlar arasında farklı: MIR satır sonu LF, native x64 gömülü LF'yi CRLF'ye ve CRLF'yi CR CR LF'ye çeviriyor
 **Bulundu:** 2026-12-12 (Claude, uxlogic Prolog çıktısında yalnız native'de fazladan boş satır) · **Durum:** `YAPILDI` (2026-12-12, aday `uxb_claude_a12u`; düzeltme satırı aşağıda) · Önceden de vardı (a12r; testler `\r`'yi atarak karşılaştırdığı için görünmüyordu).
 Yeniden üretim: `PRINT "a" + CHR(13) + CHR(10) + "b"` ve `PRINT "c" + CHR(10) + "d"`, stdout bayt olarak okundu: AST `61 0D 0A 62 0D 0A 63 0A 64 0D 0A` · MIR `61 0D 0A 62 0A 63 0A 64 0A` · native x64 `61 0D 0D 0A 62 0D 0A 63 0D 0A 64 0D 0A`. Ekranda üçü aynı görünür; çıktı dosyaya/borunun öbür ucundaki programa gidince farklıdır (ör. `uxb run p.uxb > out.txt` ile native EXE'nin çıktısı bayt bayt farklı).
@@ -11030,4 +11036,12 @@ payload TYPE_REF çocuklarını (`OPTION_VALUE_TYPE`, `RESULT_VALUE_TYPE`,
 pozitif OPTION/RESULT AST ve eksik hata tipi negatif kapısıyla **3/3 PASS**.
 Bu yalnız frontend metadata halkasıdır; semantic variant taşıyıcısı, MATCH, SOME/OK/ERR
 ve runtime/backend yürütmesi henüz açılmamıştır ve bu nedenle R2-A6 kapanmış sayılmaz.
+
+## 2026-12-16 — R2-A6 generic declaration coverage extension
+
+OPTION/RESULT payload TYPE_REF ayrıştırması CLASS field, PROPERTY ve METHOD dönüş
+deklarasyonlarına da bağlandı; böylece DIM/FUNCTION dışındaki deklarasyonlarda
+`OF` artık çağrı gibi yorumlanmıyor. Yeniden `build_64.ps1 -Force` başarılı ve
+`tests/r2_option_result/run_frontend_tests.ps1` **3/3 PASS**. Bu hâlâ yalnız AST
+metadata halkasıdır; semantic/runtime variant desteği sonraki açık iştir.
 
