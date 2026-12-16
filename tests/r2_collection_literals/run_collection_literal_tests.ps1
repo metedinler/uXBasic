@@ -6,6 +6,7 @@ $cases = @(
   @{ Name='LIST'; File='list_literal_basic.uxb'; Expected=@('3','20','3','20') },
   @{ Name='DICT'; File='dict_literal_basic.uxb'; Expected=@('2','20') },
   @{ Name='SET'; File='set_literal_basic.uxb'; Expected=@('2','-1') }
+  @{ Name='ELEMENT_COPY'; File='collection_element_copy.uxb'; Expected=@('10','99') }
 )
 $negative = @('neg_list_literal_missing_bracket.uxb','neg_dict_literal_missing_colon.uxb','neg_set_literal_missing_brace.uxb','neg_dict_literal_duplicate_key.uxb')
 $pass = 0; $fail = 0
