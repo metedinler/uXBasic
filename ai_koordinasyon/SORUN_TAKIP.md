@@ -10929,3 +10929,6 @@ AST/MIR/x64 AST/x64 MIR/JS/WASM yüzeylerinde doğrulandı.
 **2026-12-16 validation regresyonu:** `tests/validation/run_validation_tests.ps1`
 **24 geçti, 0 kaldı, 0 atlandı**; enum, bigint, numeric literal ve negatif
 implicit assignment testleri AST/MIR/x64/JS yüzeylerinde başarılı.
+**2026-12-16 library/RATIONAL regresyonu:** `run_library_type_tests.ps1`
+**47 PASS, 0 FAIL**. RATIONAL transfer, arithmetic, lifecycle, provider gates,
+managed target matrix ve B3 ownership/drop testleri başarılı.
