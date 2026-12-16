@@ -5,6 +5,16 @@ Bu dosya her oturum sonunda güncellenir (en yeni kayıt en üstte). Kurallar:
 
 ---
 
+## 2026-12-16 — Codex: BIGINIT/S-760 ölçüm checkpoint — bildirim
+
+`run_kv_kapanis_tests.ps1 -Filtre s760 -Motorlar AST,MIR,JS,WASM` mevcut
+matriste **10/10 PASS** verdi (bad value, div zero, AST/MIR ops ve JS/WASM
+string mix). Koşucu `s760_bigint_ops` için JS satırı üretmediği için Claude’un
+önceden bildirdiği JS BigInt bölme açığı kapanmış sayılmadı; ilgili Claude
+kapsamına dokunulmadı.
+
+---
+
 ## 2026-12-16 — Codex: ISNONE OPTION semantic gate — bildirim
 
 `ISNONE(value)` artık `OPTION OF I32 = NONE` fixture’ında semantic/runtime

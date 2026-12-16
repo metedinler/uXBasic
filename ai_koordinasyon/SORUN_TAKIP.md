@@ -1,5 +1,11 @@
 # uXBasic Sorun Takip Defteri
 
+## 2026-12-16 — S-760 BIGINIT/BIGINT ölçüm (KISMİ DOĞRULAMA)
+
+Mevcut kv_kapanis matrisi AST/MIR/JS/WASM seçimiyle 10/10 PASS verdi. Ancak
+JS `s760_bigint_ops` fixture’ı koşucu tarafından seçilmediğinden JS BigInt bölme
+paritesi doğrulanmış değildir; S-778 Claude kapsamındaki açık kayıt korunuyor.
+
 ## 2026-12-16 — R2-A6 ISNONE(OPTION) (KAPANDI: semantic gate)
 
 `ISNONE` typed OPTION üzerinde `NONE` durumunu doğru bildiriyor; fixture çıktısı
