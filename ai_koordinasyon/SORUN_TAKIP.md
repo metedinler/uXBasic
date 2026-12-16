@@ -10980,3 +10980,11 @@ parametresi alan yordamda `DICTGET` sonucu `I32` olarak korunuyor;
 `typed_dict_param_read.uxb` AST/MIR/JS/native/WASM yollarında `20` çıktısıyla
 geçti. Koleksiyon koşucusu **28/28** pozitif, **4/4** negatif; native **8/8**,
 WASM **8/8** PASS oldu.
+## 2026-12-16 — D-062/D-063 typed collection mutation checkpoint
+
+`tests/r2_collection_literals/typed_collection_param_mutation.uxb` eklendi. `LIST OF I32`
+ve `DICT OF STRING, I32` parametreleri SUB içine geçirilerek `LISTSET`/`DICTSET` sonrası
+okuma gerçek yürütmede `77/88` verdi. AST/MIR/JS, native x64 ve WASM koşuları olumlu
+sonuç olarak kataloğa eklendi; bu test yalnız parametre türünün korunmasını ve sahipli
+koleksiyon mutasyonunu sınar, bağımsız CLONE semantiğini kapatmaz.
+

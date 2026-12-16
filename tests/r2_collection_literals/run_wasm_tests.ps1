@@ -11,6 +11,7 @@ $cases = @(
   @{ Name='NESTED_DICT_LIST'; File='nested_dict_list_read.uxb'; Expected='20' }
   @{ Name='TYPED_PARAM_READ'; File='typed_collection_param_read.uxb'; Expected='20' }
   @{ Name='TYPED_DICT_PARAM_READ'; File='typed_dict_param_read.uxb'; Expected='20' }
+  @{ Name='TYPED_COLLECTION_PARAM_MUTATION'; File='typed_collection_param_mutation.uxb'; Expected="77`n88" }
 )
 $pass = 0; $fail = 0
 foreach($c in $cases) {
@@ -20,7 +21,7 @@ foreach($c in $cases) {
     & $Compiler wat (Join-Path $root $c.File) --emit-wasm --wat-out (Join-Path $dir 'program.wat') --wasm-out (Join-Path $dir 'program.wasm') --wat2wasm $wabt --out-root $dir 2>&1 | Out-Null
     $code = $LASTEXITCODE; $runner = Join-Path $dir 'run_wasm.js'
     if($code -eq 0 -and (Test-Path $runner)) {
-      $text = (& node $runner 2>&1 | Out-String)
+      $text = ((& node $runner 2>&1 | Out-String) -replace "`r`n", "`n")
       if($LASTEXITCODE -eq 0 -and $text -match [regex]::Escape($c.Expected)) { $pass++; Write-Host "PASS WASM $($c.Name)" }
       else { $fail++; Write-Host "FAIL WASM $($c.Name) output=$($text.Trim())" }
     } else { $fail++; Write-Host "FAIL WASM $($c.Name) build=$code" }
