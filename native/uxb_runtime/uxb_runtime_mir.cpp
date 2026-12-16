@@ -437,6 +437,11 @@ bool rational_operand(int64_t value, UxbRational& out) {
 }
 
 int64_t native_rational_call(const std::string& name, int64_t a, int64_t b) {
+    if (name == "RATIONAL.DROP" || name == "RATIONAL.RELEASE") {
+        std::lock_guard<std::mutex> lock(rational_mutex);
+        rationals.erase(a);
+        return 0;
+    }
     if (name == "RATIONAL.FROM_I64") return rational_new(static_cast<__int128>(a), 1);
     if (name == "RATIONAL.FROM_PAIR") {
         int64_t h = rational_new(static_cast<__int128>(a), static_cast<__int128>(b));
