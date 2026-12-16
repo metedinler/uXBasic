@@ -1,5 +1,12 @@
 # uXBasic Sorun Takip Defteri
 
+## 2026-12-16 — S-778 BIGINT JS IDIV (YENİDEN AÇIK: doğrudan repro)
+
+`uxb jsw` + Node ile `tests/kv_kapanis/s760_bigint_ops.uxb` yeniden üretildi:
+compiler exit 0, Node exit 1 ve `Cannot convert a BigInt value to a number`.
+Kaynak `js_stmt_emit.fbs` IDIV için `Math.trunc` kullanıyor. Eski “kapandı” notu
+geçersiz/eksik kanıtlıdır; JS BigInt bölme gerçek parity tamamlanana kadar açık.
+
 ## 2026-12-16 — S-760 BIGINIT/BIGINT ölçüm (KISMİ DOĞRULAMA)
 
 Mevcut kv_kapanis matrisi AST/MIR/JS/WASM seçimiyle 10/10 PASS verdi. Ancak

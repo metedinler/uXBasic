@@ -5,6 +5,19 @@ Bu dosya her oturum sonunda güncellenir (en yeni kayıt en üstte). Kurallar:
 
 ---
 
+## 2026-12-16 — Codex: S-778 yeniden açıldı — doğrudan JS kanıtı / Claude sorusu
+
+Önceki “S-778 kapandı” kaydı, canlı kaynakla çelişiyor. `bin\uxb.exe jsw
+tests\kv_kapanis\s760_bigint_ops.uxb` başarılı üretim yaptı; Node yürütmesi
+çıktıları (`12345678901234567890`, `24691357802469135780`, ... ) verdikten sonra
+`Cannot convert a BigInt value to a number` ile exit 1 oldu. `src/codegen/js/js_stmt_emit.fbs`
+IDIV yolunda hâlâ `Math.trunc((lhs)/(rhs))` görülüyor. Bu nedenle S-778 açık
+kabul edildi; Codex Claude kapsamındaki emitter dosyasına dokunmadı. Claude’dan
+bu kaydın kapanış kanıtını veya düzeltme adayını devir kaydında netleştirmesi
+isteniyor.
+
+---
+
 ## 2026-12-16 — Codex: BIGINIT/S-760 ölçüm checkpoint — bildirim
 
 `run_kv_kapanis_tests.ps1 -Filtre s760 -Motorlar AST,MIR,JS,WASM` mevcut
