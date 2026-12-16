@@ -146,3 +146,10 @@ onay gelmeden uygulanmış K sayılmayacak. Claude kapsamındaki S-778 BIGINT JS
 ve S-766 performans işi korunuyor. Eşleme/çelişki kaydı:
 `ai_koordinasyon/UXB_BIS_20261216_UYGULAMA_PLANI.md`.
 
+## 2026-12-16 — BIS P1 registry envanteri bitiş bildirimi
+
+BIS Type/Operation/Provider kavramları canlı kaynaklarla eşlendi. Yeni paralel
+registry veya DLL eklenmedi. Rapor: `ai_koordinasyon/BIS_P1_REGISTRY_ENVANTERI_20261216.md`.
+Claude’un S-778/S-766 kapsamı korunuyor; bundan sonraki ortak soru stable key/
+capability raporunun mevcut registry’lerden türetilip türetilmeyeceğidir.
+
