@@ -23,13 +23,58 @@ function Resolve-UxbRoot([string]$Start) {
         $parent=Split-Path $p -Parent; if ($parent -eq $p) { throw "uXBasic root bulunamadi: $Start" }; $p=$parent
     }
 }
+function Assert-UxbGeneratedRuntimeSource([string]$SourcePath,[string]$EmbeddedPath) {
+    # Generated runtime drift must fail before a compiler is built. This check
+    # decodes the generators' FB literals; it never rewrites either input.
+    if (!(Test-Path -LiteralPath $SourcePath -PathType Leaf) -or
+        !(Test-Path -LiteralPath $EmbeddedPath -PathType Leaf)) {
+        throw "generated-runtime: source or embedded file missing: $SourcePath ; $EmbeddedPath"
+    }
+    $expected=[IO.File]::ReadAllText($SourcePath).Replace("`r`n","`n").Replace("`r","`n")
+    if (!$expected.EndsWith("`n")) { $expected += "`n" }
+    $actual=[Text.StringBuilder]::new()
+    foreach ($line in [IO.File]::ReadAllLines($EmbeddedPath)) {
+        if ($line -match '^\s*s\s*&=') {
+            if ($line -notmatch '^\s*s\s*&=\s*"((?:""|[^"])*)"\s*&\s*Chr\(10\)\s*$') {
+                throw "generated-runtime: unsupported generated literal in $EmbeddedPath"
+            }
+            [void]$actual.Append($Matches[1].Replace('""','"')).Append("`n")
+        }
+    }
+    if ($actual.ToString() -cne $expected) {
+        # Uretici korumali calisir (tools/maintenance/uxb_embed_guard.py): eski kaynak yeni gomulu dosyayi ezmez,
+        # elle duzenlenmis gomulu dosya reddedilir; bilerek ezmek icin --force (once _work/embed_yedek altina kopya).
+        throw ("generated-runtime: source/embedded mismatch: $SourcePath ; regenerate $EmbeddedPath with " +
+               "'python tools/maintenance/uxb_wasm_value_runtime.py' (WASM) or 'python tools/js_runtime/generate_js_runtime_fbs.py --root .' (JS); " +
+               "verify with --check; a refusal means the source is older than the embedded file or the embedded file was hand-edited")
+    }
+}
+
 function Get-PeMachine([string]$Path) {
     $bytes=[IO.File]::ReadAllBytes($Path); $pe=[BitConverter]::ToInt32($bytes,0x3c); $m=[BitConverter]::ToUInt16($bytes,$pe+4)
     if ($m -eq 0x8664) { return 'x64' }; if ($m -eq 0x014c) { return 'x86' }; return ('0x{0:X4}' -f $m)
 }
+function Get-UxbFileHash([string]$Path) {
+    $hashCommand = Get-Command Get-FileHash -ErrorAction SilentlyContinue
+    if ($hashCommand) { return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash }
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        return ([BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($Path))).Replace('-', ''))
+    } finally { $sha.Dispose() }
+}
 function Invoke-FbcBuild([string]$Fbc,[string]$Source,[string]$Out,[string]$Expected,[string]$Log,[switch]$ReleaseMode) {
     $generator=if($Expected -eq 'x64'){'gas64'}else{'gas'}
-    $args=@('-v','-lang','fb','-gen',$generator,'-w','all','-exx','-mt')
+    # Bayrak sozlesmesi (21.11.2026, Mete onayi):
+    #  -exx: yalniz denetimli derlemede (-Debug ya da UXB_FBC_CHECKED=1). uxb.exe'nin KENDI dizi siniri/null denetimi;
+    #        yorumlayici suresinin ~%33'u. Kullanici programinin denetimleri uXBasic semantigindedir, -exx'e bagli degildir.
+    #  -mt : kaldirildi. uxb.exe FreeBASIC is parcacigi baslatmaz (ThreadCreate/MutexCreate yok; gorev/kilit yorumlayicida
+    #        isbirlikci). Tek yabanci is parcacigi yolu uxb_runtime.dll yerel geri cagirmasidir (std::thread/TBB): cagiran
+    #        join/wait ile bekledigi icin FB kodu hicbir anda iki is parcaciginda birden calismaz. -mt yalniz FB rtlib
+    #        kilitlerini ekler (~%30); ExecState zaten paylasimli ve kilitsiz oldugundan gercek eszamanlilikta -mt de
+    #        koruma saglamaz. Ayrintilar: ai_koordinasyon/CLAUDE_CODEX_YOKLUGU_CALISMA_20261119.md §13.
+    $checked = (-not $ReleaseMode) -or ($env:UXB_FBC_CHECKED -eq '1')
+    $args=@('-v','-lang','fb','-gen',$generator,'-w','all')
+    if ($checked) { $args += '-exx' }
     # S-543: yorumlayicilar kullanici ozyinelemesini FreeBASIC ozyinelemesiyle yurutur; 64 MB ana yigin derinlik 1000'i karsilar
     # (src/common/uxb_stackdepth.fbs gercek yigin boyutundan guvenli derinligi hesaplar). Deger bir SINIR degildir, istenen
     # boyut secilebilir: S-653 (uxffi.dll gercek adres ile belirteci ayiramiyordu; yigin buyuyunce heap adresleri belirtec
@@ -62,6 +107,11 @@ function Invoke-FbcBuild([string]$Fbc,[string]$Source,[string]$Out,[string]$Expe
     if ($arch -ne $Expected) { throw "Compiler host mimarisi yanlis: expected=$Expected actual=$arch file=$Out" }
 }
 $uxb=Resolve-UxbRoot $Root
+if (!$StageRuntimeOnly) {
+    Assert-UxbGeneratedRuntimeSource (Join-Path $uxb 'runtime/js/common/ux_runtime_core.js') (Join-Path $uxb 'src/codegen/js/runtime/js_runtime_embedded_generated.fbs')
+    Assert-UxbGeneratedRuntimeSource (Join-Path $uxb 'runtime/wasm/ux_value_runtime.js') (Join-Path $uxb 'src/codegen/wasm/runtime/wasm_value_runtime_generated.fbs')
+    Assert-UxbGeneratedRuntimeSource (Join-Path $uxb 'runtime/wasm/ux_string_runtime.wat') (Join-Path $uxb 'src/codegen/wasm/runtime/wasm_string_runtime_generated.fbs')
+}
 $fb=Join-Path $uxb 'tools\FreeBASIC-1.10.1-win64'
 $fbc64=Join-Path $fb 'fbc64.exe'; $fbc32=Join-Path $fb 'fbc32.exe'
 if (!(Test-Path $fbc64)) { throw "fbc64.exe bulunamadi: $fbc64" }
@@ -114,12 +164,23 @@ function Copy-InterpreterBridge {
     foreach ($hostDll in $hostDlls) {
         $destination=Join-Path $build ([IO.Path]::GetFileName($hostDll))
         if ([IO.Path]::GetFullPath($hostDll) -ieq [IO.Path]::GetFullPath($destination)) { continue }
-        if ((Test-Path -LiteralPath $destination) -and (Get-FileHash -LiteralPath $destination).Hash -eq (Get-FileHash -LiteralPath $hostDll).Hash) { continue }
+        if ((Test-Path -LiteralPath $destination) -and (Get-UxbFileHash $destination) -eq (Get-UxbFileHash $hostDll)) { continue }
         Copy-Item -LiteralPath $hostDll -Destination $destination -Force -ErrorAction Stop
+    }
+    # Private compilers are also used as the driver for x64 program builds.
+    # Stage the runtime import pair beside the compiler so an isolated test
+    # CWD cannot make MIR-x64 report a misleading "import library missing".
+    $runtimeImport = Join-Path $bin 'libuxb_runtime.dll.a'
+    $runtimeDll = Join-Path $bin 'uxb_runtime.dll'
+    if (Test-Path -LiteralPath $runtimeImport) {
+        Copy-Item -LiteralPath $runtimeImport -Destination (Join-Path $build 'libuxb_runtime.dll.a') -Force -ErrorAction Stop
+    }
+    if (Test-Path -LiteralPath $runtimeDll) {
+        Copy-Item -LiteralPath $runtimeDll -Destination (Join-Path $build 'uxb_runtime.dll') -Force -ErrorAction Stop
     }
     $bridgeManifest=@($hostDlls | ForEach-Object {
         $staged=Get-Item -LiteralPath (Join-Path $build ([IO.Path]::GetFileName($_)))
-        @{name=$staged.Name;bytes=$staged.Length;sha256=(Get-FileHash -LiteralPath $staged.FullName).Hash.ToLowerInvariant()}
+        @{name=$staged.Name;bytes=$staged.Length;sha256=(Get-UxbFileHash $staged.FullName).ToLowerInvariant()}
     })
     @{schema='uxb.compiler_interpreter_runtime.v1';roots=@($roots | ForEach-Object { [IO.Path]::GetFileName($_) });files=$bridgeManifest} | ConvertTo-Json -Depth 4 |
         Set-Content -LiteralPath (Join-Path $build 'compiler_interpreter_runtime.json') -Encoding UTF8

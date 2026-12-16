@@ -33,7 +33,8 @@ Private Function SemNormalizeNullLiterals(ByRef ps As ParseState, ByRef errText 
         If k <> "IDENT" And k <> "IDENTIFIER" And k <> "KEYWORD_REF" Then Continue For
         Dim nm As String
         nm = UCase(Trim(ps.ast.nodes(i).value))
-        If nm <> "NULL" And nm <> "NOTHING" Then Continue For
+        ' TIP-P6: tek yokluk adi NONE; NULL/NOTHING/NIL kaldirildi (eskiye uyum yok)
+        If nm <> "NONE" And nm <> "NULL" And nm <> "NOTHING" And nm <> "NIL" Then Continue For
 
         ' a member name after a dot (`obj.Null`) is not the literal
         Dim p As Integer
@@ -46,13 +47,11 @@ Private Function SemNormalizeNullLiterals(ByRef ps As ParseState, ByRef errText 
             End If
         End If
 
-        ' a program that declares its own NULL / NOTHING keeps meaning it
-        If nm = "NULL" Then
-            If shadowNull = -1 Then shadowNull = SemNullLiteralIsDeclaredName(ps, nm)
-            If shadowNull <> 0 Then Continue For
-        Else
-            If shadowNothing = -1 Then shadowNothing = SemNullLiteralIsDeclaredName(ps, nm)
-            If shadowNothing <> 0 Then Continue For
+        ' a program that declares its own name keeps meaning it
+        If SemNullLiteralIsDeclaredName(ps, nm) <> 0 Then Continue For
+        If nm <> "NONE" Then
+            errText = "semantic: " & nm & " kaldirildi; yokluk adi NONE (TIP-P6) (satir " & LTrim(Str(ps.ast.nodes(i).lineNo)) & ")"
+            Return 0
         End If
 
         ps.ast.nodes(i).kind = "NUMBER"

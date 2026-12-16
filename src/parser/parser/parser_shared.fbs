@@ -76,7 +76,12 @@ Private Function ParserNonKeywordBuiltinRoutineName(ByRef rawName As String) As 
         Return 1
     Case "SETCLEAR", "SETHAS", "SETLEN", "SETREMOVE", "SET_NEW", "TRIM", "UBOUND", "VALINT"
         Return 1
-    Case "WSTRPTR", "CSRLIN", "POS"
+    Case "WSTRPTR", "CSRLIN", "POS", "ISNAN", "ISINF", "ISFINITE"
+        Return 1
+    ' TIP-P6: kanonik adlar (LISTNEW/DICTNEW/SETNEW -> ic LIST_NEW...; ISNONE/ISTYPE semantic indirgeme)
+    Case "LISTNEW", "DICTNEW", "SETNEW", "ISNONE", "ISANY", "ISTYPE"
+        Return 1
+    Case "VALI8", "VALU8", "VALI16", "VALU16", "VALI32", "VALU32", "VALI64", "VALU64", "VALF32", "VALF64", "VALI8N", "VALU8N", "VALI16N", "VALU16N", "VALI32N", "VALU32N", "VALI64N", "VALU64N"   ' TIP-P2b
         Return 1
     End Select
     Return 0
@@ -160,7 +165,7 @@ End Function
 
 Private Function IsBuiltinTypeKeyword(ByRef typeName As String) As Integer
     Select Case UCase(typeName)
-    Case "I8", "U8", "I16", "U16", "I32", "U32", "I64", "U64", "F32", "F64", "F80", "F128", "BIGF", "BIGD", "BALL", "BIGI", "BIGINT", "EXTENDED", "EXT", "BOOLEAN", "STRING", "OBJECT", "ARRAY", "LIST", "DICT", "SET", "PTR"
+    Case "I8", "U8", "I16", "U16", "I32", "U32", "I64", "U64", "F32", "F64", "F80", "F128", "BIGF", "BIGD", "BALL", "BIGI", "BIGINT", "EXTENDED", "EXT", "BOOLEAN", "STRING", "WSTRING", "OBJECT", "ARRAY", "LIST", "DICT", "SET", "PTR", "REF"
         Return 1
     Case "TASK", "TASKGROUP"
         Return 1
@@ -221,6 +226,17 @@ Private Function CanonicalTypeNameForParser(ByRef rawTypeName As String) As Stri
     ' (lexemeSnippet) so the file-handle pass (semantic_file_handle.fbs) can tell a handle from a plain I32 for `OPEN ... AS handle` / `CLOSE handle`.
     Case "FILE_HANDLE"
         Return "I32"
+    ' TIP-P3: TipN ayni genislikte taban tamsayidir; yazim (I8N..U64N) lexemeSnippet'te kalir, anlami
+    ' semantic_tipn.fbs acar (sentinel NaN/+INF/-INF, IEEE yayilimi). Motorlar yalniz taban tipi gorur.
+    Case "I8N": Return "I8"
+    Case "U8N": Return "U8"
+    Case "I16N": Return "I16"
+    Case "U16N": Return "U16"
+    Case "I32N": Return "I32"
+    Case "U32N": Return "U32"
+    Case "I64N": Return "I64"
+    Case "U64N": Return "U64"
+    Case "REF": Return "REF"
     End Select
 
     Return t
@@ -280,6 +296,35 @@ Private Function ValidateTypeToken(ByRef ps As ParseState, ByRef tk As Token) As
 
     ps.lastError = "type expected"
     Return 0
+End Function
+
+' R2 A-11 / S-113: consume the complete typed-pointer spelling at the
+' declaration boundary.  Older parser paths consumed only PTR and left TO/T
+' as detached expression statements.  Keeping the target in the canonical
+' TYPE_REF value gives every downstream stage one stable type contract while
+' the typed-pointer ABI remains fail-closed in semantic analysis.
+Private Function ParserConsumeTypedPointerSuffix(ByRef ps As ParseState, ByRef canonicalTypeName As String, ByRef ownerLabel As String) As Integer
+    Dim baseType As String
+    baseType = UCase(Trim(canonicalTypeName))
+    If baseType <> "PTR" And baseType <> "REF" Then Return 1
+    If MatchKeyword(ps, "TO") = 0 Then Return 1
+
+    Dim targetTok As Token
+    targetTok = CurToken(ps)
+    If ValidateTypeToken(ps, targetTok) = 0 Then
+        If ps.lastError = "" Then ps.lastError = ownerLabel & ": typed pointer target type expected after TO"
+        Return 0
+    End If
+    AdvanceTok ps
+
+    Dim targetCanonical As String
+    targetCanonical = CanonicalTypeNameForParser(targetTok.lexeme)
+    If targetCanonical = "" Then
+        ps.lastError = ownerLabel & ": typed pointer target type expected after TO"
+        Return 0
+    End If
+    canonicalTypeName = baseType & " TO " & targetCanonical
+    Return 1
 End Function
 
 Private Function ValidateTypeReferences(ByRef ps As ParseState) As Integer
@@ -438,7 +483,7 @@ Private Function ValidateSizeOfCall(ByRef ps As ParseState, ByVal callNode As In
     If IsTypeRefArgNode(ps, a0) <> 0 Then Return 1
     ' PATCH4: SIZEOF(array) is a layout query over an addressable array.
     ' Semantic/layout validation performs the actual declaration lookup.
-    If a0 <> -1 And UCase(Trim(ps.ast.nodes(a0).kind)) = "IDENT" Then Return 1
+    If a0 <> -1 AndAlso UCase(Trim(ps.ast.nodes(a0).kind)) = "IDENT" Then Return 1
     ps.lastError = "SIZEOF expects a type name or array identifier"
     Return 0
 End Function
@@ -456,7 +501,7 @@ Private Function ValidateOffsetOfCall(ByRef ps As ParseState, ByVal callNode As 
         Return 0
     End If
 
-    If a1 = -1 Or UCase(ps.ast.nodes(a1).kind) <> "STRING" Then
+    If a1 = -1 OrElse UCase(ps.ast.nodes(a1).kind) <> "STRING" Then
         ps.lastError = "OFFSETOF expects a string path as second argument"
         Return 0
     End If
@@ -542,14 +587,14 @@ Private Function ValidateCoreIntrinsicCall(ByRef ps As ParseState, ByVal callNod
         Return ValidateSizeOfCall(ps, callNode)
     Case "OFFSETOF"
         Return ValidateOffsetOfCall(ps, callNode)
-    Case "LEN", "STR", "VAL", "ABS", "INT", "UCASE", "LCASE", "ASC", "CHR", "LTRIM", "RTRIM", "SPACE", "SGN", "SIN", "COS", "TAN", "ATN", "EXP", "LOG", "CINT", "CLNG", "CDBL", "CSNG", "FIX", "SQR"
+    Case "LEN"
+        Return ValidateArgCountInRange(ps, callNode, callName, 1, 2)
+    Case "STR", "VAL", "ABS", "INT", "UCASE", "LCASE", "ASC", "CHR", "LTRIM", "RTRIM", "SPACE", "SGN", "SIN", "COS", "TAN", "ATN", "EXP", "LOG", "CINT", "CLNG", "CDBL", "CSNG", "FIX", "SQR", "ISNAN", "ISINF", "ISFINITE"
         Return ValidateArgCountInRange(ps, callNode, callName, 1, 1)
     Case "SQRT"
-        ' SQRT is a canonical alias of SQR (kept for BASIC-tradition compatibility);
-        ' rewrite the call node so every downstream layer (semantic/MIR/codegen/interpreter)
-        ' sees a plain SQR call and needs no separate handling.
-        ps.ast.nodes(callNode).value = "SQR"
-        Return ValidateArgCountInRange(ps, callNode, "SQR", 1, 1)
+        ' TIP-P6 (2026-11-22): SQRT kaldirildi, yalniz SQR (eskiye uyum yok)
+        ps.lastError = "SQRT kaldirildi; SQR kullanin (TIP-P6)"
+        Return 0
     Case "RND"
         Return ValidateArgCountInRange(ps, callNode, callName, 0, 1)
     Case "MID"

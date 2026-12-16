@@ -51,6 +51,7 @@ Type UXBOutputContractPaths
     wasmReportJsonOutPath As String
     browserIndexOutPath As String
     runId As String
+    runFolder As String ' S-773: <kok>/<runFolder>; --run-id yoksa kalici yuva (son, son_2, ...)
     artifactRoot As String
     buildRoot As String
     jsonRoot As String
@@ -125,6 +126,7 @@ Sub UXBOutputContractInit(ByRef p As UXBOutputContractPaths)
     p.wasmReportJsonOutPath = ""
     p.browserIndexOutPath = ""
     p.runId = ""
+    p.runFolder = ""
     p.artifactRoot = ""
     p.buildRoot = ""
     p.jsonRoot = ""
@@ -186,28 +188,40 @@ Sub UXBOutputContractReadCli(ByRef p As UXBOutputContractPaths)
     GetArgValue("--html-out", p.htmlOutPath)
     GetArgValue("--manifest-out", p.manifestOutPath)
 
-    If GetArgValue("--run-id", p.runId) = 0 Then p.runId = UXBArtifactDefaultRunId()
+    Dim runIdGiven As Integer = GetArgValue("--run-id", p.runId)
+    If runIdGiven = 0 Then p.runId = UXBArtifactDefaultRunId()
     Dim artifactRootBase As String
     artifactRootBase = ""
 
     ' YAMA 1.1: Tek cikti kok politikasi.
     ' --out-root yeni kanonik addir. --artifact-root eski komutlar icin uyumlu alias olarak kalir.
     If GetArgValue("--out-root", artifactRootBase) = 0 Then
-        If GetArgValue("--artifact-root", artifactRootBase) = 0 Then artifactRootBase = UXBArtifactDefaultBuildRoot()
+        If GetArgValue("--artifact-root", artifactRootBase) = 0 Then
+            ' S-170 compatibility: mtx historically exposed --out-dir. Keep it
+            ' as an explicit output-root alias; --out-root remains canonical.
+            If GetArgValue("--out-dir", artifactRootBase) = 0 Then artifactRootBase = UXBArtifactDefaultBuildRoot()
+        End If
     End If
 
     ' Kullanici karari: --out-root/--artifact-root bir genel build kokudur.
     ' Resmi cikti kok formu: <kok>/<run_id>/<dosya_tipi>/.
     ' JSON: <kok>/<run_id>/json; ASM: <kok>/<run_id>/asm; EXE: <kok>/<run_id>/exe.
-    p.buildRoot = UXBArtifactBuildRootForBaseAndRun(artifactRootBase, p.runId)
+    ' S-773: klasor adi run-id'den ayrildi. --run-id verildiyse klasor = kimlik (eski davranis); verilmediyse
+    ' kalici yuva (build/son, son_2, ...) ve zaman damgali kimlik yalniz belgelerin icinde kalir.
+    p.runFolder = p.runId
+    If runIdGiven = 0 Then
+        Dim slotFolder As String = UXBArtifactAcquireSlot(artifactRootBase, p.runId)
+        If slotFolder <> "" Then p.runFolder = slotFolder
+    End If
+    p.buildRoot = UXBArtifactBuildRootForBaseAndRun(artifactRootBase, p.runFolder)
     UXBSemanticStep3ConfigureReports p.buildRoot & "/logs"
-    p.jsonRoot = UXBArtifactRootForBaseAndRun(artifactRootBase, p.runId)
+    p.jsonRoot = UXBArtifactRootForBaseAndRun(artifactRootBase, p.runFolder)
     p.artifactRoot = p.jsonRoot
-    p.asmRoot = UXBArtifactSubRootForBaseAndRun(artifactRootBase, "asm", p.runId)
-    p.objRoot = UXBArtifactSubRootForBaseAndRun(artifactRootBase, "obj", p.runId)
-    p.exeRoot = UXBArtifactSubRootForBaseAndRun(artifactRootBase, "exe", p.runId)
-    p.dllRoot = UXBArtifactSubRootForBaseAndRun(artifactRootBase, "dll", p.runId)
-    p.webRoot = UXBArtifactSubRootForBaseAndRun(artifactRootBase, "web", p.runId)
+    p.asmRoot = UXBArtifactSubRootForBaseAndRun(artifactRootBase, "asm", p.runFolder)
+    p.objRoot = UXBArtifactSubRootForBaseAndRun(artifactRootBase, "obj", p.runFolder)
+    p.exeRoot = UXBArtifactSubRootForBaseAndRun(artifactRootBase, "exe", p.runFolder)
+    p.dllRoot = UXBArtifactSubRootForBaseAndRun(artifactRootBase, "dll", p.runFolder)
+    p.webRoot = UXBArtifactSubRootForBaseAndRun(artifactRootBase, "web", p.runFolder)
     p.outRootBase = artifactRootBase
 
     If GetArgValue("--run-manifest-json-out", p.runManifestJsonOutPath) = 0 Then p.runManifestJsonOutPath = p.artifactRoot & "/run_manifest.json"
@@ -436,6 +450,10 @@ Function UXBOutputContractWriteFrontendArtifacts(ByRef paths As UXBOutputContrac
     End If
 
     If UXBOutputPathRequested(paths.preprocessedOutPath) <> 0 Then
+        If UXBFileTypeHasRole(paths.preprocessedOutPath, UXB_FILE_PREPROCESSED) = 0 Then
+            errText = "CLI_OUTPUT_CONTRACT: --preprocessed-out expected .txt|.bas|.uxb|.uxbh: " & paths.preprocessedOutPath
+            Return 0
+        End If
         If UXBOutputWriteText(paths.preprocessedOutPath, expandedSourceText, errText) = 0 Then Return 0
     End If
 
@@ -661,9 +679,17 @@ End Function
 
 Function UXBOutputContractWriteDiagnosticList(ByRef paths As UXBOutputContractPaths, ByRef list As UXBDiagnosticList, ByRef errText As String) As Integer
     errText = ""
+    gUxbArtifactRunDiagnosticsCount = list.count   ' S-768: run manifest diagnostics_count
+    UXBRunManifestRecordDiagnosticFailure list     ' S-768: compile error -> manifest FAIL, not RUNNING
     Dim writeErr As String
     If UXBOutputPathRequested(paths.allDiagnosticsJsonOutPath) <> 0 Then
         If UXBDiagnosticWriteJson(list, paths.allDiagnosticsJsonOutPath, writeErr) = 0 Then
+            errText = writeErr
+            Return 0
+        End If
+    End If
+    If UXBOutputPathRequested(paths.errorSummaryJsonOutPath) <> 0 Then
+        If UXBDiagnosticWriteSummaryJson(list, paths.errorSummaryJsonOutPath, writeErr) = 0 Then
             errText = writeErr
             Return 0
         End If

@@ -1,10 +1,13 @@
 #ifndef UXB_CLI_ARGS_FBS
 #define UXB_CLI_ARGS_FBS
 
+#include once "../common/uxb_version.fbs"
+
 Const UXB_CLI_MAX_ARGS As Integer = 512
 Const UXB_CLI_MAX_FLAGS As Integer = 256
 Const UXB_CLI_MAX_VALUES As Integer = 256
-Const UXB_CLI_VERSION_TEXT As String = "uXBasic CLI Adim12"
+' Sürüm tek kaynaktan (src/common/uxb_version.fbs); eskiden "uXBasic CLI Adim12" yazılıydı.
+Const UXB_CLI_VERSION_TEXT As String = "uXBasic " & UXB_VERSION_TEXT
 
 Type UXBCliArgList
     items(0 To UXB_CLI_MAX_ARGS - 1) As String
@@ -29,12 +32,17 @@ Type UXBCliRoute
     helpMode As Integer
     versionMode As Integer
     emitNasmOut As String
+    buildExeOut As String     ' R2 (Ç8): EXE yolu NASM yolundan ayri tutulur
+    userVerb As String        ' R2: kullanicinin yazdigi fiil (asm/js gibi kanonik adlar ic fiile cevrilir)
     x64Mode As String
     emitJsOut As String
     emitWatOut As String
     emitWasmOut As String
     dumpAstOut As String
     dumpMirOut As String
+    sourceKind As String
+    includePath As String
+    headerSurfaceOut As String
     routeMatrixOut As String
     helpOut As String
     reportOut As String
@@ -51,6 +59,7 @@ Type UXBCliState
     aliasValueCount As Integer
     errorCode As String
     errorText As String
+    warningText As String     ' R2: CLI uyarilari (satirlar Chr(10) ile ayrilir); main gunluk hazir olunca basar
 End Type
 
 Dim Shared gUXBCli As UXBCliState
@@ -83,12 +92,17 @@ Sub UXBCliRouteInit(ByRef r As UXBCliRoute)
     r.helpMode = 0
     r.versionMode = 0
     r.emitNasmOut = ""
+    r.buildExeOut = ""
+    r.userVerb = ""
     r.x64Mode = ""
     r.emitJsOut = ""
     r.emitWatOut = ""
     r.emitWasmOut = ""
     r.dumpAstOut = ""
     r.dumpMirOut = ""
+    r.sourceKind = "auto"
+    r.includePath = ""
+    r.headerSurfaceOut = ""
     r.routeMatrixOut = "reports\control\current\adim12_cli_route_matrix.csv"
     r.helpOut = "reports\control\current\adim12_cli_help.txt"
     r.reportOut = "reports\control\current\adim12_cli_json_report.json"
@@ -103,6 +117,12 @@ Sub UXBCliStateInit(ByRef s As UXBCliState)
     s.aliasValueCount = 0
     s.errorCode = ""
     s.errorText = ""
+    s.warningText = ""
+End Sub
+
+Sub UXBCliAddWarning(ByRef s As UXBCliState, ByRef msgText As String)
+    If s.warningText <> "" Then s.warningText &= Chr(10)
+    s.warningText &= msgText
 End Sub
 
 Function UXBCliIsOption(ByRef textValue As String) As Integer

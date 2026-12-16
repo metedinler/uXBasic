@@ -19,7 +19,20 @@ function Invoke-UxbWithInput([string[]]$Arguments, [string]$InputText) {
   $psi.RedirectStandardInput = $true
   $psi.RedirectStandardOutput = $true
   $psi.RedirectStandardError = $true
-  foreach ($arg in $Arguments) { [void]$psi.ArgumentList.Add([string]$arg) }
+  $argCollection = $psi.ArgumentList
+  if ($null -ne $argCollection) {
+    foreach ($arg in @($Arguments)) {
+      if ($null -ne $arg) { [void]$argCollection.Add([string]$arg) }
+    }
+  } else {
+    $quoted = foreach ($arg in @($Arguments)) {
+      if ($null -eq $arg) { continue }
+      $value = [string]$arg
+      if ($value.Length -eq 0) { '""'; continue }
+      '"' + (($value -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1') + '"'
+    }
+    $psi.Arguments = ($quoted -join ' ')
+  }
   $p = [System.Diagnostics.Process]::new()
   $p.StartInfo = $psi
   if (-not $p.Start()) { return "ERROR: test process baslatilamadi" }

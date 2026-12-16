@@ -146,6 +146,52 @@ Private Function SemValidateTypeRefs(ByRef ps As ParseState, ByRef errText As St
     Return 1
 End Function
 
+' S-227 lifetime guard: identify whether a call argument binds to a BYREF
+' parameter after record-return normalization has introduced a temporary.
+Private Function SemCallArgIsByRef(ByRef ps As ParseState, ByVal callNode As Integer, ByVal argPos As Integer) As Integer
+    If callNode < 0 Or callNode >= ps.ast.count Then Return 0
+    Dim callName As String = UCase(Trim(ps.ast.nodes(callNode).value))
+    Dim argc As Integer = 0
+    Dim a As Integer = ps.ast.nodes(callNode).firstChild
+    Do While a <> -1
+        argc += 1: a = ps.ast.nodes(a).nextSibling
+    Loop
+    For r As Integer = 0 To ps.ast.count - 1
+        Dim rk As String = UCase(Trim(ps.ast.nodes(r).kind))
+        If rk <> "SUB_STMT" And rk <> "FUNCTION_STMT" And rk <> "DECLARE_SUB_STMT" And rk <> "DECLARE_FUNCTION_STMT" Then Continue For
+        If UCase(Trim(ps.ast.nodes(r).value)) <> callName Then Continue For
+        Dim p As Integer = ps.ast.nodes(r).firstChild, pi As Integer = 0, pc As Integer = 0
+        Do While p <> -1
+            If UCase(Trim(ps.ast.nodes(p).kind)) = "PARAM_DECL" Then
+                If pi = argPos Then
+                    If UCase(Trim(ps.ast.nodes(p).op)) = "BYREF" Then
+                        If Left(UCase(Trim(ps.ast.nodes(p).value)), 8) = "_UXB_RR_" Then Return 2
+                        Return 1
+                    End If
+                    Return 0
+                End If
+                pi += 1: pc += 1
+            End If
+            p = ps.ast.nodes(p).nextSibling
+        Loop
+        If pc = argc Then Exit For
+    Next r
+    Return 0
+End Function
+
+Private Function SemContainsRecordReturnTemp(ByRef ps As ParseState, ByVal nodeIdx As Integer) As Integer
+    If nodeIdx < 0 Or nodeIdx >= ps.ast.count Then Return 0
+    If (UCase(Trim(ps.ast.nodes(nodeIdx).kind)) = "IDENT" Or UCase(Trim(ps.ast.nodes(nodeIdx).kind)) = "IDENTIFIER") AndAlso Left(UCase(Trim(ps.ast.nodes(nodeIdx).value)), 8) = "_UXB_RT_" Then Return 1
+    If SemContainsRecordReturnTemp(ps, ps.ast.nodes(nodeIdx).left) <> 0 Then Return 1
+    If SemContainsRecordReturnTemp(ps, ps.ast.nodes(nodeIdx).right) <> 0 Then Return 1
+    Dim ch As Integer = ps.ast.nodes(nodeIdx).firstChild
+    Do While ch <> -1
+        If SemContainsRecordReturnTemp(ps, ch) <> 0 Then Return 1
+        ch = ps.ast.nodes(ch).nextSibling
+    Loop
+    Return 0
+End Function
+
 Private Function SemValidateCallNodes(ByRef ps As ParseState, ByRef errText As String) As Integer
     Dim i As Integer
 
@@ -184,6 +230,21 @@ Private Function SemValidateCallNodes(ByRef ps As ParseState, ByRef errText As S
                     End If
                 End If
             End If
+
+            ' A normalized _UXB_RT_* record is a caller-owned temporary, not an
+            ' addressable caller variable. It may be passed BYVAL, but never BYREF.
+            Dim argPos As Integer = 0
+            Dim argNode As Integer = ps.ast.nodes(i).firstChild
+            Do While argNode <> -1
+                If SemCallArgIsByRef(ps, i, argPos) = 1 Then
+                    If SemContainsRecordReturnTemp(ps, argNode) <> 0 Then
+                        errText = "semantic: S-227: BYREF gecici record-return sonucunu kabul etmez; adreslenebilir caller degiskeni gerekir"
+                        Return 0
+                    End If
+                End If
+                argPos += 1
+                argNode = ps.ast.nodes(argNode).nextSibling
+            Loop
         End If
     Next i
 
@@ -250,7 +311,7 @@ Private Function SemValidateInputNodes(ByRef ps As ParseState, ByRef errText As 
             For t = firstTargetPos To argc - 1
                 Dim targetNode As Integer
                 targetNode = SemChildAt(ps, i, t)
-                If targetNode = -1 Or UCase(ps.ast.nodes(targetNode).kind) <> "IDENT" Then
+                If targetNode = -1 OrElse UCase(ps.ast.nodes(targetNode).kind) <> "IDENT" Then
                     errText = "semantic: INPUT hedefleri IDENT olmali"
                     Return 0
                 End If
@@ -267,7 +328,7 @@ Private Function SemValidateInputNodes(ByRef ps As ParseState, ByRef errText As 
             For j = 1 To fileArgc - 1
                 Dim fileTarget As Integer
                 fileTarget = SemChildAt(ps, i, j)
-                If fileTarget = -1 Or UCase(ps.ast.nodes(fileTarget).kind) <> "IDENT" Then
+                If fileTarget = -1 OrElse UCase(ps.ast.nodes(fileTarget).kind) <> "IDENT" Then
                     errText = "semantic: INPUT# hedefleri IDENT olmali"
                     Return 0
                 End If
@@ -825,7 +886,7 @@ Private Function SemValidateTryNode(ByRef ps As ParseState, ByVal tryNode As Int
 
     Dim tryBodyNode As Integer
     tryBodyNode = SemChildAt(ps, tryNode, 0)
-    If tryBodyNode = -1 Or UCase(Trim(ps.ast.nodes(tryBodyNode).kind)) <> "TRY_BODY" Then
+    If tryBodyNode = -1 OrElse UCase(Trim(ps.ast.nodes(tryBodyNode).kind)) <> "TRY_BODY" Then
         errText = "semantic: TRY ilk cocuk TRY_BODY olmali"
         Return 0
     End If
@@ -887,6 +948,8 @@ Private Function SemValidateErrorFlowNodes(ByRef ps As ParseState, ByRef errText
             If SemValidateTryNode(ps, i, errText) = 0 Then Return 0
 
         Case "THROW_STMT"
+            ' TIP-P4: yeniden firlatma (yalniz semantic_error_object uretir: CASE ELSE, cocuksuz)
+            If SemChildCount(ps, i) = 0 AndAlso UCase(Trim(ps.ast.nodes(i).value)) = "RETHROW" Then Continue For
             If SemChildCount(ps, i) <> 1 Then
                 errText = "semantic: THROW tek bir ifade ister"
                 Return 0

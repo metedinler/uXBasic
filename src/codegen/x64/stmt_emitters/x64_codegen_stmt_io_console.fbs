@@ -127,7 +127,7 @@ Private Function X64EmitInputStmt(ByRef ps As ParseState, ByVal nodeIdx As Integ
 
     Dim firstChild As Integer
     firstChild = X64ChildAt(ps, nodeIdx, 0)
-    If firstChild <> -1 And X64Upper(ps.ast.nodes(firstChild).kind) = "PROMPT_EXPR" Then
+    If firstChild <> -1 AndAlso X64Upper(ps.ast.nodes(firstChild).kind) = "PROMPT_EXPR" Then
         Dim promptExpr As Integer
         promptExpr = ps.ast.nodes(firstChild).left
         If promptExpr = -1 Then promptExpr = X64ChildAt(ps, firstChild, 0)
@@ -462,13 +462,28 @@ Private Function X64EmitOpenStmt(ByRef ps As ParseState, ByVal nodeIdx As Intege
     X64EmitText cg, "    mov edx, " & X64ToStr(modeCode)
     X64EmitText cg, "    pop rcx"
     X64EmitCall0 cg, "__uxb_file_open"
+    ' S-625: OPEN must not silently continue when the native file service rejects
+    ' an explicit channel (the AST/MIR paths report the same contract error).
+    Dim openOkLabel As String
+    openOkLabel = "__uxb_open_ok_" & LTrim(Str(cg.labelSeed))
+    cg.labelSeed += 1
+    X64EmitText cg, "    test rax, rax"
+    X64EmitText cg, "    jnz " & openOkLabel
+    X64EmitText cg, "extern __uxb_rt_runtime_error_exit"
+    X64EmitText cg, "    lea rcx, [rel __uxb_msg_open_failed]"
+    X64EmitCall0 cg, "__uxb_rt_runtime_error_exit"
+    X64EmitText cg, openOkLabel & ":"
     Return 1
 End Function
 
 Private Function X64EmitCloseStmt(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef cg As X64CodegenContext, ByRef errText As String) As Integer
     Dim childCount As Integer
     childCount = X64ChildCount(ps, nodeIdx)
-    If childCount = 0 Then Return 1
+    If childCount = 0 Then
+        ' S-305: kanalsiz CLOSE bir no-op DEGIL; acik tum kanallar kapanir (tamponlar bosalir).
+        X64EmitCall0 cg, "__uxb_file_close_all"
+        Return 1
+    End If
 
     Dim closePos As Integer
     For closePos = 0 To childCount - 1
@@ -510,7 +525,7 @@ Private Function X64EmitGetStmt(ByRef ps As ParseState, ByVal nodeIdx As Integer
         targetExpr = X64ChildAt(ps, nodeIdx, 3)
     End If
 
-    If targetExpr = -1 Or X64Upper(ps.ast.nodes(targetExpr).kind) <> "IDENT" Then
+    If targetExpr = -1 OrElse X64Upper(ps.ast.nodes(targetExpr).kind) <> "IDENT" Then
         errText = "x64-codegen: GET target must be IDENT"
         Return 0
     End If

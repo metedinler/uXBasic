@@ -45,6 +45,100 @@ Type MIRX64GlobalSlot
     hasDeclaredType As Integer
 End Type
 
+' S-766: name -> slot number index for the locals and globals tables.
+' Every operand of every MIR instruction is looked up by name, several times
+' (slot, type, string/float/U64 class). The lookups used to walk the whole table
+' and UCase/Trim every stored name on every step, so a MAIN with 1300 variables
+' spent minutes in `asm`/`bld` on string temporaries alone. Names are stored
+' normalized (UCase(Trim)) and unique (every add first checks "already there?").
+' The index is trusted only while it holds exactly as many names as its table;
+' any other state falls back to the plain scan (slower, never wrong).
+Type MIRX64NameIndex
+    keys(Any) As String
+    vals(Any) As Integer
+    used(Any) As Byte
+    size As Integer
+    count As Integer
+End Type
+
+Private Function MIRX64NameIndexHash(ByRef s As String) As ULong
+    Dim h As ULong = 2166136261UL
+    Dim i As Integer
+    For i = 0 To Len(s) - 1
+        h = (h Xor CULng(s[i])) * 16777619UL
+    Next i
+    Return h
+End Function
+
+Sub MIRX64NameIndexClear(ByRef ix As MIRX64NameIndex)
+    ix.size = 0
+    ix.count = 0
+End Sub
+
+Function MIRX64NameIndexGet(ByRef ix As MIRX64NameIndex, ByRef key As String, ByRef valueOut As Integer) As Integer
+    If ix.size <= 0 Then Return 0
+    Dim slot As Integer = CInt(MIRX64NameIndexHash(key) And CULng(ix.size - 1))
+    Dim probes As Integer = 0
+    Do While ix.used(slot) <> 0 AndAlso probes < ix.size
+        If ix.keys(slot) = key Then
+            valueOut = ix.vals(slot)
+            Return 1
+        End If
+        slot = (slot + 1) And (ix.size - 1)
+        probes += 1
+    Loop
+    Return 0
+End Function
+
+Private Sub MIRX64NameIndexStore(ByRef ix As MIRX64NameIndex, ByRef key As String, ByVal valueIn As Integer)
+    Dim slot As Integer = CInt(MIRX64NameIndexHash(key) And CULng(ix.size - 1))
+    Do While ix.used(slot) <> 0
+        If ix.keys(slot) = key Then
+            ix.vals(slot) = valueIn
+            Exit Sub
+        End If
+        slot = (slot + 1) And (ix.size - 1)
+    Loop
+    ix.keys(slot) = key
+    ix.vals(slot) = valueIn
+    ix.used(slot) = 1
+    ix.count += 1
+End Sub
+
+' Adds key -> valueIn, or repoints an existing key. Grows at half load, so a
+' probe sequence always ends at a free slot.
+Sub MIRX64NameIndexPut(ByRef ix As MIRX64NameIndex, ByRef key As String, ByVal valueIn As Integer)
+    If ix.size <= 0 Then
+        ix.size = 64
+        ix.count = 0
+        ReDim ix.keys(0 To ix.size - 1)
+        ReDim ix.vals(0 To ix.size - 1)
+        ReDim ix.used(0 To ix.size - 1)
+    ElseIf (ix.count + 1) * 2 > ix.size Then
+        Dim oldSize As Integer = ix.size
+        Dim oldKeys(0 To oldSize - 1) As String
+        Dim oldVals(0 To oldSize - 1) As Integer
+        Dim oldUsed(0 To oldSize - 1) As Byte
+        Dim i As Integer
+        For i = 0 To oldSize - 1
+            oldUsed(i) = ix.used(i)
+            If oldUsed(i) <> 0 Then
+                oldKeys(i) = ix.keys(i)
+                oldVals(i) = ix.vals(i)
+            End If
+        Next i
+        ix.size = oldSize * 2
+        ix.count = 0
+        ReDim ix.keys(0 To ix.size - 1)
+        ReDim ix.vals(0 To ix.size - 1)
+        ReDim ix.used(0 To ix.size - 1)
+        For i = 0 To oldSize - 1
+            If oldUsed(i) <> 0 Then MIRX64NameIndexStore ix, oldKeys(i), oldVals(i)
+        Next i
+    End If
+    MIRX64NameIndexStore ix, key, valueIn
+End Sub
+
 Type MIRX64Context
     asmText As String
     dataText As String
@@ -63,7 +157,12 @@ Type MIRX64Context
     labelCounter As Integer
     localCount As Integer
     locals(Any) As MIRX64LocalSlot
+    localIndex As MIRX64NameIndex   ' S-766
     stackBytes As Integer
+    cancelDeferBaseOffset As Integer
+    cancelDeferCookieOffset As Integer
+    cancelDeferResultOffset As Integer
+    cancelLockMarkOffset As Integer
 
     stringCount As Integer
     stringLiterals(Any) As MIRX64StringLiteral
@@ -73,12 +172,17 @@ Type MIRX64Context
 
     globalCount As Integer
     globals(Any) As MIRX64GlobalSlot
+    globalIndex As MIRX64NameIndex  ' S-766
 
     modulePtr As MIRModule Ptr
     currentFunctionName As String
     currentFunctionIndex As Integer
     currentEpilogueLabel As String
     currentDivZeroLabel As String
+    ' S-734(b): FINALLY girisinde `LOAD_VAR t, "__mir_exc_value"` ile saklanan gecici adlari ("|ad|" listesi, buyuk harf);
+    ' bunlar STORE_VAR "__mir_exc_value" kaynagi oldugunda geri koyma calisma zamani cagrisina cevrilir. Islev basina sifirlanir.
+    excSavedTemps As String
+    excValueFrameMarkOffset As Integer
     gosubTargets(Any) As String
     gosubTargetCount As Integer
     inGosubRegion As Integer
@@ -98,6 +202,10 @@ Type MIRX64Context
     shellOutVar As String
     shellErrVar As String
     shellCodeVar As String
+    iteratorResultNames(Any) As String
+    iteratorResultCount As Integer
+    iteratorAggregateRoots(Any) As String
+    iteratorAggregateRootCount As Integer
 End Type
 
 Sub MIRX64Init(ByRef cg As MIRX64Context)
@@ -110,6 +218,7 @@ Sub MIRX64Init(ByRef cg As MIRX64Context)
     cg.labelCounter = 0
     cg.localCount = 0
     ReDim cg.locals(0)
+    MIRX64NameIndexClear cg.localIndex
     cg.stackBytes = 0
     cg.stringCount = 0
     ReDim cg.stringLiterals(0)
@@ -117,6 +226,7 @@ Sub MIRX64Init(ByRef cg As MIRX64Context)
     ReDim cg.arrays(0)
     cg.globalCount = 0
     ReDim cg.globals(0)
+    MIRX64NameIndexClear cg.globalIndex
     cg.modulePtr = 0
     cg.currentFunctionName = ""
     cg.currentFunctionIndex = -1
@@ -138,7 +248,45 @@ Sub MIRX64Init(ByRef cg As MIRX64Context)
     cg.shellOutVar = ""
     cg.shellErrVar = ""
     cg.shellCodeVar = ""
+    cg.iteratorResultCount = 0
+    cg.iteratorAggregateRootCount = 0
+    Erase cg.iteratorResultNames
+    Erase cg.iteratorAggregateRoots
 End Sub
+
+Sub MIRX64MarkIteratorResult(ByRef cg As MIRX64Context, ByVal nameText As String)
+    If Trim(nameText) = "" Then Exit Sub
+    For i As Integer = 0 To cg.iteratorResultCount - 1
+        If UCase(Trim(cg.iteratorResultNames(i))) = UCase(Trim(nameText)) Then Exit Sub
+    Next i
+    If cg.iteratorResultCount = 0 Then ReDim cg.iteratorResultNames(0) Else ReDim Preserve cg.iteratorResultNames(cg.iteratorResultCount)
+    cg.iteratorResultNames(cg.iteratorResultCount) = Trim(nameText)
+    cg.iteratorResultCount += 1
+End Sub
+
+Function MIRX64IsIteratorResult(ByRef cg As MIRX64Context, ByVal nameText As String) As Integer
+    For i As Integer = 0 To cg.iteratorResultCount - 1
+        If UCase(Trim(cg.iteratorResultNames(i))) = UCase(Trim(nameText)) Then Return 1
+    Next i
+    Return 0
+End Function
+
+Sub MIRX64MarkIteratorAggregateRoot(ByRef cg As MIRX64Context, ByVal nameText As String)
+    If Trim(nameText) = "" Then Exit Sub
+    For i As Integer = 0 To cg.iteratorAggregateRootCount - 1
+        If UCase(Trim(cg.iteratorAggregateRoots(i))) = UCase(Trim(nameText)) Then Exit Sub
+    Next i
+    If cg.iteratorAggregateRootCount = 0 Then ReDim cg.iteratorAggregateRoots(0) Else ReDim Preserve cg.iteratorAggregateRoots(cg.iteratorAggregateRootCount)
+    cg.iteratorAggregateRoots(cg.iteratorAggregateRootCount) = Trim(nameText)
+    cg.iteratorAggregateRootCount += 1
+End Sub
+
+Function MIRX64IsIteratorAggregateRoot(ByRef cg As MIRX64Context, ByVal nameText As String) As Integer
+    For i As Integer = 0 To cg.iteratorAggregateRootCount - 1
+        If UCase(Trim(cg.iteratorAggregateRoots(i))) = UCase(Trim(nameText)) Then Return 1
+    Next i
+    Return 0
+End Function
 
 Sub MIRX64Emit(ByRef cg As MIRX64Context, ByRef lineText As String)
     cg.asmText &= lineText & Chr(10)
@@ -219,6 +367,25 @@ Function MIRX64GlobalLabel(ByRef globalName As String) As String
     Return "uxb_g_" & MIRX64SanitizeSymbolName(globalName)
 End Function
 
+' S-766: global slot for an already normalized (UCase(Trim)) name; no shadowing rule.
+Private Function MIRX64LookupGlobalName(ByRef cg As MIRX64Context, ByRef target As String, ByRef idxOut As Integer) As Integer
+    Dim i As Integer
+    If cg.globalIndex.count = cg.globalCount Then
+        If MIRX64NameIndexGet(cg.globalIndex, target, i) = 0 Then Return 0
+        If i >= 0 AndAlso i < cg.globalCount AndAlso cg.globals(i).nameText = target Then
+            idxOut = i
+            Return 1
+        End If
+    End If
+    For i = 0 To cg.globalCount - 1
+        If UCase(Trim(cg.globals(i).nameText)) = target Then
+            idxOut = i
+            Return 1
+        End If
+    Next i
+    Return 0
+End Function
+
 Function MIRX64FindGlobalSlot(ByRef cg As MIRX64Context, ByRef nameText As String, ByRef idxOut As Integer) As Integer
     Dim target As String
     target = UCase(Trim(nameText))
@@ -237,13 +404,7 @@ Function MIRX64FindGlobalSlot(ByRef cg As MIRX64Context, ByRef nameText As Strin
             Next i
         End If
     End If
-    For i = 0 To cg.globalCount - 1
-        If UCase(Trim(cg.globals(i).nameText)) = target Then
-            idxOut = i
-            Return 1
-        End If
-    Next i
-    Return 0
+    Return MIRX64LookupGlobalName(cg, target, idxOut)
 End Function
 
 Function MIRX64EnsureGlobalSlot(ByRef cg As MIRX64Context, ByRef nameText As String, ByRef idxOut As Integer) As Integer
@@ -251,13 +412,7 @@ Function MIRX64EnsureGlobalSlot(ByRef cg As MIRX64Context, ByRef nameText As Str
     n = UCase(Trim(nameText))
     If n = "" Then Return 0
     ' Golgeleme denetimi yok: ayni etiketli ikinci global yuvasi acilmamali (S-168).
-    Dim gi As Integer
-    For gi = 0 To cg.globalCount - 1
-        If UCase(Trim(cg.globals(gi).nameText)) = n Then
-            idxOut = gi
-            Return 1
-        End If
-    Next gi
+    If MIRX64LookupGlobalName(cg, n, idxOut) <> 0 Then Return 1
 
     idxOut = cg.globalCount
     If cg.globalCount = 0 Then
@@ -271,6 +426,7 @@ Function MIRX64EnsureGlobalSlot(ByRef cg As MIRX64Context, ByRef nameText As Str
     cg.globals(idxOut).sizeBytes = 8
     cg.globals(idxOut).typeName = "I64"
     cg.globals(idxOut).hasDeclaredType = 0
+    MIRX64NameIndexPut cg.globalIndex, n, idxOut
     MIRX64EmitData cg, cg.globals(idxOut).labelText & ": dq 0"
     Return 1
 End Function
@@ -283,7 +439,15 @@ Sub MIRX64PrepareModuleGlobals(ByRef cg As MIRX64Context)
         If Trim(cg.modulePtr->globalVars(i)) <> "" Then
             MIRX64EnsureGlobalSlot cg, cg.modulePtr->globalVars(i), idx
             If i <= UBound(cg.modulePtr->globalVarTypes) Then
-                Dim declaredType As String = UCase(Trim(UXBStep3StorageType(cg.modulePtr->globalVarTypes(i))))
+                Dim rawDeclaredType As String = UCase(Trim(cg.modulePtr->globalVarTypes(i)))
+                Dim declaredType As String
+                If UXBStep3TypeIsTypedPointer(rawDeclaredType) <> 0 Then
+                    ' Keep PTR TO T metadata for pointer arithmetic; storage
+                    ' lowering still treats it as one native pointer cell.
+                    declaredType = rawDeclaredType
+                Else
+                    declaredType = UCase(Trim(UXBStep3StorageType(rawDeclaredType)))
+                End If
                 If Left(declaredType, 5) = "TYPE_" Then declaredType = Mid(declaredType, 6)
                 If declaredType <> "" Then cg.globals(idx).typeName = declaredType
                 If declaredType <> "" And declaredType <> "VARIANT" And declaredType <> "ANY" Then cg.globals(idx).hasDeclaredType = 1
@@ -299,7 +463,9 @@ Sub MIRX64BeginFunctionState(ByRef cg As MIRX64Context, ByRef functionName As St
     cg.currentDivZeroLabel = ".Lmir_divzero_" & MIRX64SanitizeSymbolName(functionName) & "_" & MIRX64ToStr(functionIndex)
     cg.localCount = 0
     ReDim cg.locals(0)
+    MIRX64NameIndexClear cg.localIndex
     cg.stackBytes = 0
+    cg.excSavedTemps = ""
     ' S-068: array-PARAMETER entries are per-function (unlike DIM'd arrays, below):
     ' drop the previous function's before this one registers its own.
     Dim keepArrays As Integer

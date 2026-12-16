@@ -40,8 +40,8 @@
   const formatSignificantNumber = (value, digits) => {
     if (typeof value !== "number") return String(value);
     if (value === 0) return "0";
-    if (Number.isNaN(value)) return "nan";
-    if (!Number.isFinite(value)) return value < 0 ? "-inf" : "inf";
+    if (Number.isNaN(value)) return "NAN";
+    if (!Number.isFinite(value)) return value < 0 ? "-INF" : "INF";
     if (digits >= 16 && Number.isSafeInteger(value)) return String(value);
     const scientific = value.toExponential(digits - 1);
     const parts = scientific.split("e");
@@ -55,7 +55,193 @@
     return fixed.indexOf(".") >= 0 ? fixed.replace(/\.?0+$/, "") : fixed;
   };
 
-  const formatNumber = (value) => formatSignificantNumber(value, 16);
+  // TIP-P0 (D1+D8): VAL hic rakam yoksa NaN; &H/&O/&B 64 bit isaretli; 0x/0o/0b (rakam yoksa ondalik yola duser).
+  // native uxb_val_parse ve C referansi (tests/claude_val_ref_20261117) ile 220041 girdide bit esit.
+  // TIP-P0: VAL (S-737 + D1 rakam yoksa NaN + D8 0x/0o/0b). native uxb_val_parse ile ayni kural.
+  const uxbVal = (value) => {
+    const s = String(value ?? '');
+    let p = 0;
+    while (p < s.length && ' \t\n\r\v\f'.indexOf(s[p]) >= 0) p++;
+    const radix = (start, base) => {
+      let acc = 0n, nd = 0;
+      for (let i = start; i < s.length; i++) {
+        const d = '0123456789abcdef'.indexOf(s[i].toLowerCase());
+        if (d < 0 || d >= base) break;
+        acc = (acc * BigInt(base) + BigInt(d)) & 0xFFFFFFFFFFFFFFFFn;
+        nd++;
+      }
+      return nd > 0 ? Number(BigInt.asIntN(64, acc)) : null;
+    };
+    if (s[p] === '&') {
+      const base = { h: 16, o: 8, b: 2 }[(s[p + 1] || '').toLowerCase()];
+      if (!base) return NaN;
+      const v = radix(p + 2, base);
+      return v === null ? NaN : v;
+    }
+    if (s[p] === '0') {
+      const base = { x: 16, o: 8, b: 2 }[(s[p + 1] || '').toLowerCase()];
+      if (base) { const v = radix(p + 2, base); if (v !== null) return v; }
+    }
+    const found = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eEdD][+-]?\d+)?/.exec(s.slice(p));
+    return found ? Number(found[0].replace(/[dD]/, 'e')) : NaN;
+  };
+
+  // TIP-P2: tipli parse cekirdegi (native uxb_parse_num aynasi). Donus [durum, deger]:
+  // 0 OK, 6101 bos, 6102 sozdizimi, 6103 aralik. Deger: I8..U32 Number, I64/U64 BigInt, F32/F64 Number.
+  // F32/F64 BigInt ile kesin yuvarlanir (Number(text) 20 basamaktan sonra dogru yuvarlamayi garanti etmez).
+  const uxbParseNum = (() => {
+    const WS = ' \t\n\r\v\f';
+    const HEX = '0123456789abcdef';
+    const bitLen = (v) => v.toString(2).length;
+    const roundIeee = (dig, ex, f32) => {          // dig > 0n, deger dig*10^ex; donus binary bitleri veya null (tasma)
+      const mant = f32 ? 24 : 53, emin = f32 ? -149 : -1074, emax = f32 ? 127 : 1023;
+      const num0 = ex >= 0 ? dig * 10n ** BigInt(ex) : dig;
+      const den0 = ex >= 0 ? 1n : 10n ** BigInt(-ex);
+      const ratio = (k) => (k >= 0 ? [num0, den0 << BigInt(k)] : [num0 << BigInt(-k), den0]);
+      let k = bitLen(num0) - bitLen(den0) - mant;
+      for (;;) { const [n, d] = ratio(k); if (n >= d << BigInt(mant)) k++; else break; }
+      for (;;) { const [n, d] = ratio(k); if (n < d << BigInt(mant - 1)) k--; else break; }
+      if (k < emin) k = emin;
+      const [n, d] = ratio(k);
+      let q = n / d;
+      const r2 = (n % d) * 2n;
+      if (r2 > d || (r2 === d && (q & 1n))) q++;
+      if (q === 1n << BigInt(mant)) { q >>= 1n; k++; }
+      if (k + mant - 1 > emax) return null;
+      if (q < 1n << BigInt(mant - 1)) return q;                       // alt normal (q*2^emin)
+      const bias = f32 ? 127 : 1023;
+      return (BigInt(k + mant - 1 + bias) << BigInt(mant - 1)) | (q - (1n << BigInt(mant - 1)));
+    };
+    const toValue = (kind, bits) => {
+      if (kind <= 6) { const w = 8 << ((kind - 1) >> 1); const v = Number(BigInt.asUintN(w, bits));
+        return kind & 1 ? Number(BigInt.asIntN(w, bits)) : v; }
+      if (kind === 7) return BigInt.asIntN(64, bits);
+      if (kind === 8) return BigInt.asUintN(64, bits);
+      const dv = new DataView(new ArrayBuffer(8));
+      if (kind === 9) { dv.setUint32(0, Number(bits)); return dv.getFloat32(0); }
+      dv.setBigUint64(0, bits); return dv.getFloat64(0);
+    };
+    const raw = (text, kind, flags) => {
+      const s = String(text ?? '');
+      const lax = (flags & 1) !== 0;
+      let p = 0, e = s.length;
+      while (p < e && WS.includes(s[p])) p++;
+      if (p === e) return [6101, 0n];
+      while (e > p && WS.includes(s[e - 1])) e--;
+      const isInt = kind <= 8, width = isInt ? 8 << ((kind - 1) >> 1) : 64, signed = isInt && (kind & 1) === 1;
+      const done = (q) => (lax || q === e ? 0 : 6102);
+      const dig = (c, b) => { const d = HEX.indexOf((c || '').toLowerCase()); return d >= 0 && d < b ? d : -1; };
+      let base = 0, q = p;
+      if (s[p] === '&') {
+        base = { h: 16, o: 8, b: 2 }[(s[p + 1] || '').toLowerCase()] || 0;
+        if (!base || p + 1 >= e) return [6102, 0n];
+        q = p + 2;
+      } else if (s[p] === '0' && p + 2 < e) {
+        const b = { x: 16, o: 8, b: 2 }[s[p + 1].toLowerCase()] || 0;
+        if (b && dig(s[p + 2], b) >= 0) { base = b; q = p + 2; }
+      }
+      if (base) {
+        let acc = 0n; const start = q;
+        while (q < e && dig(s[q], base) >= 0) { acc = acc * BigInt(base) + BigInt(dig(s[q], base)); q++; }
+        if (q === start) return [6102, 0n];
+        const st = done(q); if (st) return [st, 0n];
+        if (acc >> 64n || (width < 64 && acc >> BigInt(width))) return [6103, 0n];
+        if (isInt) return [0, signed ? BigInt.asUintN(64, BigInt.asIntN(width, acc)) : acc];
+        const sv = BigInt.asIntN(64, acc);
+        if (sv === 0n) return [0, 0n];
+        const b = roundIeee(sv < 0n ? -sv : sv, 0, kind === 9);
+        return [0, b | (sv < 0n ? 1n << BigInt(kind === 9 ? 31 : 63) : 0n)];
+      }
+      let neg = false;
+      if (s[q] === '+' || s[q] === '-') { neg = s[q] === '-'; q++; }
+      if (isInt) {
+        const start = q;
+        while (q < e && s[q] >= '0' && s[q] <= '9') q++;
+        if (q === start) return [6102, 0n];
+        const st = done(q); if (st) return [st, 0n];
+        const mag = BigInt(s.slice(start, q));
+        const posMax = signed ? (1n << BigInt(width - 1)) - 1n : (1n << BigInt(width)) - 1n;
+        const negMax = signed ? posMax + 1n : 0n;
+        if (mag > (neg ? negMax : posMax)) return [6103, 0n];
+        return [0, BigInt.asUintN(64, neg ? -mag : mag)];
+      }
+      const m = /^(?:(\d+)\.?(\d*)|\.(\d+))(?:[eEdD]([+-]?\d+))?/.exec(s.slice(q, e));
+      if (!m) return [6102, 0n];
+      q += m[0].length;
+      const st = done(q); if (st) return [st, 0n];
+      const ip = m[1] ?? '', fp = m[3] ?? m[2] ?? '';
+      const digits = (ip + fp).replace(/^0+/, '');
+      const signBit = neg ? 1n << BigInt(kind === 9 ? 31 : 63) : 0n;
+      if (!digits) return [0, signBit];
+      const expNum = m[4] === undefined ? 0 : Number(m[4]);          // asiri us: Number +-Infinity olabilir
+      const ex = expNum - fp.length;
+      const scale = digits.length + ex;
+      if (scale > 400) return [6103, 0n];
+      if (scale < -400) return [0, signBit];
+      const b = roundIeee(BigInt(digits), ex, kind === 9);
+      if (b === null) return [6103, 0n];
+      return [0, b | signBit];
+    };
+    const parse = (text, kind, flags) => { const [st, bits] = raw(text, kind, flags); return [st, st ? 0 : toValue(kind, bits)]; };
+    parse.raw = raw;
+    return parse;
+  })();
+
+  const rational = (n, d) => { if (d < 0) { n = -n; d = -d; } let a = Math.abs(n), b = Math.abs(d); while (b) { const t = a % b; a = b; b = t; } const g = a || 1; return { __uxbRational: true, n: n / g, d: d / g }; };
+  const formatNumber = (value) => value && value.__uxbRational ? `${value.n}/${value.d}` : formatSignificantNumber(value, 16);
+
+  // S-085: I64/U64 JS tasiyicisi hibrittir: deger |x| <= 2^53-1 ise Number (ayirma yok, hizli yol), disindaysa BigInt
+  // (Number 2^53 ustunde kesinligi kaybeder). Tum yardimcilar iki bicimi de kabul eder; sonucu ayni kurala gore dondurur.
+  // Number girdi Math.trunc ile kesilir; NaN/Inf eski CAST yolundaki gibi RangeError verir; bos yuva (undefined/null) 0'dir.
+  const SAFE_BIG = 9007199254740991n;
+  const isSafe = Number.isSafeInteger;
+  const toBig = (v) => typeof v === "bigint" ? v : v == null ? 0n : BigInt(Math.trunc(Number(v)));
+  const hyb = (b) => (b >= -SAFE_BIG && b <= SAFE_BIG) ? Number(b) : b;
+  const i64 = (v) => (typeof v === "number" && isSafe(v)) ? v : hyb(BigInt.asIntN(64, toBig(v)));
+  const u64 = (v) => (typeof v === "number" && isSafe(v) && v >= 0) ? v : hyb(BigInt.asUintN(64, toBig(v)));
+  const wrapW = (b, u) => hyb(u ? BigInt.asUintN(64, b) : BigInt.asIntN(64, b));
+  // Toplama/cikarma/carpma: iki guvenli Number'in sonucu guvenliyse kesindir (IEEE dogru yuvarlama, tamsayi sonuc).
+  const add64 = (a, b, u) => { if (typeof a === "number" && typeof b === "number" && isSafe(a) && isSafe(b)) { const r = a + b; if (isSafe(r) && (!u || r >= 0)) return r; } return wrapW(toBig(a) + toBig(b), u); };
+  const sub64 = (a, b, u) => { if (typeof a === "number" && typeof b === "number" && isSafe(a) && isSafe(b)) { const r = a - b; if (isSafe(r) && (!u || r >= 0)) return r; } return wrapW(toBig(a) - toBig(b), u); };
+  const mul64 = (a, b, u) => { if (typeof a === "number" && typeof b === "number" && isSafe(a) && isSafe(b)) { const r = a * b; if (isSafe(r) && (!u || r >= 0)) return r; } return wrapW(toBig(a) * toBig(b), u); };
+  // Tamsayi bolme sifira dogru keser; a - a % b, b'nin tam kati oldugundan Number yolunda bolum kesindir.
+  // Isaretsiz (U64) islemde negatif islenen once 2^64 moduna cevrilmelidir: o durumda BigInt yolu.
+  const div64 = (a, b, u) => {
+    if (typeof a === "number" && typeof b === "number" && isSafe(a) && isSafe(b) && (!u || (a >= 0 && b >= 0))) {
+      if (b === 0) fail("UXB_DIV_ZERO", "division by zero");
+      return (a - a % b) / b;
+    }
+    const x = u ? BigInt.asUintN(64, toBig(a)) : BigInt.asIntN(64, toBig(a)), y = u ? BigInt.asUintN(64, toBig(b)) : BigInt.asIntN(64, toBig(b));
+    if (y === 0n) fail("UXB_DIV_ZERO", "division by zero");
+    return wrapW(x / y, u);
+  };
+  const mod64 = (a, b, u) => {
+    if (typeof a === "number" && typeof b === "number" && isSafe(a) && isSafe(b) && (!u || (a >= 0 && b >= 0))) {
+      if (b === 0) fail("UXB_MOD_ZERO", "modulo by zero");
+      const r = a % b; return r === 0 ? 0 : r;
+    }
+    const x = u ? BigInt.asUintN(64, toBig(a)) : BigInt.asIntN(64, toBig(a)), y = u ? BigInt.asUintN(64, toBig(b)) : BigInt.asIntN(64, toBig(b));
+    if (y === 0n) fail("UXB_MOD_ZERO", "modulo by zero");
+    return wrapW(x % y, u);
+  };
+  // Tamsayi us: negatif us 1/(a^n) degerinin sifira dogru kesilmis halidir (0 tabani sifira bolme).
+  const pow64 = (a, b, u) => {
+    const x = toBig(a), y = toBig(b);
+    if (y >= 0n) return wrapW(x ** y, u);
+    if (x === 0n) fail("UXB_DIV_ZERO", "division by zero");
+    if (x === 1n) return 1;
+    if (x === -1n) return (y % 2n === 0n) ? 1 : wrapW(-1n, u);
+    return 0;
+  };
+  // Bit islemleri BigInt uzerinde tanimlidir; sonuc hibrit bicime normalize edilir.
+  const bit64 = (b, u) => wrapW(b, u);
+  // AND/OR/XOR/NOT: iki islenen int32 araligindaysa JS 32 bit islemi 64 bit iki tumleyen sonucuyla aynidir
+  // (isaret uzatmasi tutarli); isaretsiz sonuc negatifse ya da islenen genisse BigInt yolu.
+  const i32 = (v) => typeof v === "number" && (v | 0) === v;
+  const and64 = (a, b, u) => { if (i32(a) && i32(b)) { const r = a & b; if (!u || r >= 0) return r; } return wrapW(toBig(a) & toBig(b), u); };
+  const or64 = (a, b, u) => { if (i32(a) && i32(b)) { const r = a | b; if (!u || r >= 0) return r; } return wrapW(toBig(a) | toBig(b), u); };
+  const xor64 = (a, b, u) => { if (i32(a) && i32(b)) { const r = a ^ b; if (!u || r >= 0) return r; } return wrapW(toBig(a) ^ toBig(b), u); };
+  const not64 = (a, u) => { if (i32(a)) { const r = ~a; if (!u || r >= 0) return r; } return wrapW(~toBig(a), u); };
   const formatF32 = (value) => formatSignificantNumber(Math.fround(Number(value)), 7);
 
   const uxb = {
@@ -109,7 +295,9 @@
       if (state.sink && typeof state.sink.write === "function") {
         state.sink.write(text + "\n");
       } else if (!state.sink && typeof process !== "undefined" && process.stdout) {
-        process.stdout.write(text + "\n");
+        // S-776 (2026-12-12): stdout of a host process gets the platform newline (CRLF on Windows), as the
+        // AST/MIR interpreters and native x64 write it; sinks (browser, host) keep receiving "\n".
+        process.stdout.write(text + (process.platform === "win32" ? "\r\n" : "\n"));
       } else if (state.sink && typeof state.sink.writeLine === "function") {
         state.sink.writeLine(line);
       } else if (typeof globalObject.console !== "undefined" && typeof globalObject.console.log === "function") {
@@ -188,28 +376,64 @@
       const op = String(name || "").toUpperCase();
       const a = Array.isArray(args) ? args : [];
       switch (op) {
-        case "ABS": return Math.abs(Number(a[0] || 0));
+        case "ABS": return typeof a[0] === "bigint" ? (a[0] < 0n ? -a[0] : a[0]) : Math.abs(Number(a[0] ?? 0));
         case "SQR":
-        case "SQRT": return Math.sqrt(Number(a[0] || 0));
-        case "SIN": return Math.sin(Number(a[0] || 0));
-        case "COS": return Math.cos(Number(a[0] || 0));
-        case "TAN": return Math.tan(Number(a[0] || 0));
-        case "ATN": return Math.atan(Number(a[0] || 0));
-        case "LOG": return Math.log(Number(a[0] || 0));
-        case "EXP": return Math.exp(Number(a[0] || 0));
-        case "FIX": return Math.trunc(Number(a[0] || 0));
-        case "INT": return Math.floor(Number(a[0] || 0));
+        case "SQRT": return Math.sqrt(Number(a[0] ?? 0));
+        case "SIN": return Math.sin(Number(a[0] ?? 0));
+        case "COS": return Math.cos(Number(a[0] ?? 0));
+        case "TAN": return Math.tan(Number(a[0] ?? 0));
+        case "ATN": return Math.atan(Number(a[0] ?? 0));
+        case "LOG": return Math.log(Number(a[0] ?? 0));
+        case "EXP": return Math.exp(Number(a[0] ?? 0));
+        case "FIX": return typeof a[0] === "bigint" ? a[0] : Math.trunc(Number(a[0] || 0));
+        case "INT": return typeof a[0] === "bigint" ? a[0] : Math.floor(Number(a[0] || 0));
+        case "ROUND":
+        case "ROUND_EVEN":
+        case "ROUND_AWAY":
+        case "ROUND_TRUNC":
+        case "ROUND_FLOOR":
+        case "ROUND_CEIL": {
+          if (typeof a[0] === "bigint") return a[0];
+          const value = Number(a[0] || 0);
+          const modeName = String(op).toUpperCase();
+          const mode = modeName === "ROUND_AWAY" ? 1 : modeName === "ROUND_TRUNC" ? 2 : modeName === "ROUND_FLOOR" ? 3 : modeName === "ROUND_CEIL" ? 4 : Number(a[1] ?? 0);
+          if (mode === 2) return Math.trunc(value);
+          if (mode === 3) return Math.floor(value);
+          if (mode === 4) return Math.ceil(value);
+          const lower = Math.floor(value);
+          const fraction = value - lower;
+          return fraction < 0.5 ? lower : fraction > 0.5 ? lower + 1 : (mode === 1 ? (value < 0 ? lower : lower + 1) : (lower % 2 === 0 ? lower : lower + 1));
+        }
         case "CINT":
         case "CLNG": {
+          if (typeof a[0] === "bigint") return a[0];
           const value = Number(a[0] || 0);
           const lower = Math.floor(value);
           const fraction = value - lower;
           return fraction < 0.5 ? lower : fraction > 0.5 ? lower + 1 : lower % 2 === 0 ? lower : lower + 1;
         }
-        case "CSNG":
-        case "CDBL":
-        case "VAL": return Number(a[0] || 0);
-        case "SGN": return Math.sign(Number(a[0] || 0));
+        case "CSNG": return Math.fround(Number(a[0] ?? 0));
+        case "CDBL": return Number(a[0] ?? 0);
+        case "VAL": return uxbVal(a[0]);
+        case "SGN": return typeof a[0] === "bigint" ? (a[0] > 0n ? 1 : a[0] < 0n ? -1 : 0) : Math.sign(Number(a[0] || 0));
+        // TIP-P1b: BOOLEAN -1/0; BigInt and integer Numbers are never NaN/Inf.
+        // TIP-P2b: tipli parse ic yuzeyi (semantic uretilmis yardimcilar cagirir). I64/U64 S-085 hibrit
+        // tasiyicisiyla (ux.i64/u64: guvenli aralikta Number, disinda BigInt) tam; digerleri Number.
+        case "_UXB_VAL_STATUS": return uxbParseNum.raw(a[0], Number(a[1]), Number(a[2]))[0];
+        case "_UXB_VALI8_VALUE":
+        case "_UXB_VALU8_VALUE":
+        case "_UXB_VALI16_VALUE":
+        case "_UXB_VALU16_VALUE":
+        case "_UXB_VALI32_VALUE":
+        case "_UXB_VALU32_VALUE":
+        case "_UXB_VALI64_VALUE":
+        case "_UXB_VALU64_VALUE":
+        case "_UXB_VALF32_VALUE":
+        case "_UXB_VALF64_VALUE":
+          { const k = { _UXB_VALI8_VALUE: 1, _UXB_VALU8_VALUE: 2, _UXB_VALI16_VALUE: 3, _UXB_VALU16_VALUE: 4, _UXB_VALI32_VALUE: 5, _UXB_VALU32_VALUE: 6, _UXB_VALI64_VALUE: 7, _UXB_VALU64_VALUE: 8, _UXB_VALF32_VALUE: 9, _UXB_VALF64_VALUE: 10 }[op]; const r = uxbParseNum(a[0], k, Number(a[1])); return r[0] ? 0 : k === 7 ? i64(r[1]) : k === 8 ? u64(r[1]) : Number(r[1]); }
+        case "ISNAN": return typeof a[0] === "number" && Number.isNaN(a[0]) ? -1 : 0;
+        case "ISINF": return a[0] === Infinity || a[0] === -Infinity ? -1 : 0;
+        case "ISFINITE": return typeof a[0] === "bigint" || Number.isFinite(Number(a[0])) ? -1 : 0;
         case "RND": return uxb.random.next();
         case "TIMER": return uxb.time.timer();
         case "CSRLIN": return state.cursor.row;
@@ -217,7 +441,16 @@
         case "ASC": return String(a[0] || "").charCodeAt(0) || 0;
         case "CHR": return String.fromCharCode(Number(a[0] || 0));
         case "STR": return formatNumber(a[0]);
-        case "LEN": return String(a[0] ?? "").length;
+        case "LEN": {
+          if (a.length === 1 && Array.isArray(a[0])) return a[0].length;
+          const lenSelector = a.length >= 2 ? String(a[0] ?? "UTF8").toUpperCase() : "UTF8";
+          const lenText = String(a.length >= 2 ? (a[1] ?? "") : (a[0] ?? ""));
+          if (lenSelector === "UTF16") return lenText.length;
+          if (lenSelector === "UTF32" || lenSelector === "CODEPOINT" || lenSelector === "GRAPHEME") return Array.from(lenText).length;
+          if (lenSelector === "ASCII") { for (const ch of lenText) if (ch.codePointAt(0) > 127) return fail("UXB_LEN_ASCII", "LEN ASCII selector requires ASCII text"); return lenText.length; }
+          if (lenSelector === "UTF8" || lenSelector === "BYTES") return new TextEncoder().encode(lenText).length;
+          return fail("UXB_LEN_SELECTOR", `unknown LEN selector: ${lenSelector}`);
+        }
         // S-107: FOR EACH over a STRING walks Unicode CODE POINTS. JS strings are UTF-16, so a code
         // point outside the BMP is a surrogate PAIR (2 code units); CPLEN(s, pos) is the width (in
         // code units, matching LEN/MID's own unit) of the code point starting at 0-based unit pos.
@@ -232,15 +465,18 @@
           }
           return 1;
         }
-        case "LEFT": return String(a[0] ?? "").substring(0, Number(a[1] || 0));
+        // S-290: konum/uzunluk gecerliligi derleyicide (semantic_text_args.fbs) denetlenir; burada 0 gecerli bir
+        // degerdir ve `|| varsayilan` ile yutulmaz (MID(s, i, 0) = "").
+        case "LEFT": return String(a[0] ?? "").substring(0, Number(a[1] ?? 0));
         case "RIGHT": {
           const source = String(a[0] ?? "");
-          return source.substring(Math.max(0, source.length - Number(a[1] || 0)));
+          const count = Number(a[1] ?? 0);
+          return count <= 0 ? "" : source.substring(Math.max(0, source.length - count));
         }
         case "MID": {
           const source = String(a[0] ?? "");
-          const start = Math.max(0, Number(a[1] || 1) - 1);
-          return source.substring(start, start + Number(a[2] || source.length));
+          const start = Math.max(0, Number(a[1] ?? 1) - 1);
+          return a.length >= 3 ? source.substring(start, start + Number(a[2])) : source.substring(start);
         }
         case "INSTR": {
           // INSTR(metin, aranan) ya da INSTR(baslangic, metin, aranan); S-247: baslangic eskiden metin sanilip yok sayiliyordu.
@@ -248,6 +484,8 @@
           const instrFrom = instrHasStart ? Math.max(1, Number(a[0] || 1)) : 1;
           const instrHay = String(a[instrHasStart ? 1 : 0] ?? "");
           const instrNeedle = String(a[instrHasStart ? 2 : 1] ?? "");
+          // S-292: bos aranan baslangicta eslesir, baslangic > LEN+1 ise 0 (src/common/uxb_text_instr.fbs sozlesmesi).
+          if (instrNeedle === "") return instrFrom <= instrHay.length + 1 ? instrFrom : 0;
           return instrHay.indexOf(instrNeedle, instrFrom - 1) + 1;
         }
         case "LCASE": return String(a[0] ?? "").toLowerCase();
@@ -265,18 +503,30 @@
             return fail("UXB_STRING_CODE", "STRING char code range error or empty text");
           return String.fromCharCode(code).repeat(count);
         }
-        case "HEX": return Math.trunc(Number(a[0] || 0)).toString(16).toUpperCase();
-        case "OCT": return Math.trunc(Number(a[0] || 0)).toString(8);
-        case "BIN": return Math.trunc(Number(a[0] || 0)).toString(2);
+        case "HEX": { let q = typeof a[0] === "bigint" ? a[0] : BigInt(Math.trunc(Number(a[0] || 0))); if (q < 0n) q = BigInt.asUintN(64, q); return q.toString(16).toUpperCase(); }
+        case "OCT": { let q = typeof a[0] === "bigint" ? a[0] : BigInt(Math.trunc(Number(a[0] || 0))); if (q < 0n) q = BigInt.asUintN(64, q); return q.toString(8); }
+        case "BIN": { let q = typeof a[0] === "bigint" ? a[0] : BigInt(Math.trunc(Number(a[0] || 0))); if (q < 0n) q = BigInt.asUintN(64, q); return q.toString(2); }
         case "ROL": return ((a[0] << a[1]) | (a[0] >>> (32 - a[1]))) | 0;
         case "ROR": return ((a[0] >>> a[1]) | (a[0] << (32 - a[1]))) | 0;
-        case "POW": return Math.pow(Number(a[0] || 0), Number(a[1] || 0));
+        case "POW": return Math.pow(Number(a[0] ?? 0), Number(a[1] ?? 0));
         case "BIGINIT": {
           const kind = String(a[0] ?? "").toUpperCase();
           const value = String(a[1] ?? "0");
           if (kind === "BIGI" || kind === "BIGINT") return BigInt(value);
           return fail("UXB_BIG_RUNTIME_REQUIRED", `BIGINIT ${kind} requires a real external precision runtime`);
         }
+        case "RATIONAL.FROM_I64": return rational(Number(a[0] ?? 0), 1);
+        case "RATIONAL.FROM_PAIR": { const n = Number(a[0] ?? 0), d = Number(a[1] ?? 0); if (d === 0) return fail("UXB_INTERP_ERR_DIV_ZERO", "RATIONAL.FROM_PAIR divide by zero"); return rational(n, d); }
+        case "RATIONAL.ADD": { const x = a[0]?.__uxbRational ? a[0] : { n: Number(a[0] ?? 0), d: 1 }, y = a[1]?.__uxbRational ? a[1] : { n: Number(a[1] ?? 0), d: 1 }; return rational(x.n * y.d + y.n * x.d, x.d * y.d); }
+        case "RATIONAL.SUB": { const x = a[0]?.__uxbRational ? a[0] : { n: Number(a[0] ?? 0), d: 1 }, y = a[1]?.__uxbRational ? a[1] : { n: Number(a[1] ?? 0), d: 1 }; return rational(x.n * y.d - y.n * x.d, x.d * y.d); }
+        case "RATIONAL.MUL": { const x = a[0]?.__uxbRational ? a[0] : { n: Number(a[0] ?? 0), d: 1 }, y = a[1]?.__uxbRational ? a[1] : { n: Number(a[1] ?? 0), d: 1 }; return rational(x.n * y.n, x.d * y.d); }
+        case "RATIONAL.DIV": { const x = a[0]?.__uxbRational ? a[0] : { n: Number(a[0] ?? 0), d: 1 }, y = a[1]?.__uxbRational ? a[1] : { n: Number(a[1] ?? 0), d: 1 }; if (y.n === 0) return fail("UXB_INTERP_ERR_DIV_ZERO", "RATIONAL.DIV divide by zero"); return rational(x.n * y.d, x.d * y.n); }
+        case "RATIONAL.EQ": { const x = a[0]?.__uxbRational ? a[0] : { n: Number(a[0] ?? 0), d: 1 }, y = a[1]?.__uxbRational ? a[1] : { n: Number(a[1] ?? 0), d: 1 }; return x.n * y.d === y.n * x.d ? -1 : 0; }
+        case "RATIONAL.NE": { const x = a[0]?.__uxbRational ? a[0] : { n: Number(a[0] ?? 0), d: 1 }, y = a[1]?.__uxbRational ? a[1] : { n: Number(a[1] ?? 0), d: 1 }; return x.n * y.d !== y.n * x.d ? -1 : 0; }
+        case "RATIONAL.LT": { const x = a[0]?.__uxbRational ? a[0] : { n: Number(a[0] ?? 0), d: 1 }, y = a[1]?.__uxbRational ? a[1] : { n: Number(a[1] ?? 0), d: 1 }; return x.n * y.d < y.n * x.d ? -1 : 0; }
+        case "RATIONAL.LE": { const x = a[0]?.__uxbRational ? a[0] : { n: Number(a[0] ?? 0), d: 1 }, y = a[1]?.__uxbRational ? a[1] : { n: Number(a[1] ?? 0), d: 1 }; return x.n * y.d <= y.n * x.d ? -1 : 0; }
+        case "RATIONAL.GT": { const x = a[0]?.__uxbRational ? a[0] : { n: Number(a[0] ?? 0), d: 1 }, y = a[1]?.__uxbRational ? a[1] : { n: Number(a[1] ?? 0), d: 1 }; return x.n * y.d > y.n * x.d ? -1 : 0; }
+        case "RATIONAL.GE": { const x = a[0]?.__uxbRational ? a[0] : { n: Number(a[0] ?? 0), d: 1 }, y = a[1]?.__uxbRational ? a[1] : { n: Number(a[1] ?? 0), d: 1 }; return x.n * y.d >= y.n * x.d ? -1 : 0; }
         default:
           return fail("UXB_JS_BUILTIN_UNSUPPORTED", `unsupported uXBasic builtin on JavaScript target: ${op}`);
       }
@@ -315,6 +565,28 @@
   };
 
   uxb.data = {
+    _dataItems: [],
+    _dataLabels: Object.create(null),
+    _dataCursor: 0,
+    dataAppend(label, ...values) {
+      const key = String(label ?? "").toUpperCase();
+      if (key) this._dataLabels[key] = this._dataItems.length;
+      this._dataItems.push(...values);
+      return 0;
+    },
+    dataRead(...targets) {
+      if (this._dataCursor + targets.length > this._dataItems.length) return fail("UXB_DATA_EXHAUSTED", "UXB_DATA_EXHAUSTED");
+      const values = this._dataItems.slice(this._dataCursor, this._dataCursor + targets.length);
+      this._dataCursor += targets.length;
+      return values;
+    },
+    dataRestore(label = "") {
+      const key = String(label ?? "").toUpperCase();
+      if (!key) { this._dataCursor = 0; return 0; }
+      if (!(key in this._dataLabels)) return fail("UXB_DATA_LABEL_UNKNOWN", "UXB_DATA_LABEL_UNKNOWN: " + key);
+      this._dataCursor = this._dataLabels[key];
+      return 0;
+    },
     arrayNew(length = 0, fill = 0, lower = 0) {
       const { n, lo } = checkedArrayShape(length, lower, true);
       const arr = Array(n).fill(fill);
@@ -331,7 +603,9 @@
         const first = Math.max(lo, oldLo), last = Math.min(lo + n - 1, oldHi);
         for (let i = first; i <= last; i++) next[i-lo] = array[i-oldLo];
       }
-      // Preserve descriptor identity for forwarded array parameters.
+    // REF aliases keep the old array generation alive; REDIM returns a replacement.
+    if ((array.__uxbRefCount|0) > 0) { array.__uxbRefStale = true; next.__uxbLower = lo; return next; }
+    // Preserve descriptor identity for forwarded array parameters.
       array.length = n;
       for (let i = 0; i < n; i++) array[i] = next[i];
       array.__uxbLower = lo;
@@ -346,7 +620,28 @@
       array[i] = value;
       return value;
     },
+    inlineFieldStore(root, index, field, value, lower, count, type) {
+      const i = Number(index) - Number(lower);
+      if (i < 0 || i >= Number(count)) return fail("UXB_REF_BOUNDS", "REF index out of bounds: " + field);
+      const key = String(root).toUpperCase() + "." + String(field).toUpperCase();
+      if (!this._inlineFields) this._inlineFields = Object.create(null);
+      if (!this._inlineFields[key]) this._inlineFields[key] = Array(Number(count)).fill("");
+      this._inlineFields[key][i] = String(type).toUpperCase().indexOf("STRING") >= 0 ? String(value) : value;
+      return value;
+    },
+    inlineFieldLoad(root, index, field, lower, count, type) {
+      const i = Number(index) - Number(lower);
+      if (i < 0 || i >= Number(count)) return fail("UXB_REF_BOUNDS", "REF index out of bounds: " + field);
+      const key = String(root).toUpperCase() + "." + String(field).toUpperCase();
+      if (!this._inlineFields) this._inlineFields = Object.create(null);
+      if (!this._inlineFields[key]) this._inlineFields[key] = Array(Number(count)).fill("");
+      return this._inlineFields[key][i] === undefined ? 0 : this._inlineFields[key][i];
+    },
+    inlineFieldRef(root, field, lower, count) {
+      return { __uxbInlineRef: true, root, field, lower: Number(lower), count: Number(count) };
+    },
     arrayFieldRecord(array, index) {
+      if (array && array.__uxbRefStale) return fail("UXB_REF_STALE", "stale REF after REDIM");
       let record = this.arrayLoad(array, index);
       if (record === 0) { record = {}; this.arrayStore(array, index, record); }
       if (!record || typeof record !== "object") return fail("UXB_RECORD_ARRAY_TYPE", "inline record expected");
@@ -361,7 +656,21 @@
     arrayFieldStore(array, index, field, value, offset, width, type) {
       const record = this.arrayFieldRecord(array, index);
       if (String(type).toUpperCase().replace(/^TYPE_/, "") === "STRING") return record[field] = String(value);
-      return uxb.object.unionFieldStore(record, field, value, offset, width, type);
+      const stored = uxb.object.unionFieldStore(record, field, value, offset, width, type);
+      record[field] = stored;
+      return stored;
+    },
+    refAlias(array) {
+      if (!Array.isArray(array)) return fail("UXB_REF_TARGET_MISSING", "REF requires an array");
+      array.__uxbRefCount = (array.__uxbRefCount|0) + 1; return array;
+    },
+    // S-765 (2026-12-12): ERASE(a) is an UNALLOCATED DIM: the variable gets a fresh empty array. The old
+    // array object may still be held by a REF alias or a forwarded array parameter; emptying it makes every
+    // later access through such a holder fail with "array index out of bounds" (as on the other engines)
+    // instead of reading/writing storage the program has released.
+    arrayRelease(array) {
+      if (Array.isArray(array)) { array.length = 0; }
+      return 0;
     },
     // S-101: LBOUND/UBOUND of an array whose bounds exist only at run time (REDIM'd array,
     // `arr AS T[]` parameter). Compile-time bounds are folded to constants by the lowering.
@@ -415,17 +724,78 @@
       } else if (c.kind === "DICT") {
         if (o === "SET") { c.value.set(String(args[0]), args[1]); return -1; }
         if (o === "GET") return c.value.get(String(args[0]));
+        if (o === "KEYAT") { const i = Number(args[0]) | 0; const keys = Array.from(c.value.keys()); if (i < 0 || i >= keys.length) return fail("UXB_COLLECTION_INDEX", "DICT key index out of range"); return keys[i]; }
+        if (o === "VALUEAT") { const i = Number(args[0]) | 0; const values = Array.from(c.value.values()); if (i < 0 || i >= values.length) return fail("UXB_COLLECTION_INDEX", "DICT value index out of range"); return values[i]; }
         if (o === "HAS") return c.value.has(String(args[0])) ? -1 : 0;   // S-569/S-246: dilde DOGRU = -1 (AST, MIR, x64 ile ayni)
         if (o === "CLEAR") { c.value.clear(); return -1; }
         if (o === "LEN") return c.value.size;
       } else if (c.kind === "SET") {
         if (o === "ADD") { c.value.add(args[0]); return -1; }
+        if (o === "MEMBERAT") { const i = Number(args[0]) | 0; const values = Array.from(c.value.values()); if (i < 0 || i >= values.length) return fail("UXB_COLLECTION_INDEX", "SET member index out of range"); return values[i]; }
         if (o === "HAS") return c.value.has(args[0]) ? -1 : 0;   // S-569/S-246: dilde DOGRU = -1
         if (o === "REMOVE") { c.value.delete(args[0]); return -1; }
         if (o === "CLEAR") { c.value.clear(); return -1; }
         if (o === "LEN") return c.value.size;
       }
       return fail("UXB_COLLECTION_OP", `unsupported ${c.kind} operation: ${o}`);
+    },
+  };
+
+  // K3 iterator ABI: handles are independent from collection handles; NEXT
+  // always returns an explicit hasValue bit.
+  uxb.iterators = {
+    nextId: 1,
+    values: new Map(),
+    create(source, kind, policy = "LIVE") {
+      const k = String(kind || "").toUpperCase();
+      const baseKind = k.startsWith("ARRAY:") ? "ARRAY" : k;
+      const p = String(policy || "LIVE").toUpperCase();
+      if (p !== "LIVE" && p !== "SNAPSHOT") return fail("UXB_ITER_POLICY", `invalid iterator policy: ${policy}`);
+      let values = [], keys = [], liveArray = null;
+      if (baseKind === "STRING") values = Array.from(String(source ?? ""));
+      else if (baseKind === "ARRAY") {
+        if (!Array.isArray(source)) return fail("UXB_ITER_PROVIDER", "ARRAY source is not an array");
+        if (p === "SNAPSHOT") values = Array.from(source);
+        else liveArray = source;
+      }
+      else {
+        const c = this._collection(source, baseKind);
+        if (!c) return fail("UXB_ITER_PROVIDER", `unsupported iterator provider: ${baseKind}`);
+        if (baseKind === "DICT") { keys = Array.from(c.value.keys()); values = Array.from(c.value.values()); }
+        else if (baseKind === "SET") values = Array.from(c.value.values());
+        else values = Array.from(c.value);
+      }
+      if (p === "SNAPSHOT") { values = values.slice(); keys = keys.slice(); }
+      const id = `i${this.nextId++}`;
+      this.values.set(id, { kind: baseKind, values, keys, liveArray, cursor: 0, closed: false, aux: 0 });
+      return id;
+    },
+    _collection(id, kind) {
+      const c = uxb.collections.values.get(String(id));
+      return c && c.kind === kind ? c : null;
+    },
+    next(id) {
+      const it = this.values.get(String(id));
+      if (!it || it.closed) return fail("UXB_ITER_HANDLE", "invalid or closed iterator handle");
+      if (it.kind === "ARRAY" && it.liveArray !== null) {
+        if (it.cursor >= it.liveArray.length) return { hasValue: 0, value: 0 };
+        return { hasValue: -1, value: it.liveArray[it.cursor++] };
+      }
+      if (it.cursor >= it.values.length) return { hasValue: 0, value: 0 };
+      const n = it.cursor++;
+      it.aux = it.kind === "DICT" ? it.values[n] : (it.kind === "SET" ? n : 0);
+      return { hasValue: -1, value: it.kind === "DICT" ? it.keys[n] : it.values[n] };
+    },
+    aux(id) {
+      const it = this.values.get(String(id));
+      if (!it || it.closed) return fail("UXB_ITER_HANDLE", "invalid or closed iterator handle");
+      return it.aux ?? 0;
+    },
+    close(id) {
+      const it = this.values.get(String(id));
+      if (!it) return 1;
+      it.closed = true;
+      return 1;
     },
   };
 
@@ -488,17 +858,27 @@
     classes: new Map(),
     unions: new Map(),
     recordBytes: new WeakMap(),
-    async create(className = "OBJECT", ...args) {
+    resolveUserRoutine(name, internal = false) {
+      const key = String(name || "").toUpperCase();
+      if (internal && globalObject.uxb && globalObject.uxb.__internalFunctions) {
+        const fn = globalObject.uxb.__internalFunctions[key];
+        if (typeof fn === "function") return fn;
+      }
+      return uxb.exports[key];
+    },
+    async _create(className, args, internal) {
       const name = String(className || "OBJECT").toUpperCase();
       const spec = this.classes.get(name);
       if (!spec) return fail("UXB_CLASS_NOT_REGISTERED", name);
       const object = { __uxbClass: name, __uxbVTable: spec.slots.slice() };
       // S-485 / S-487 (P0.2): only the constructor of the class being created runs here; the base constructors are called from inside its body
       // (the front end writes `SUPER.CONSTRUCTOR(args)` as its first statement), so every engine runs the same chain.
-      const construct = async (key) => { const cur = this.classes.get(String(key).toUpperCase()); if (!cur) return fail("UXB_CLASS_NOT_REGISTERED", key); if (cur.ctor) { const fn = uxb.exports[cur.ctor]; if (typeof fn !== "function") return fail("UXB_CONSTRUCTOR_NOT_FOUND", cur.ctor); await fn(object, ...args.slice(0, cur.ctorParamCount)); } };
+      const construct = async (key) => { const cur = this.classes.get(String(key).toUpperCase()); if (!cur) return fail("UXB_CLASS_NOT_REGISTERED", key); if (cur.ctor) { const fn = this.resolveUserRoutine(cur.ctor, internal); if (typeof fn !== "function") return fail("UXB_CONSTRUCTOR_NOT_FOUND", cur.ctor); await fn(object, ...args.slice(0, cur.ctorParamCount)); } };
       await construct(name);
       return object;
     },
+    async create(className = "OBJECT", ...args) { return this._create(className, args, false); },
+    async createInternal(className = "OBJECT", args = []) { return this._create(className, Array.isArray(args) ? args : [], true); },
     registerClass(className, slots = [], ctor = "", dtor = "", base = "", ctorParamCount = 0) {
       this.classes.set(String(className || "OBJECT").toUpperCase(), {slots: Array.isArray(slots) ? slots.slice() : [], ctor: String(ctor || "").toUpperCase(), dtor: String(dtor || "").toUpperCase(), base: String(base || "").toUpperCase(), ctorParamCount: Math.max(0, Number(ctorParamCount)|0)});
       return 1;
@@ -573,32 +953,33 @@
       if (t === "U64" || t === "ULONGINT") { if (w !== 8) return fail("UXB_UNION_FIELD_TYPE", "U64 UNION field must be 8 bytes"); dv.setBigUint64(off, typeof value === "bigint" ? value : BigInt(Math.trunc(n)), true); return value; }
       return fail("UXB_UNION_FIELD_TYPE", `unsupported UNION field type: ${type}`);
     },
-    async callStaticMethod(target, args = []) {
-      const fn = uxb.exports[String(target).toUpperCase()];
+    async callStaticMethod(target, args = [], internal = false) {
+      const fn = this.resolveUserRoutine(target, internal);
       if (typeof fn !== "function") return fail("UXB_STATIC_METHOD_NOT_FOUND", target);
       return await fn(...(Array.isArray(args) ? args : []));
     },
-    async callMethod(object, target, args = []) {
+    async callMethod(object, target, args = [], internal = false) {
       if (!object || object.__uxbDeleted) return fail("UXB_OBJECT_TARGET_MISSING", "callMethod target is missing (method call on a null object reference)");
-      const fn = uxb.exports[String(target).toUpperCase()];
+      const fn = this.resolveUserRoutine(target, internal);
       if (typeof fn !== "function") return fail("UXB_METHOD_NOT_FOUND", `method not found: ${target}`);
       return await fn(object, ...(Array.isArray(args) ? args : []));
     },
-    async virtualCall(object, slot, args = []) {
+    async virtualCall(object, slot, args = [], internal = false) {
       if (!object || object.__uxbDeleted) return fail("UXB_OBJECT_TARGET_MISSING", "virtualCall target is missing (method call on a null object reference)");
       const index = Number(slot) | 0;
       const target = object.__uxbVTable && object.__uxbVTable[index];
       if (!target) return fail("UXB_VTABLE_SLOT_MISSING", `vtable slot ${index} is not bound for ${object.__uxbClass}`);
-      const fn = uxb.exports[String(target).toUpperCase()];
+      const fn = this.resolveUserRoutine(target, internal);
       if (typeof fn !== "function") return fail("UXB_METHOD_NOT_FOUND", `vtable target not found: ${target}`);
       return await fn(object, ...(Array.isArray(args) ? args : []));
     },
-    async delete(object) {
+    async delete(object, internal = false) {
       // S-616: a DELETE of the same object from inside its own destructor does nothing (the chain is already running).
       if (!object || object.__uxbDeleted || object.__uxbDestroying) return 0;
       object.__uxbDestroying = true;
-      const destroy = async (key) => { const cur = this.classes.get(String(key).toUpperCase()); if (!cur) return fail("UXB_CLASS_NOT_REGISTERED", key); if (cur.dtor) { const fn = uxb.exports[cur.dtor]; if (typeof fn !== "function") return fail("UXB_DESTRUCTOR_NOT_FOUND", cur.dtor); await fn(object); } if (cur.base) await destroy(cur.base); };
-      await destroy(object.__uxbClass); object.__uxbDeleted = true; object.__uxbDestroying = false; return 0;
+      const destroy = async (key) => { const cur = this.classes.get(String(key).toUpperCase()); if (!cur) return fail("UXB_CLASS_NOT_REGISTERED", key); if (cur.dtor) { const fn = this.resolveUserRoutine(cur.dtor, internal); if (typeof fn !== "function") return fail("UXB_DESTRUCTOR_NOT_FOUND", cur.dtor); await fn(object); } if (cur.base) await destroy(cur.base); };
+      try { await destroy(object.__uxbClass); } finally { object.__uxbDeleted = true; object.__uxbDestroying = false; }
+      return 0;
     },
   };
 
@@ -673,14 +1054,20 @@
         case "LISTLEN": return uxb.collections.op("LEN", args[0]);
         case "DICTSET": return uxb.collections.op("SET", args[0], args[1], args[2]);
         case "DICTGET": return uxb.collections.op("GET", args[0], args[1]);
+        case "DICTKEYAT": return uxb.collections.op("KEYAT", args[0], args[1]);
+        case "DICTVALUEAT": return uxb.collections.op("VALUEAT", args[0], args[1]);
         case "DICTHAS": return uxb.collections.op("HAS", args[0], args[1]);
         case "DICTCLEAR": return uxb.collections.op("CLEAR", args[0]);
         case "DICTLEN": return uxb.collections.op("LEN", args[0]);
         case "SETADD": return uxb.collections.op("ADD", args[0], args[1]);
         case "SETHAS": return uxb.collections.op("HAS", args[0], args[1]);
+        case "SETMEMBERAT": return uxb.collections.op("MEMBERAT", args[0], args[1]);
         case "SETREMOVE": return uxb.collections.op("REMOVE", args[0], args[1]);
         case "SETCLEAR": return uxb.collections.op("CLEAR", args[0]);
         case "SETLEN": return uxb.collections.op("LEN", args[0]);
+        case "__UXB_DATA_APPEND": return uxb.data.dataAppend(args[0], ...args.slice(1));
+        case "__UXB_DATA_READ": return uxb.data.dataRead(...args);
+        case "__UXB_DATA_RESTORE": return uxb.data.dataRestore(args[0]);
         case "PROGRAM_END": {
           // S-538: END inside a SUB/FUNCTION ends the whole program. The signal unwinds every awaiting routine up to the
           // entry point, whose catch handler treats it as a normal end (no message, exit status 0).
@@ -712,6 +1099,20 @@
     get ctx() { return state.ctx; },
     get wasm() { return uxb.wasm.instance || null; },
     set wasm(value) { uxb.wasm.instance = value; },
+    big: toBig,
+    i64,
+    u64,
+    add64,
+    sub64,
+    mul64,
+    div64,
+    mod64,
+    pow64,
+    bit64,
+    and64,
+    or64,
+    xor64,
+    not64,
     print: (...args) => uxb.console.print(...args),
     println: (...args) => uxb.console.println(...args),
     printSeparator: kind => uxb.console.separator(kind),
@@ -734,9 +1135,14 @@
     pointerOf: (...args) => uxb.lang.pointerOf(...args),
     arrayNew: (...args) => uxb.data.arrayNew(...args),
     arrayResize: (...args) => uxb.data.arrayResize(...args),
+    refAlias: (...args) => uxb.data.refAlias(...args),
+    arrayRelease: (...args) => uxb.data.arrayRelease(...args),
     arrayLoad: (...args) => uxb.data.arrayLoad(...args),
     arrayStore: (...args) => uxb.data.arrayStore(...args),
     arrayFieldLoad: (...args) => uxb.data.arrayFieldLoad(...args),
+    inlineFieldLoad: (...args) => uxb.data.inlineFieldLoad(...args),
+    inlineFieldStore: (...args) => uxb.data.inlineFieldStore(...args),
+    inlineFieldRef: (...args) => uxb.data.inlineFieldRef(...args),
     arrayFieldStore: (...args) => uxb.data.arrayFieldStore(...args),
     arrayLBound: (...args) => uxb.data.arrayLBound(...args),
     arrayUBound: (...args) => uxb.data.arrayUBound(...args),
@@ -748,6 +1154,7 @@
     memoryReadSequence: (...args) => uxb.memory.readSequence(...args),
     memoryWriteSequence: (...args) => uxb.memory.writeSequence(...args),
     objectNew: (...args) => uxb.object.create(...args),
+    objectNewInternal: (className, args = []) => uxb.object.createInternal(className, args),
     fieldLoad: (...args) => uxb.object.fieldLoad(...args),
     fieldStore: (...args) => uxb.object.fieldStore(...args),
     unionFieldLoad: (...args) => uxb.object.unionFieldLoad(...args),
@@ -762,6 +1169,7 @@
     text: (...args) => uxb.canvas.text(...args),
     builtin: (...args) => uxb.lang.builtin(...args),
     callHost: async (...args) => await uxb.host.call(...args),
+    iterators: uxb.iterators,
   };
 
   Object.defineProperty(uxb, "compat", { value: compat, enumerable: false, configurable: false, writable: false });

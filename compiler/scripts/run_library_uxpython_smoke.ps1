@@ -1,5 +1,7 @@
 param(
     [string]$Root = "",
+    # 2026-12-12 (S-775): aday derleyiciyle kosmak icin (bos = bin\uxb.exe).
+    [string]$Uxb = "",
     [switch]$SkipBuild,
     [switch]$SkipWebFailClose
 )
@@ -38,8 +40,8 @@ if (!(Test-Path $pythonDll)) { throw "Python runtime DLL not found under $python
 $env:UXPYTHON_DLL = $pythonDll
 $env:PATH = "$(Split-Path $pythonDll -Parent);$Root\bin;$env:PATH"
 
-$uxb = Join-Path $Root "bin\uxb.exe"
-if (!(Test-Path $uxb)) { throw "bin\uxb.exe not found" }
+$uxb = if ([string]::IsNullOrWhiteSpace($Uxb)) { Join-Path $Root "bin\uxb.exe" } else { (Resolve-Path $Uxb).Path }
+if (!(Test-Path $uxb)) { throw "uxb derleyicisi bulunamadi: $uxb" }
 
 function Read-TextSafe([string]$Path) {
     if (Test-Path $Path) { return Get-Content $Path -Raw }
@@ -93,6 +95,20 @@ if ($x64RunCode -ne 0 -or (Read-TextSafe $x64RunOut) -notmatch "PASS_UXPYTHON") 
     throw "uxpython AST-x64 runtime failed"
 }
 
+# 2026-12-12 (S-775): ana native yol MIR-x64 (`uxb bld`); olumlu ve olumsuz program ikisi de.
+foreach ($mirCase in @(@{ Name = "x64_mir"; Source = $source; Expect = "PASS_UXPYTHON" }, @{ Name = "x64_mir_negative"; Source = $negative; Expect = "PASS_UXPYTHON_NEGATIVE" })) {
+    $mirExe = Join-Path $work ($mirCase.Name + ".exe")
+    $mirLog = Join-Path $report ($mirCase.Name + ".txt")
+    try {
+        $ErrorActionPreference = "Continue"
+        & $uxb bld $mirCase.Source -o $mirExe --run --run-id ("uxpython_" + $mirCase.Name) -q *> $mirLog
+        $mirCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $savedErrorActionPreference
+    }
+    if ($mirCode -ne 0 -or (Read-TextSafe $mirLog) -notmatch ($mirCase.Expect + "(\r?\n|$)")) { throw "uxpython $($mirCase.Name) failed exit=$mirCode (log: $mirLog)" }
+}
+
 if (!$SkipWebFailClose) {
     $jsOut = Join-Path $work "uxpython.js"
     $webBuildLog = Join-Path $report "web_build.txt"
@@ -124,7 +140,7 @@ if (!$SkipWebFailClose) {
     schema = "uxb.library_uxpython_test.v1"
     status = "PASS"
     python_runtime = $pythonDll
-    cases = @("ast","mir","ast_negative","mir_negative","x64_ast","web_fail_close")
+    cases = @("ast","mir","ast_negative","mir_negative","x64_ast","x64_mir","x64_mir_negative","web_fail_close")
 } | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $report "uxpython_test_results.json") -Encoding UTF8
 
-Write-Host "PASS: Python bridge AST, MIR, AST-x64, negative validation and web fail-close tests"
+Write-Host "PASS: Python bridge AST, MIR, AST-x64, MIR-x64 (+negative), negative validation and web fail-close tests"

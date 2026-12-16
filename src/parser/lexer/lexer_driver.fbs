@@ -90,7 +90,7 @@ Private Sub LexSource(ByRef st As LexerState)
     PushTok st, "EOF", "", st.lineNo, st.colNo
 End Sub
 
-Sub LexerInitFromPreprocessed(ByRef st As LexerState, ByRef src As String, ByVal sourcePath As String = "")
+Sub LexerInitFromPreprocessed(ByRef st As LexerState, ByRef src As String, ByVal sourcePath As String = "", ByVal origins As UXBSourceOriginMap Ptr = 0)
     st.sourceFile = sourcePath
     st.sourceText = src
     st.preprocessFailed = 0
@@ -98,9 +98,12 @@ Sub LexerInitFromPreprocessed(ByRef st As LexerState, ByRef src As String, ByVal
     st.cursor = 1
     st.lineNo = 1
     st.colNo = 1
+    st.origins = origins
     TokenListInit st.tokens
     LexerDiagnosticListInit st.diagnostics
     LexSource st
+    ' Lexing is complete; never retain a pointer to a caller-local PP result.
+    st.origins = 0
 End Sub
 
 Sub LexerInit(ByRef st As LexerState, ByRef src As String, ByVal sourcePath As String = "")
@@ -114,7 +117,7 @@ Sub LexerInitWithLegacyPreprocess(ByRef st As LexerState, ByRef src As String, B
     ' Geriye uyumluluk yolu. Yeni kod bu fonksiyonu kullanmamalidir.
     Dim pp As PreprocessResult
     If LexerPreprocessSourceEx(src, sourcePath, pp) = 0 Then
-        LexerInitFromPreprocessed st, pp.expandedSource, sourcePath
+        LexerInitFromPreprocessed st, pp.expandedSource, sourcePath, @pp.origins
         st.preprocessFailed = 1
         st.preprocessError = LexerPreprocessGetError()
         If Trim(st.preprocessError) = "" Then st.preprocessError = "preprocess failed"
@@ -123,6 +126,6 @@ Sub LexerInitWithLegacyPreprocess(ByRef st As LexerState, ByRef src As String, B
         Exit Sub
     End If
 
-    LexerInitFromPreprocessed st, pp.expandedSource, sourcePath
+    LexerInitFromPreprocessed st, pp.expandedSource, sourcePath, @pp.origins
     LexerAddDiagnostic st, "LEX_PREPROCESS_LEGACY_DEPRECATED", "LexerInitWithLegacyPreprocess deprecated; use PreprocessRun before lexer", 1, 1
 End Sub

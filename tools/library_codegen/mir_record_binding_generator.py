@@ -42,7 +42,7 @@ def render(data: dict[str, Any], namespace: str) -> str:
         "' Generated from uxb-mir-full-json-2 record_types.",
         "' Natural C ABI STRUCT values may be passed by value through uxcapi.",
         "' UNION descriptors are layout metadata; pass UNION data by pointer or adapter.",
-        'INCLUDE "include/modules/uxcapi.uxmh"',
+        'INCLUDE "include/modules/uxcapi.uxbh"',
         "",
         f"NAMESPACE {namespace}",
         "",

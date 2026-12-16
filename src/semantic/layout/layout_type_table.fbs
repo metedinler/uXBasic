@@ -286,8 +286,14 @@ Private Function ResolveTypeLayout(ByRef ps As ParseState, ByRef rawTypeName As 
     Dim typeIdx As Integer
     Dim normalizedTypeName As String
     normalizedTypeName = UCase(Trim(rawTypeName))
+    If (Left(normalizedTypeName, 7) = "PTR TO " Or Left(normalizedTypeName, 7) = "REF TO ") And Len(Trim(Mid(normalizedTypeName, 8))) > 0 Then
+        sizeOut = 8
+        alignOut = 8
+        Return 1
+    End If
     If normalizedTypeName = "PTR" Then normalizedTypeName = "POINTER"
     If normalizedTypeName = "BIGI" Then normalizedTypeName = "BIGINT"
+    If UXBStep3GenericCollectionFamily(normalizedTypeName) <> "" Then normalizedTypeName = UXBStep3GenericCollectionFamily(normalizedTypeName)
 
     ' ENUM names retain nominal identity, while storage follows their integer base.
     ' SIZEOF also runs while parsing, before the semantic binding registry exists.
@@ -615,6 +621,10 @@ Function TypeLayoutStrideOf(ByRef ps As ParseState, ByRef rawTypeName As String,
     Dim payloadBytes As Integer
     Dim alignBytes As Integer
     Dim abiStride As Integer
+    If (Left(UCase(Trim(rawTypeName)), 7) = "PTR TO " Or Left(UCase(Trim(rawTypeName)), 7) = "REF TO ") And Len(Trim(Mid(UCase(Trim(rawTypeName)), 8))) > 0 Then
+        strideOut = 8
+        Return 1
+    End If
     If UXBTypeAbi(rawTypeName, payloadBytes, alignBytes, abiStride) <> 0 Then
         strideOut = abiStride
         Return 1

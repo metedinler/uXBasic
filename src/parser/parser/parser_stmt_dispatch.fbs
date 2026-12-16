@@ -98,6 +98,36 @@ Private Function ValidateExitIfSemantics(ByRef ps As ParseState) As Integer
     Return ValidateExitIfSemanticsNode(ps, ps.rootNode, 0)
 End Function
 
+' R2 A2: DATA defines the module-level immutable stream.  Keeping the
+' restriction in the parser semantic gate prevents a routine-local DATA from
+' accidentally becoming a per-call mutable stream in one backend.
+Private Function ValidateDataPlacementNode(ByRef ps As ParseState, ByVal nodeIdx As Integer) As Integer
+    If nodeIdx < 0 Or nodeIdx >= ps.ast.count Then Return 1
+    If UCase(Trim(ps.ast.nodes(nodeIdx).kind)) = "DATA_STMT" Then
+        Dim ancestor As Integer = ps.ast.nodes(nodeIdx).parent
+        Do While ancestor >= 0 And ancestor < ps.ast.count
+            Dim ancestorKind As String = UCase(Trim(ps.ast.nodes(ancestor).kind))
+            If ancestorKind = "FUNCTION_STMT" Or ancestorKind = "SUB_STMT" Or ancestorKind = "CLASS_METHOD" Or _
+               ancestorKind = "EVENT_STMT" Or ancestorKind = "PIPE_STMT" Or ancestorKind = "THREAD_STMT" Or ancestorKind = "PARALEL_STMT" Then
+                ps.lastError = "DATA must be declared at module level; routine-local DATA is not allowed @" & LTrim(Str(ps.ast.nodes(nodeIdx).lineNo))
+                Return 0
+            End If
+            ancestor = ps.ast.nodes(ancestor).parent
+        Loop
+    End If
+    Dim ch As Integer = ps.ast.nodes(nodeIdx).firstChild
+    Do While ch <> -1
+        If ValidateDataPlacementNode(ps, ch) = 0 Then Return 0
+        ch = ps.ast.nodes(ch).nextSibling
+    Loop
+    Return 1
+End Function
+
+Private Function ValidateDataPlacement(ByRef ps As ParseState) As Integer
+    If ps.rootNode = -1 Then Return 1
+    Return ValidateDataPlacementNode(ps, ps.rootNode)
+End Function
+
 Private Function IsFlowSemanticsStmtKind(ByRef kindText As String) As Integer
     Dim k As String
     k = UCase(Trim(kindText))
@@ -485,7 +515,7 @@ Private Function ValidateCallDllSemanticsForNode(ByRef ps As ParseState, ByVal c
     libraryNode = NodeChildAt(ps, callNode, basePos)
     symbolNode = NodeChildAt(ps, callNode, basePos + 1)
 
-    If libraryNode = -1 Or UCase(Trim(ps.ast.nodes(libraryNode).kind)) <> "STRING" Then
+    If libraryNode = -1 OrElse UCase(Trim(ps.ast.nodes(libraryNode).kind)) <> "STRING" Then
         ps.lastError = "CALL(" & callKind & "): library must be string literal"
         Return 0
     End If
@@ -494,7 +524,7 @@ Private Function ValidateCallDllSemanticsForNode(ByRef ps As ParseState, ByVal c
         Return 0
     End If
 
-    If symbolNode = -1 Or UCase(Trim(ps.ast.nodes(symbolNode).kind)) <> "STRING" Then
+    If symbolNode = -1 OrElse UCase(Trim(ps.ast.nodes(symbolNode).kind)) <> "STRING" Then
         ps.lastError = "CALL(" & callKind & "): symbol must be string literal"
         Return 0
     End If
@@ -512,7 +542,7 @@ Private Function ValidateCallDllSemanticsForNode(ByRef ps As ParseState, ByVal c
     argStartPos = basePos + 2
     signatureNode = NodeChildAt(ps, callNode, basePos + 2)
 
-    If signatureNode <> -1 And IsDllTypeTokenNode(ps, signatureNode) <> 0 Then
+    If signatureNode <> -1 AndAlso IsDllTypeTokenNode(ps, signatureNode) <> 0 Then
         Dim candidateText As String
         candidateText = UCase(Trim(ps.ast.nodes(signatureNode).value))
 
@@ -556,7 +586,7 @@ Private Function ValidateCallDllSemanticsForNode(ByRef ps As ParseState, ByVal c
         If argCount > argStartPos Then
             Dim typeListNode As Integer
             typeListNode = NodeChildAt(ps, callNode, argStartPos)
-            If typeListNode <> -1 And UCase(Trim(ps.ast.nodes(typeListNode).kind)) = "STRING" Then
+            If typeListNode <> -1 AndAlso UCase(Trim(ps.ast.nodes(typeListNode).kind)) = "STRING" Then
                 Dim typeListError As String
                 Dim typeListStatus As Integer
                 typeListStatus = ParseDllArgTypeListForValidation( _
@@ -601,7 +631,7 @@ Private Function ValidateCallDllSemanticsForNode(ByRef ps As ParseState, ByVal c
     If explicitSignature <> 0 And signatureText = "BYREF" Then
         Dim byrefNode As Integer
         byrefNode = NodeChildAt(ps, callNode, argStartPos)
-        If byrefNode = -1 Or IsAddressableByRefArgNode(ps, byrefNode) = 0 Then
+        If byrefNode = -1 OrElse IsAddressableByRefArgNode(ps, byrefNode) = 0 Then
             ps.lastError = "CALL(" & callKind & "): BYREF requires addressable target argument"
             Return 0
         End If
@@ -657,7 +687,7 @@ Private Function ValidateSetNewOffsetNode(ByRef ps As ParseState, ByVal nodeIdx 
 
         Dim targetNode As Integer
         targetNode = NodeChildAt(ps, nodeIdx, 0)
-        If targetNode = -1 Or UCase(ps.ast.nodes(targetNode).kind) <> "IDENT" Then
+        If targetNode = -1 OrElse UCase(ps.ast.nodes(targetNode).kind) <> "IDENT" Then
             ps.lastError = "SETNEWOFFSET: first child must be IDENT"
             Return 0
         End If
@@ -708,7 +738,7 @@ Private Function ValidatePokesNode(ByRef ps As ParseState, ByVal nodeIdx As Inte
         firstNode = NodeChildAt(ps, nodeIdx, 0)
         Dim modeOffset As Integer
         modeOffset = 0
-        If firstNode <> -1 And UCase(ps.ast.nodes(firstNode).kind) = "KEYWORD_REF" Then
+        If firstNode <> -1 AndAlso UCase(ps.ast.nodes(firstNode).kind) = "KEYWORD_REF" Then
             Dim modeName As String
             modeName = UCase(Trim(ps.ast.nodes(firstNode).value))
             If modeName = "VIRTUAL" Or modeName = "NATIVE" Then modeOffset = 1
@@ -786,7 +816,7 @@ Private Function ValidateInputSemanticsNode(ByRef ps As ParseState, ByVal nodeId
         For i = firstTargetPos To inputArgc - 1
             Dim targetNode As Integer
             targetNode = NodeChildAt(ps, nodeIdx, i)
-            If targetNode = -1 Or UCase(ps.ast.nodes(targetNode).kind) <> "IDENT" Then
+            If targetNode = -1 OrElse UCase(ps.ast.nodes(targetNode).kind) <> "IDENT" Then
                 ps.lastError = "INPUT: targets must be IDENT"
                 Return 0
             End If
@@ -811,7 +841,7 @@ Private Function ValidateInputSemanticsNode(ByRef ps As ParseState, ByVal nodeId
         For j = 1 To inputfArgc - 1
             Dim targetNode As Integer
             targetNode = NodeChildAt(ps, nodeIdx, j)
-            If targetNode = -1 Or UCase(ps.ast.nodes(targetNode).kind) <> "IDENT" Then
+            If targetNode = -1 OrElse UCase(ps.ast.nodes(targetNode).kind) <> "IDENT" Then
                 ps.lastError = "INPUT#: targets must be IDENT"
                 Return 0
             End If
@@ -1293,6 +1323,7 @@ Sub ParserInit(ByRef ps As ParseState, ByRef lx As LexerState)
     ps.lastError = ""
     ps.parseErrorCount = 0
     Erase ps.parseErrors
+    Erase ps.parseErrorLocations
     ASTPoolInit ps.ast
     ps.rootNode = -1
     ps.namespaceDepth = 0
@@ -1356,6 +1387,10 @@ Function ParseProgram(ByRef ps As ParseState) As Integer
     Dim vres As Integer
     vres = ValidateMainProgramSemantics(ps)
     ParserDiag ps, "[PDBG] ValidateMainProgramSemantics result=" & Str(vres)
+    If vres = 0 Then Return 0
+
+    vres = ValidateDataPlacement(ps)
+    ParserDiag ps, "[PDBG] ValidateDataPlacement result=" & Str(vres)
     If vres = 0 Then Return 0
 
     vres = ValidateIfSelectSemantics(ps)

@@ -17,6 +17,7 @@ Const UXFFI_REQUIRED_VERSION As Long = 131
 Const UXFFI_REQUIRED_MAX_ARGS As Long = 10
 
 Declare Function GetModuleFileNameA Lib "kernel32" Alias "GetModuleFileNameA" (ByVal hModule As Any Ptr, ByVal lpFilename As ZString Ptr, ByVal nSize As ULong) As ULong
+#include once "../../common/uxb_ffi_dll_path.fbs"
 Declare Function ExecFfiBridge10FreeLibrary Lib "kernel32" Alias "FreeLibrary" (ByVal hModule As Any Ptr) As Long
 
 Type ExecUxFfiInvoke10Fn As Function Cdecl ( _
@@ -211,12 +212,19 @@ Private Function ExecFfiBridge10Invoke( _
 
     Dim errorBuffer As ZString * 512
     errorBuffer = ""
+    ' hedef kutuphane: exe dizini / UXB_NATIVE_RUNTIME_DIR / bin (uxb_ffi_dll_path.fbs)
+    Dim ffiExeBuf As ZString * 32768
+    ffiExeBuf = ""
+    Dim ffiExeDir As String
+    Dim ffiExePath As String
+    If GetModuleFileNameA(0, @ffiExeBuf, 32767) <> 0 Then ffiExePath = ffiExeBuf: ffiExeDir = DirNameFromPath(ffiExePath)
+    Dim resolvedDll As String = UXBFfiResolveDllPath(dllName, ffiExeDir)
     Dim invokeFn As ExecUxFfiInvoke10Fn
     invokeFn = CPtr(ExecUxFfiInvoke10Fn, bridgeProc)
 
     Dim okValue As Long
     okValue = invokeFn( _
-        StrPtr(dllName), StrPtr(symbolName), returnKind, argCount, _
+        StrPtr(resolvedDll), StrPtr(symbolName), returnKind, argCount, _
         @argKinds(0), @argU64(0), @argF64(0), _
         @returnU64Out, @returnF64Out, @errorBuffer, 512 _
     )

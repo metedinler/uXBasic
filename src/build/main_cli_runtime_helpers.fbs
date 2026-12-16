@@ -1,6 +1,12 @@
 #ifndef UXB_MAIN_CLI_RUNTIME_HELPERS_FBS
 #define UXB_MAIN_CLI_RUNTIME_HELPERS_FBS
 
+#include once "../common/json_builder.fbs"
+#include once "../common/report_writer.fbs"
+#include once "../common/file_type_registry.fbs"
+#include once "../common/diagnostic.fbs"         ' S-768: UXBRunManifestRecordDiagnosticFailure
+#include once "../common/artifact_standard.fbs"  ' S-768: UXBArtifactRunManifestHeaderJson
+
 Dim Shared gCliCompatInitAttempted As Integer
 
 Private Sub EnsureCliCompatInit()
@@ -143,6 +149,8 @@ End Function
 Private Function IsValueArgKey(ByRef keyText As String) As Integer
     Dim k As String
     k = LCase(Trim(keyText))
+    ' R2: tek liste cli/cli_options_r2.fbs UXBCliR2NeedsValue (asagidaki eski liste geri uyumluluk icin kalir).
+    If UXBCliR2NeedsValue(k) <> 0 Then Return 1
     If k = "--emit-x64-nasm-out" Then Return 1
     If k = "--x64gen-out" Then Return 1
     If k = "--ir-json-out" Then Return 1
@@ -206,6 +214,7 @@ Private Function IsValueArgKey(ByRef keyText As String) As Integer
     If k = "-elf" Then Return 1
     If k = "--run-id" Then Return 1
     If k = "--out-root" Then Return 1
+    If k = "--out-dir" Then Return 1
     If k = "--artifact-root" Then Return 1
     If k = "--run-manifest-json-out" Then Return 1
     If k = "--all-diagnostics-json-out" Then Return 1
@@ -244,6 +253,9 @@ Private Function IsValueArgKey(ByRef keyText As String) As Integer
     If k = "--mir-stderr-out" Then Return 1
     If k = "--mir-program-output-out" Then Return 1
     If k = "--runtime-route-matrix-json-out" Then Return 1
+    If k = "--source-kind" Then Return 1
+    If k = "--include-path" Then Return 1
+    If k = "--emit-header-surface-json-out" Then Return 1
     If k = "--source" Then Return 1
     If k = "-s" Then Return 1
 
@@ -307,37 +319,97 @@ Private Function LocalizeErrorMessage(ByRef rawText As String) As String
         Return rawText
     End If
 
-    Dim localized As String
-    localized = UxbYerellestirHata(rawText)
+    ' S-771: once tek merkez (i18n/hata_katalogu.csv): "KOD: ayrinti" -> "<Turkce katalog metni>: ayrinti".
+    Dim localized As String = UXBErrorLocalizeCoded45(rawText, "tr")
+    If localized <> "" Then Return localized
 
-    If Trim(localized) = "" Then localized = "Isletim hatasi"
+    ' Kodsuz eski iletiler icin kalip tablosu (runtime/error_localization.fbs). Tanimadigi iletiyi
+    ' "Isletim hatasi" diye ortmez: ham ileti oldugu gibi gosterilir (bilgi kaybi olmasin).
+    localized = UxbYerellestirHata(rawText)
+    If Trim(localized) = "" Then Return rawText
     Return localized & " | ham: " & rawText
 End Function
 
 Private Function UXBSourceFileExtension(ByRef pathText As String) As String
-    Dim As String p
-    p = LCase(Trim(pathText))
-
-    Dim dotPos As Integer
-    dotPos = InStrRev(p, ".")
-    If dotPos <= 0 Then Return ""
-    Return Mid(p, dotPos)
+    Return UXBFileTypeExtension(pathText)
 End Function
 
 Private Function UXBValidateSourcePathPolicy(ByRef sourcePath As String, ByRef errText As String) As Integer
     Dim As String ext
     ext = UXBSourceFileExtension(sourcePath)
 
-    Select Case ext
-    Case ".bas", ".uxm", ".uxb"
-        Return 1
-    Case ".uxmh"
-        errText = "TR: .uxmh baslik dosyasi dogrudan calistirilamaz; include edilmelidir | EN: .uxmh header files cannot be executed directly; they must be included"
+    If UXBFileTypeHasRole(sourcePath, UXB_FILE_SOURCE) <> 0 Then Return 1
+    If UXBFileTypeHasRole(sourcePath, UXB_FILE_HEADER) <> 0 Then
+        errText = "TR: " & ext & " baslik dosyasi dogrudan calistirilamaz; include edilmelidir | EN: " & ext & " header files cannot be executed directly; they must be included"
         Return 0
-    Case Else
-        errText = "TR: Desteklenmeyen kaynak dosya uzantisi: " & ext & " (.bas/.uxm/.uxb bekleniyor) | EN: Unsupported source file extension: " & ext & " (expected .bas/.uxm/.uxb)"
+    End If
+    errText = "TR: Desteklenmeyen kaynak dosya uzantisi: " & ext & " (.bas/.uxb bekleniyor) | EN: Unsupported source file extension: " & ext & " (expected .bas/.uxb)"
+    Return 0
+End Function
+
+Private Function UXBValidateSourceKindPolicy(ByRef sourcePath As String, ByRef sourceKind As String, ByRef errText As String) As Integer
+    Dim k As String = LCase(Trim(sourceKind))
+    If k = "" Then k = "auto"
+    If k <> "auto" And k <> "bas" And k <> "uxb" And k <> "uxbh" And k <> "uxh" Then
+        errText = "CLI_SOURCE_KIND_INVALID: expected auto|bas|uxb|uxbh|uxh, got " & sourceKind
         Return 0
-    End Select
+    End If
+    If k = "auto" Then Return 1
+
+    Dim ext As String = UXBFileTypeExtension(sourcePath)
+    Dim expected As String = "." & k
+    If ext <> expected Then
+        errText = "CLI_SOURCE_KIND_MISMATCH: --source-kind " & k & " requires " & expected & ", got " & ext
+        Return 0
+    End If
+    Return 1
+End Function
+
+Function UXBWriteHeaderSurfaceJson(ByRef sourcePath As String, ByRef sourceText As String, ByRef outPath As String, ByRef errText As String) As Integer
+    errText = ""
+    If UXBFileTypeHasRole(sourcePath, UXB_FILE_HEADER) = 0 Then
+        errText = "UXB_HEADER_SURFACE_REQUIRES_HEADER: expected .uxbh or .uxh, got " & UXBFileTypeExtension(sourcePath)
+        Return 0
+    End If
+
+    Dim j As String = "{" & Chr(10)
+    j &= "  ""schema"": ""uxb.header_surface.v1""," & Chr(10)
+    j &= "  ""status"": ""ok""," & Chr(10)
+    j &= "  ""source"": """ & UXBJsonEscape(sourcePath) & """," & Chr(10)
+    j &= "  ""extension"": """ & UXBJsonEscape(UXBFileTypeExtension(sourcePath)) & """," & Chr(10)
+    j &= "  ""role"": ""header""," & Chr(10)
+    j &= "  ""declarations"": ["
+    Dim declarationCount As Integer = 0
+    Dim scanPos As Integer = 1
+    Dim i As Integer
+    Do While scanPos <= Len(sourceText) + 1
+        Dim lineEnd As Integer = InStr(scanPos, sourceText, Chr(10))
+        Dim lineText As String
+        If lineEnd > 0 Then
+            lineText = Mid(sourceText, scanPos, lineEnd - scanPos)
+        Else
+            lineText = Mid(sourceText, scanPos)
+        End If
+        If Right(lineText, 1) = Chr(13) Then lineText = Left(lineText, Len(lineText) - 1)
+        lineText = Trim(lineText)
+        Dim u As String = UCase(lineText)
+        Dim isDecl As Integer = 0
+        If Left(u, 8) = "DECLARE " Or Left(u, 5) = "TYPE " Or Left(u, 5) = "ENUM " Then isDecl = 1
+        If Left(u, 10) = "INTERFACE " Or Left(u, 6) = "CONST " Or Left(u, 6) = "USING " Then isDecl = 1
+        If Left(u, 6) = "ALIAS " Or Left(u, 10) = "NAMESPACE " Or Left(u, 7) = "IMPORT " Then isDecl = 1
+        If isDecl <> 0 Then
+            If declarationCount > 0 Then j &= ","
+            j &= Chr(10) & "    """ & UXBJsonEscape(lineText) & """"
+            declarationCount += 1
+        End If
+        If lineEnd <= 0 Then Exit Do
+        scanPos = lineEnd + 1
+        i += 1
+    Loop
+    j &= Chr(10) & "  ]," & Chr(10)
+    j &= "  ""declaration_count"": " & LTrim(Str(declarationCount)) & Chr(10) & "}" & Chr(10)
+    If UXBReportWriteText(outPath, j, errText) = 0 Then Return 0
+    Return 1
 End Function
 
 Private Function UXBValidateArtifactPathPolicy(ByRef artifactPath As String, ByRef errText As String) As Integer
@@ -356,28 +428,95 @@ End Function
 #include once "../common/text_encoding.fbs"
 
 Private Function LoadTextFile(ByRef filePath As String, ByRef textOut As String) As Integer
-    Dim f As Integer
-    f = FreeFile
-
-    Open filePath For Input As #f
-    If Err <> 0 Then Return 0
-
-    textOut = ""
-    Do While Not Eof(f)
-        Dim lineText As String
-        Line Input #f, lineText
-        textOut &= lineText & Chr(13) & Chr(10)
-    Loop
-
-    Close #f
-    textOut = UXBStripUtf8Bom(textOut)
-    Return 1
+    Return UXBReadSourceTextFile(filePath, textOut)
 End Function
 
 Private Function SaveTextFile(ByRef filePath As String, ByRef textIn As String) As Integer
     Dim saveErr As String
     If UXBReportWriteText(filePath, textIn, saveErr) = 0 Then Return 0
     Return 1
+End Function
+
+' S-768: last run-manifest state written by UXBWriteRunAttemptReports (paths and
+' status), so a later compile failure can finish a RUNNING manifest as FAIL.
+Dim Shared gUxbRunAttemptRunPath As String
+Dim Shared gUxbRunAttemptArtifactPath As String
+Dim Shared gUxbRunAttemptRunId As String
+Dim Shared gUxbRunAttemptSource As String
+Dim Shared gUxbRunAttemptAllDiag As String
+Dim Shared gUxbRunAttemptVscodeDiag As String
+Dim Shared gUxbRunAttemptStatus As String
+
+' A requested report path can be reused across invocations. Replace an old
+' PASS before source loading so an early failure cannot leave it looking like
+' the current invocation succeeded. RUNNING is deliberately not a completion
+' result; terminal diagnostics and the process exit remain authoritative.
+Private Function UXBWriteRunAttemptState( _
+    ByVal outPath As String, ByVal schemaText As String, _
+    ByVal runId As String, ByVal sourceFile As String, _
+    ByVal statusText As String, ByVal phaseText As String, _
+    ByVal messageText As String, ByVal processExitCode As Integer, _
+    ByVal allDiagnosticsPath As String, ByVal vscodeDiagnosticsPath As String, _
+    ByRef errText As String _
+) As Integer
+    errText = ""
+    If Trim(outPath) = "" Then Return 1
+    Dim q As String = Chr(34)
+    Dim j As String = "{" & Chr(10)
+    j &= q & "schema" & q & ":" & q & UXBJsonEscape(schemaText) & q & "," & Chr(10)
+    ' S-768: status and run_id come from the standard header.
+    j &= UXBArtifactRunManifestHeaderJson(runId, sourceFile, phaseText, statusText) & "," & Chr(10)
+    j &= q & "source" & q & ":" & q & UXBJsonEscape(sourceFile) & q & "," & Chr(10)
+    j &= q & "phase" & q & ":" & q & UXBJsonEscape(phaseText) & q & "," & Chr(10)
+    j &= q & "message" & q & ":" & q & UXBJsonEscape(messageText) & q & "," & Chr(10)
+    j &= q & "completion_recorded" & q & ":" & IIf(statusText = "RUNNING", "false", "true") & "," & Chr(10)
+    j &= q & "exit_code" & q & ":" & IIf(processExitCode < 0, "null", LTrim(Str(processExitCode))) & "," & Chr(10)
+    j &= q & "diagnostics" & q & ":{" & q & "all" & q & ":" & q & UXBJsonEscape(allDiagnosticsPath) & q & ","
+    j &= q & "vscode" & q & ":" & q & UXBJsonEscape(vscodeDiagnosticsPath) & q & "}" & Chr(10) & "}"
+    Return UXBReportWriteText(outPath, j, errText)
+End Function
+
+Private Function UXBWriteRunAttemptReports( _
+    ByVal runReportPath As String, ByVal artifactReportPath As String, _
+    ByVal runId As String, ByVal sourceFile As String, _
+    ByVal statusText As String, ByVal phaseText As String, _
+    ByVal messageText As String, ByVal processExitCode As Integer, _
+    ByVal allDiagnosticsPath As String, ByVal vscodeDiagnosticsPath As String, _
+    ByRef errText As String _
+) As Integer
+    If UXBWriteRunAttemptState(runReportPath, "uxb.run_report.v1", runId, sourceFile, statusText, phaseText, messageText, processExitCode, allDiagnosticsPath, vscodeDiagnosticsPath, errText) = 0 Then Return 0
+    If UXBWriteRunAttemptState(artifactReportPath, "uxb.artifact_report.v1", runId, sourceFile, statusText, phaseText, messageText, processExitCode, allDiagnosticsPath, vscodeDiagnosticsPath, errText) = 0 Then Return 0
+    gUxbRunAttemptRunPath = runReportPath
+    gUxbRunAttemptArtifactPath = artifactReportPath
+    gUxbRunAttemptRunId = runId
+    gUxbRunAttemptSource = sourceFile
+    gUxbRunAttemptAllDiag = allDiagnosticsPath
+    gUxbRunAttemptVscodeDiag = vscodeDiagnosticsPath
+    gUxbRunAttemptStatus = UCase(Trim(statusText))
+    Return 1
+End Function
+
+' S-768: a run that stops on a compile error leaves through one of many `End n`
+' lines, but every such path first writes the unified diagnostic list
+' (UXBOutputContractWriteDiagnosticList). When that list holds an error and the
+' manifest still says RUNNING, the manifest is rewritten as FAIL (phase = layer
+' of the first error) -- the same rule error_summary.json uses for its status.
+' The RUNNING record itself stays the crash-safe default for abnormal ends.
+Function UXBRunManifestRecordDiagnosticFailure(ByRef list As UXBDiagnosticList) As Integer
+    If gUxbRunAttemptStatus <> "RUNNING" Then Return 1
+    If UXBDiagnosticErrorCount(list) <= 0 Then Return 1
+    Dim i As Integer
+    Dim phaseText As String = "diagnostics"
+    Dim messageText As String = "compile failed"
+    For i = 0 To list.count - 1
+        If list.items(i).severity >= UXB_DIAG_ERROR Then
+            If Trim(list.items(i).layer) <> "" Then phaseText = LCase(Trim(list.items(i).layer))
+            messageText = Trim(list.items(i).code) & ": " & Trim(list.items(i).messageEn)
+            Exit For
+        End If
+    Next i
+    Dim errText As String
+    Return UXBWriteRunAttemptReports(gUxbRunAttemptRunPath, gUxbRunAttemptArtifactPath, gUxbRunAttemptRunId, gUxbRunAttemptSource, "FAIL", phaseText, messageText, -1, gUxbRunAttemptAllDiag, gUxbRunAttemptVscodeDiag, errText)
 End Function
 
 Private Function JsonEscape(ByRef rawText As String) As String
@@ -525,7 +664,8 @@ Private Function BuildRunReportJson( _
     ByRef x64OutPath As String, _
     ByRef x64BuildOutPath As String, _
     ByRef x64Policy As UXBX64CodegenPolicy, _
-    ByVal reportSchema As String _
+    ByVal reportSchema As String, _
+    ByRef runId As String _
 ) As String
     Dim jsonText As String
     Dim q As String
@@ -542,7 +682,8 @@ Private Function BuildRunReportJson( _
 
     jsonText = "{" & Chr(10)
     jsonText &= "  " & q & "schema" & q & ": " & q & JsonEscape(reportSchema) & q & "," & Chr(10)
-    jsonText &= "  " & q & "status" & q & ": " & q & "PASS" & q & "," & Chr(10)
+    ' S-768: standard header (status PASS, run_id, source_hash, ...).
+    jsonText &= "  " & UXBArtifactRunManifestHeaderJson(runId, sourcePath, "RUN_REPORT", "PASS") & "," & Chr(10)
     jsonText &= "  " & q & "source" & q & ": " & q & JsonEscape(sourcePath) & q & "," & Chr(10)
     jsonText &= "  " & q & "stages" & q & ": {" & Chr(10)
     jsonText &= "    " & q & "parse" & q & ": true," & Chr(10)

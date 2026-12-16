@@ -1,5 +1,6 @@
 #ifndef UXB_PREPROCESS_ENGINE_FBS
 #define UXB_PREPROCESS_ENGINE_FBS
+#include once "../common/file_type_registry.fbs"
 
 #include once "preprocess_meta_model.fbs"
 #include once "preprocess_meta_eval_adim34.fbs"
@@ -29,8 +30,9 @@ End Type
 ' Type MetaWatImport
 
 Declare Function LexerPreprocessSourceImpl(ByRef src As String, ByRef sourcePath As String, ByVal depth As Integer) As String
-Declare Function LexerPreprocessSourceImplEx(ByRef src As String, ByRef sourcePath As String, ByVal depth As Integer, ByRef result As PreprocessResult) As String
+Declare Function LexerPreprocessSourceImplEx(ByRef src As String, ByRef sourcePath As String, ByVal depth As Integer, ByRef result As PreprocessResult, ByVal originLine As Integer = 1, ByVal originOffset As Integer = 1, ByVal generatedInput As Integer = 0) As String
 Declare Function LexerResolveMacroToken(ByRef tokenText As String, macros() As LexerMacro, ByVal macroCount As Integer) As String
+Declare Function LexerPathNormalize(ByRef pathText As String) As String
 
 ' One translation unit owns object macros, including nested INCLUDE calls.
 Private Dim Shared gPreprocessObjectMacros() As LexerMacro
@@ -51,6 +53,8 @@ Dim Shared gPreprocessIncludeStack() As String
 Dim Shared gPreprocessIncludeStackCount As Integer
 Dim Shared gPreprocessIncludeOnce() As String
 Dim Shared gPreprocessIncludeOnceCount As Integer
+Dim Shared gPreprocessIncludePaths(0 To 31) As String
+Dim Shared gPreprocessIncludePathCount As Integer
 
 Const UXB_PREPROCESS_PLAIN_INCLUDE_ENABLED As Integer = 1
 
@@ -126,6 +130,72 @@ Private Sub LexerPreprocessResetState()
     Erase gPreprocessIncludeStack
     Erase gPreprocessIncludeOnce
 End Sub
+
+Sub PreprocessSetIncludePaths(ByRef pathsText As String)
+    gPreprocessIncludePathCount = 0
+    Dim rest As String = Trim(pathsText)
+    Do While rest <> "" And gPreprocessIncludePathCount < 32
+        Dim cut As Integer = InStr(rest, ";")
+        Dim one As String
+        If cut > 0 Then
+            one = Trim(Left(rest, cut - 1))
+            rest = Trim(Mid(rest, cut + 1))
+        Else
+            one = Trim(rest)
+            rest = ""
+        End If
+        If one <> "" Then
+            gPreprocessIncludePaths(gPreprocessIncludePathCount) = LexerPathNormalize(one)
+            gPreprocessIncludePathCount += 1
+        End If
+    Loop
+End Sub
+
+' R2 CLI -D / --define: komut satiri on islemci tanimlari. "AD" (deger 1) ya da "AD=DEGER"; birden cok tanim ";" ile.
+' Tanimlar her PreprocessRun'da kaynak islenmeden once (depth 0, yerlesik PLATFORM/DESTOS'tan sonra) kurulur;
+' kaynaktaki #DEFINE ayni adi sonradan yeniden tanimlayabilir.
+Dim Shared gPreprocessCliDefineNames(0 To 63) As String
+Dim Shared gPreprocessCliDefineValues(0 To 63) As String
+Dim Shared gPreprocessCliDefineCount As Integer
+
+Function PreprocessSetCliDefines(ByRef definesText As String, ByRef errText As String) As Integer
+    errText = ""
+    gPreprocessCliDefineCount = 0
+    Dim rest As String = Trim(definesText)
+    Do While rest <> ""
+        Dim cut As Integer = InStr(rest, ";")
+        Dim one As String
+        If cut > 0 Then
+            one = Trim(Left(rest, cut - 1))
+            rest = Trim(Mid(rest, cut + 1))
+        Else
+            one = Trim(rest)
+            rest = ""
+        End If
+        If one <> "" Then
+            Dim nameText As String = one
+            Dim valueText As String = "1"
+            Dim eqPos As Integer = InStr(one, "=")
+            If eqPos > 0 Then
+                nameText = Trim(Left(one, eqPos - 1))
+                valueText = Trim(Mid(one, eqPos + 1))
+            End If
+            If nameText = "" Then errText = "-D tanim adi bos: " & one: Return 0
+            Dim ci As Integer
+            For ci = 1 To Len(nameText)
+                Dim n As Integer = Asc(Mid(nameText, ci, 1))
+                Dim okChar As Integer = IIf((n >= 65 And n <= 90) Or (n >= 97 And n <= 122) Or n = 95 Or n >= 128, 1, 0)
+                If ci > 1 And n >= 48 And n <= 57 Then okChar = 1
+                If okChar = 0 Then errText = "-D tanim adi gecersiz (harf, rakam, _ beklenir; rakamla baslayamaz): " & nameText: Return 0
+            Next ci
+            If gPreprocessCliDefineCount >= 64 Then errText = "-D tanim sayisi 64'u asti": Return 0
+            gPreprocessCliDefineNames(gPreprocessCliDefineCount) = nameText
+            gPreprocessCliDefineValues(gPreprocessCliDefineCount) = valueText
+            gPreprocessCliDefineCount += 1
+        End If
+    Loop
+    Return 1
+End Function
 
 Private Function LexerIsIdentStartChar(ByRef ch As String) As Integer
     If ch = "" Then Return 0
@@ -757,7 +827,7 @@ Private Function LexerReadTextFile(ByRef filePath As String, ByRef textOut As St
     f = FreeFile
 
     On Error GoTo LexerReadTextFile_Error
-    Open filePath For Input As #f
+    If Open(filePath For Input As #f) <> 0 Then GoTo LexerReadTextFile_Error
 
     Do While Not Eof(f)
         Dim lineText As String
@@ -1305,22 +1375,7 @@ Private Function LexerAssertExprOnly(ByRef restText As String) As String
 End Function
 
 Private Function LexerPathIsBasicSourceInclude(ByRef includePath As String) As Integer
-    Dim p As String
-    p = LCase(Trim(includePath))
-    If Len(p) >= 4 Then
-        If Right(p, 4) = ".bas" Then Return 1
-        If Right(p, 4) = ".uxb" Then Return 1
-        If Right(p, 4) = ".uxh" Then Return 0
-    End If
-    If Len(p) >= 5 Then
-        ' FIX14_INCLUDE_UXBH_META_20260611:
-        ' .uxbh/.uxmh baslik dosyalari %%INCLUDE tarafindan da alinabilmeli.
-        ' .bas/.uxb ana program dosyalari basic-source include sayilip bloklanir;
-        ' baslik dosyalari ise preprocessor kaynak/header akisi icin serbesttir.
-        If Right(p, 5) = ".uxbh" Then Return 0
-        If Right(p, 5) = ".uxmh" Then Return 0
-    End If
-    Return 0
+    Return UXBFileTypeHasRole(includePath, UXB_FILE_SOURCE)
 End Function
 
 ' %%PATH_ALIAS "@ad" AS "yol": a path that starts with @ad (followed by / or \ or nothing) has the alias replaced by its target.
@@ -1378,6 +1433,13 @@ Private Function LexerHandleInclude(ByRef restText As String, ByRef sourcePath A
         Return 0
     End If
 
+    ' Plain INCLUDE is consumed here before the parser sees it. Check the
+    ' same role at the actual open point, after PATH_ALIAS expansion.
+    If UXBFileTypeHasRole(incPath, UXB_FILE_INCLUDE) = 0 Then
+        LexerPreprocessFail sourcePath, lineNo, "LEX_INCLUDE_UNSUPPORTED_EXTENSION: " & incPath
+        Return 0
+    End If
+
     Dim resolvedPath As String
     resolvedPath = LexerPathNormalize(LexerJoinPath(LexerDirName(sourcePath), incPath))
 
@@ -1385,16 +1447,30 @@ Private Function LexerHandleInclude(ByRef restText As String, ByRef sourcePath A
     Dim loadPath As String
     loadPath = ""
 
-    If LexerReadTextFile(resolvedPath, includeText) <> 0 Then
+    If UXBReadSourceTextFile(resolvedPath, includeText) <> 0 Then
         loadPath = resolvedPath
     Else
         Dim directPath As String
         directPath = LexerPathNormalize(incPath)
         If UCase(directPath) <> UCase(resolvedPath) Then
-            If LexerReadTextFile(directPath, includeText) <> 0 Then
+            If UXBReadSourceTextFile(directPath, includeText) <> 0 Then
                 loadPath = directPath
             End If
         End If
+    End If
+
+    ' R2 deterministic include roots: current source/direct path wins; declared
+    ' --include-path roots are consulted before legacy project-root climbing.
+    If loadPath = "" Then
+        Dim includeRootIndex As Integer
+        For includeRootIndex = 0 To gPreprocessIncludePathCount - 1
+            Dim includeRootCandidate As String
+            includeRootCandidate = LexerPathNormalize(LexerJoinPath(gPreprocessIncludePaths(includeRootIndex), incPath))
+            If UXBReadSourceTextFile(includeRootCandidate, includeText) <> 0 Then
+                loadPath = includeRootCandidate
+                Exit For
+            End If
+        Next includeRootIndex
     End If
 
     If loadPath = "" Then
@@ -1407,7 +1483,7 @@ Private Function LexerHandleInclude(ByRef restText As String, ByRef sourcePath A
             If Trim(climbBaseFix8) = "" Then Exit For
             Dim probeFix8 As String
             probeFix8 = LexerPathNormalize(LexerJoinPath(climbBaseFix8, incPath))
-            If LexerReadTextFile(probeFix8, includeText) <> 0 Then
+            If UXBReadSourceTextFile(probeFix8, includeText) <> 0 Then
                 loadPath = probeFix8
                 Exit For
             End If
@@ -1427,7 +1503,7 @@ Private Function LexerHandleInclude(ByRef restText As String, ByRef sourcePath A
         Do While climbDirFix8B <> "" And climbGuardFix8B < 32
             Dim climbCandidateFix8B As String
             climbCandidateFix8B = LexerPathNormalize(LexerJoinPath(climbDirFix8B, incPath))
-            If LexerReadTextFile(climbCandidateFix8B, includeText) <> 0 Then
+            If UXBReadSourceTextFile(climbCandidateFix8B, includeText) <> 0 Then
                 loadPath = climbCandidateFix8B
                 Exit Do
             End If
@@ -1454,7 +1530,10 @@ Private Function LexerHandleInclude(ByRef restText As String, ByRef sourcePath A
 
     LexerIncludeOnceAdd loadPath
     LexerIncludeStackPush loadPath
+    Dim firstOrigin As Integer = result.origins.count
+    Dim outputBase As Integer = Len(outputText)
     outputText &= LexerPreprocessSourceImplEx(includeText, loadPath, depth + 1, result)
+    UXBOriginRebaseFrom result.origins, firstOrigin, outputBase
     LexerIncludeStackPop
     If Right(outputText, 1) <> Chr(10) Then outputText &= Chr(10)
     Return IIf(LexerPreprocessHasError() = 0, 1, 0)
@@ -2981,7 +3060,7 @@ End Function
 '   loopKind 1 = FOR (startValue, finishValue, stepValue), 2 = FOREACH (listCsv), 3 = REPEAT ({{INDEX}} from 1; startValue is the
 '   count when hasCount <> 0, the largest number of turns when untilCond is given). untilCond <> "" makes it a post-test loop;
 '   a post-test loop without a count stops with an error at 100000 turns.
-Private Function UXBMetaRunLoopByTurns45(ByVal loopKind As Integer, ByRef varName As String, ByVal startValue As LongInt, ByVal finishValue As LongInt, ByVal stepValue As LongInt, ByRef listCsv As String, ByVal hasCount As Integer, ByRef untilCond As String, ByRef bodyText As String, ByRef sourcePath As String, ByVal depth As Integer, ByRef outputText As String, ByRef result As PreprocessResult, ByRef errText As String) As Integer
+Private Function UXBMetaRunLoopByTurns45(ByVal loopKind As Integer, ByRef varName As String, ByVal startValue As LongInt, ByVal finishValue As LongInt, ByVal stepValue As LongInt, ByRef listCsv As String, ByVal hasCount As Integer, ByRef untilCond As String, ByRef bodyText As String, ByRef sourcePath As String, ByVal depth As Integer, ByRef outputText As String, ByRef result As PreprocessResult, ByRef errText As String, ByRef invocation As UXBSourceOrigin) As Integer
     Dim limitTurns As LongInt = gPreprocessExpandLimit
     If loopKind = 3 And hasCount <> 0 Then
         If startValue < 0 Then
@@ -3034,7 +3113,10 @@ Private Function UXBMetaRunLoopByTurns45(ByVal loopKind As Integer, ByRef varNam
             turnText = UXBMetaReplaceAll44(turnText, "{{" & turnVar & "}}", valueText)
         End If
         gPreprocessLoopControl = 0
-        outputText &= LexerPreprocessSourceImplEx(turnText, sourcePath, depth + 1, result)
+        Dim firstOrigin As Integer = result.origins.count
+        Dim outputBase As Integer = Len(outputText)
+        outputText &= LexerPreprocessSourceImplEx(turnText, sourcePath, depth + 1, result, invocation.sourceLine, invocation.sourceOffset, 1)
+        UXBOriginRebaseFrom result.origins, firstOrigin, outputBase
         If gPreprocessStop <> 0 Then ok = 0: Exit Do
         Dim controlValue As Integer = gPreprocessLoopControl
         gPreprocessLoopControl = 0
@@ -3050,7 +3132,7 @@ Private Function UXBMetaRunLoopByTurns45(ByVal loopKind As Integer, ByRef varNam
     Return ok
 End Function
 
-Private Function LexerPreprocessSourceImplEx(ByRef src As String, ByRef sourcePath As String, ByVal depth As Integer, ByRef result As PreprocessResult) As String
+Private Function LexerPreprocessSourceImplEx(ByRef src As String, ByRef sourcePath As String, ByVal depth As Integer, ByRef result As PreprocessResult, ByVal originLine As Integer, ByVal originOffset As Integer, ByVal generatedInput As Integer) As String
     If depth > 16 Then
         LexerPreprocessFail sourcePath, 1, "LEX_INCLUDE_DEPTH: include depth exceeded"
         Return ""
@@ -3067,6 +3149,10 @@ Private Function LexerPreprocessSourceImplEx(ByRef src As String, ByRef sourcePa
         If Trim(sourcePath) <> "" Then LexerIncludeStackPush sourcePath
         LexerSetMacro "NOZEROVARS", "0", gPreprocessObjectMacros(), gPreprocessObjectMacroCount
         LexerSetMacro "SECSTACK", "0", gPreprocessObjectMacros(), gPreprocessObjectMacroCount
+        Dim cliDefIdx As Integer
+        For cliDefIdx = 0 To gPreprocessCliDefineCount - 1
+            LexerSetMacro gPreprocessCliDefineNames(cliDefIdx), gPreprocessCliDefineValues(cliDefIdx), gPreprocessObjectMacros(), gPreprocessObjectMacroCount
+        Next cliDefIdx
     End If
 
     Dim stackParent() As Integer
@@ -3075,6 +3161,8 @@ Private Function LexerPreprocessSourceImplEx(ByRef src As String, ByRef sourcePa
     Dim stackCount As Integer
 
     Dim outputText As String
+    Dim inputOrigins As UXBSourceOriginMap
+    UXBOriginAddText inputOrigins, src, 1, sourcePath, originLine, originOffset, generatedInput
     Dim cursor As Integer
     cursor = 1
 
@@ -3088,6 +3176,9 @@ Private Function LexerPreprocessSourceImplEx(ByRef src As String, ByRef sourcePa
 
     Do While cursor <= Len(src)
         If gPreprocessStop <> 0 Then Exit Do
+
+        Dim currentOrigin As UXBSourceOrigin
+        UXBOriginResolve inputOrigins, cursor, currentOrigin
 
         Dim nextLf As Integer
         nextLf = InStr(cursor, src, Chr(10))
@@ -3151,6 +3242,7 @@ Private Function LexerPreprocessSourceImplEx(ByRef src As String, ByRef sourcePa
                     If tplInto <> "" Then
                         PreprocessResultAddBlock result, "GEN", "DEFAULT", tplInto, tplExpanded, sourcePath, lineNo, lineNo
                     Else
+                        UXBOriginInsertGenerated inputOrigins, cursor, tplExpanded, currentOrigin
                         src = Left(src, cursor - 1) & tplExpanded & Mid(src, cursor)
                     End If
                 End If
@@ -3177,7 +3269,7 @@ Private Function LexerPreprocessSourceImplEx(ByRef src As String, ByRef sourcePa
                 If UXBMetaBodyHasLoopControl45(forBody44) <> 0 Then
                     If active <> 0 Then
                         Dim forRunErr45 As String, forNoList45 As String, forNoCond45 As String
-                        If UXBMetaRunLoopByTurns45(1, forVar44, forStart44, forFinish44, forStep44, forNoList45, 0, forNoCond45, forBody44, sourcePath, depth, outputText, result, forRunErr45) = 0 Then
+                        If UXBMetaRunLoopByTurns45(1, forVar44, forStart44, forFinish44, forStep44, forNoList45, 0, forNoCond45, forBody44, sourcePath, depth, outputText, result, forRunErr45, currentOrigin) = 0 Then
                             If forRunErr45 <> "" Then LexerPreprocessFail sourcePath, lineNo, forRunErr45
                             Exit Do
                         End If
@@ -3189,8 +3281,10 @@ Private Function LexerPreprocessSourceImplEx(ByRef src As String, ByRef sourcePa
                     Dim forExpanded44 As String = UXBMetaForExpand44(forVar44, forStart44, forFinish44, forStep44, forBody44, forExpandErr44)
                     If forExpandErr44 <> "" Then LexerPreprocessFail sourcePath, lineNo, forExpandErr44: Exit Do
                     If InStr(forExpanded44, "%%") > 0 Then
+                        UXBOriginInsertGenerated inputOrigins, cursor, forExpanded44, currentOrigin
                         src = Left(src, cursor - 1) & forExpanded44 & Mid(src, cursor)
                     Else
+                        UXBOriginAddText result.origins, forExpanded44, Len(outputText) + 1, currentOrigin.sourceFile, currentOrigin.sourceLine, currentOrigin.sourceOffset, 1, currentOrigin.sourceColumn
                         outputText &= forExpanded44
                     End If
                 End If
@@ -3220,7 +3314,7 @@ Private Function LexerPreprocessSourceImplEx(ByRef src As String, ByRef sourcePa
                     End If
                     If active <> 0 Then
                         Dim untilErr45 As String, untilNoVar45 As String, untilNoList45 As String
-                        If UXBMetaRunLoopByTurns45(3, untilNoVar45, repeatCount44, 0, 0, untilNoList45, IIf(Trim(repeatHeader44) <> "", 1, 0), repeatCloserRest45, repeatBody44, sourcePath, depth, outputText, result, untilErr45) = 0 Then
+                        If UXBMetaRunLoopByTurns45(3, untilNoVar45, repeatCount44, 0, 0, untilNoList45, IIf(Trim(repeatHeader44) <> "", 1, 0), repeatCloserRest45, repeatBody44, sourcePath, depth, outputText, result, untilErr45, currentOrigin) = 0 Then
                             If untilErr45 <> "" Then LexerPreprocessFail sourcePath, lineNo, untilErr45
                             Exit Do
                         End If
@@ -3234,7 +3328,7 @@ Private Function LexerPreprocessSourceImplEx(ByRef src As String, ByRef sourcePa
                 If UXBMetaBodyHasLoopControl45(repeatBody44) <> 0 Then
                     If active <> 0 Then
                         Dim repeatRunErr45 As String, repeatNoVar45 As String, repeatNoList45 As String, repeatNoCond45 As String
-                        If UXBMetaRunLoopByTurns45(3, repeatNoVar45, repeatCount44, 0, 0, repeatNoList45, 1, repeatNoCond45, repeatBody44, sourcePath, depth, outputText, result, repeatRunErr45) = 0 Then
+                        If UXBMetaRunLoopByTurns45(3, repeatNoVar45, repeatCount44, 0, 0, repeatNoList45, 1, repeatNoCond45, repeatBody44, sourcePath, depth, outputText, result, repeatRunErr45, currentOrigin) = 0 Then
                             If repeatRunErr45 <> "" Then LexerPreprocessFail sourcePath, lineNo, repeatRunErr45
                             Exit Do
                         End If
@@ -3246,8 +3340,10 @@ Private Function LexerPreprocessSourceImplEx(ByRef src As String, ByRef sourcePa
                     Dim repeatExpanded44 As String = UXBMetaRepeatExpand44(repeatCount44, repeatBody44, repeatExpandErr44)
                     If repeatExpandErr44 <> "" Then LexerPreprocessFail sourcePath, lineNo, repeatExpandErr44: Exit Do
                     If InStr(repeatExpanded44, "%%") > 0 Then
+                        UXBOriginInsertGenerated inputOrigins, cursor, repeatExpanded44, currentOrigin
                         src = Left(src, cursor - 1) & repeatExpanded44 & Mid(src, cursor)
                     Else
+                        UXBOriginAddText result.origins, repeatExpanded44, Len(outputText) + 1, currentOrigin.sourceFile, currentOrigin.sourceLine, currentOrigin.sourceOffset, 1, currentOrigin.sourceColumn
                         outputText &= repeatExpanded44
                     End If
                 End If
@@ -3273,7 +3369,7 @@ Private Function LexerPreprocessSourceImplEx(ByRef src As String, ByRef sourcePa
                 If UXBMetaBodyHasLoopControl45(foreachBody44) <> 0 Then
                     If active <> 0 Then
                         Dim foreachRunErr45 As String, foreachNoCond45 As String
-                        If UXBMetaRunLoopByTurns45(2, foreachVar44, 0, 0, 0, foreachList44, 0, foreachNoCond45, foreachBody44, sourcePath, depth, outputText, result, foreachRunErr45) = 0 Then
+                        If UXBMetaRunLoopByTurns45(2, foreachVar44, 0, 0, 0, foreachList44, 0, foreachNoCond45, foreachBody44, sourcePath, depth, outputText, result, foreachRunErr45, currentOrigin) = 0 Then
                             If foreachRunErr45 <> "" Then LexerPreprocessFail sourcePath, lineNo, foreachRunErr45
                             Exit Do
                         End If
@@ -3284,8 +3380,10 @@ Private Function LexerPreprocessSourceImplEx(ByRef src As String, ByRef sourcePa
                 If active <> 0 Then
                     Dim foreachExpanded44 As String = UXBMetaForeachExpand44(foreachVar44, foreachList44, foreachBody44)
                     If InStr(foreachExpanded44, "%%") > 0 Then
+                        UXBOriginInsertGenerated inputOrigins, cursor, foreachExpanded44, currentOrigin
                         src = Left(src, cursor - 1) & foreachExpanded44 & Mid(src, cursor)
                     Else
+                        UXBOriginAddText result.origins, foreachExpanded44, Len(outputText) + 1, currentOrigin.sourceFile, currentOrigin.sourceLine, currentOrigin.sourceOffset, 1, currentOrigin.sourceColumn
                         outputText &= foreachExpanded44
                     End If
                 End If
@@ -3328,6 +3426,8 @@ Private Function LexerPreprocessSourceImplEx(ByRef src As String, ByRef sourcePa
                 expandedLine = LexerMetaExpandInlineEval34(lineText, gPreprocessObjectMacros(), gPreprocessObjectMacroCount)
                 expandedLine = LexerExpandObjectMacrosInLine(expandedLine, gPreprocessObjectMacros(), gPreprocessObjectMacroCount)
                 expandedLine = LexerExpandFuncMacrosInLine(expandedLine)
+                Dim emittedText As String = expandedLine & Chr(10)
+                UXBOriginAddText result.origins, emittedText, Len(outputText) + 1, currentOrigin.sourceFile, currentOrigin.sourceLine, currentOrigin.sourceOffset, IIf(currentOrigin.generated <> 0 Or expandedLine <> lineText, 1, 0), currentOrigin.sourceColumn
                 outputText &= expandedLine & Chr(10)
             End If
         End If

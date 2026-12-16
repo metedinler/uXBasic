@@ -1,5 +1,5 @@
 ' Generated UXGSL all-special-functions umbrella; explicit opt-in only.
-' Prefer a narrow include/modules/uxgsl_generated/<family>.uxmh header.
+' Prefer a narrow include/modules/uxgsl_generated/<family>.uxbh header.
 INCLUDE "libsx/uxgsl/generated/modules/gsl_sf_airy.bas"
 INCLUDE "libsx/uxgsl/generated/modules/gsl_sf_bessel.bas"
 INCLUDE "libsx/uxgsl/generated/modules/gsl_sf_coulomb.bas"

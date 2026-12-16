@@ -22,7 +22,12 @@ function Norm([string]$s, [bool]$ham = $false) {
 function Kos([string]$exe, [string[]]$arglist, [string]$cwd, [bool]$ham = $false) {
   $so = Join-Path $cwd ("o_" + [Guid]::NewGuid().ToString("N").Substring(0, 6) + ".out")
   $se = $so + ".err"
-  $p = Start-Process -FilePath $exe -ArgumentList $arglist -WorkingDirectory $cwd -NoNewWindow -PassThru -RedirectStandardOutput $so -RedirectStandardError $se
+  $safeArgs = @($arglist | Where-Object { $null -ne $_ -and ([string]$_).Length -gt 0 })
+  if ($safeArgs.Count -eq 0) {
+    $p = Start-Process -FilePath $exe -WorkingDirectory $cwd -NoNewWindow -PassThru -RedirectStandardOutput $so -RedirectStandardError $se
+  } else {
+    $p = Start-Process -FilePath $exe -ArgumentList $safeArgs -WorkingDirectory $cwd -NoNewWindow -PassThru -RedirectStandardOutput $so -RedirectStandardError $se
+  }
   $t = ""
   if (-not $p.WaitForExit($sure * 1000)) { try { $p.Kill() } catch {}; $t = "ZAMAN-ASIMI" }
   $out = ""

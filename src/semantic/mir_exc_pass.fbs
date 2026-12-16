@@ -33,6 +33,10 @@ Private Function MIRExcIsUserCall(ByRef ins As MIRIRInstruction, ByRef userFns A
     Select Case UCase(Trim(ins.opcode))
     Case "METHOD_CALL", "MIR_METHOD_CALL", "MIR_VIRTUAL_CALL", "MIR_OBJECT_NEW"
         Return 1
+    Case "DELETE_OBJECT", "MIR_DELETE_OBJECT"
+        ' A destructor is user code: it can set the shared THROW/ASSERT state.
+        ' Split after DELETE just as after a user call so its caller's TRY sees it.
+        Return 1
     Case "CALL", "MIR_CALL"
         If ins.operandCount < 1 Then Return 0
         Dim n As String = UCase(Trim(ins.operands(0)))
@@ -60,6 +64,8 @@ Private Sub MIRExcMake(ByRef ins As MIRIRInstruction, ByRef tmpl As MIRIRInstruc
     ins.bareReturn = tmpl.bareReturn
     ins.stmtSeq = tmpl.stmtSeq
     ins.tryTargetPlus1 = tmpl.tryTargetPlus1
+    ins.cancelTargetPlus1 = tmpl.cancelTargetPlus1
+    ins.finallyDepth = tmpl.finallyDepth
     ins.operandCount = nOps
     If nOps > 0 Then ins.operands(0) = op0
     If nOps > 1 Then ins.operands(1) = op1
@@ -98,6 +104,32 @@ Function MIRExcPassModule(ByRef ps As ParseState, ByRef m As MIRModule, ByRef te
                     tail(i) = m.functions(fi).blocks(bi).instructions(splitAt + 1 + i)
                 Next i
             End If
+
+            ' DELETE lowering follows MIR_DELETE_OBJECT with LOAD_CONST 0 and
+            ' STORE_VAR <same target>, 0. Move that finalization directly after
+            ' the destructor instruction, before testing the pending exception.
+            ' This guarantees the deleted variable is NOTHING on both normal
+            ' and throwing exits; aliases still observe the object's dead state.
+            Dim deleteFinalizeCount As Integer = 0
+            Dim deleteFinalizeLoad As MIRIRInstruction
+            Dim deleteFinalizeStore As MIRIRInstruction
+            If UCase(Trim(callIns.opcode)) = "DELETE_OBJECT" Or UCase(Trim(callIns.opcode)) = "MIR_DELETE_OBJECT" Then
+                If tailCount >= 2 Then
+                    If UCase(Trim(tail(0).opcode)) = "LOAD_CONST" And tail(0).operandCount >= 1 And Trim(tail(0).operands(0)) = "0" Then
+                        If UCase(Trim(tail(1).opcode)) = "STORE_VAR" And tail(1).operandCount >= 1 Then
+                            If UCase(Trim(tail(1).result)) = UCase(Trim(callIns.operands(0))) And Trim(tail(1).operands(0)) = Trim(tail(0).result) Then
+                                deleteFinalizeLoad = tail(0)
+                                deleteFinalizeStore = tail(1)
+                                deleteFinalizeCount = 2
+                                For i = deleteFinalizeCount To tailCount - 1
+                                    tail(i - deleteFinalizeCount) = tail(i)
+                                Next i
+                                tailCount -= deleteFinalizeCount
+                            End If
+                        End If
+                    End If
+                End If
+            End If
             ' Ozgun (bolunmemis) blok son buyrugu kosulsuz sonlandirici degilse sonraki bloga
             ' dusuyordu; kuyruk en sona tasininca bu dusme acik JMP ile korunur.
             Dim needFallJump As Integer = 0
@@ -128,7 +160,8 @@ Function MIRExcPassModule(ByRef ps As ParseState, ByRef m As MIRModule, ByRef te
             cp->instructionCount = cCount
 
             Dim bp As MIRBasicBlock Ptr = @m.functions(fi).blocks(bi)
-            Dim headPrefixCount As Integer = splitAt + 1 + 2
+            Dim exceptionCheckStart As Integer = splitAt + 1 + deleteFinalizeCount
+            Dim headPrefixCount As Integer = exceptionCheckStart + 2
             ' Reserve room for provider DROP calls before a synthetic RET on
             ' exception propagation. MIRAppendInstruction may grow this again;
             ' the explicit reserve keeps the subsequent in-place tail write
@@ -137,6 +170,12 @@ Function MIRExcPassModule(ByRef ps As ParseState, ByRef m As MIRModule, ByRef te
             ReDim Preserve bp->instructions(headCapacity - 1)
             Dim tEx As String = MIRNextTemp(tempSeed)
             Dim ld As MIRIRInstruction, jz As MIRIRInstruction, esc As MIRIRInstruction
+            If deleteFinalizeCount <> 0 Then
+                deleteFinalizeLoad.blockId = bi
+                deleteFinalizeStore.blockId = bi
+                bp->instructions(splitAt + 1) = deleteFinalizeLoad
+                bp->instructions(splitAt + 2) = deleteFinalizeStore
+            End If
             MIRExcMake ld, callIns, "LOAD_VAR", tEx, 1, "__mir_exc_active"
             ld.resultType = "I64"
             MIRExcMake jz, callIns, "JZ", "", 2, tEx, LTrim(Str(contBlk))
@@ -146,8 +185,8 @@ Function MIRExcPassModule(ByRef ps As ParseState, ByRef m As MIRModule, ByRef te
                 MIRExcMake esc, callIns, "RET", "", 1, "__result__"
             End If
             ld.blockId = bi : jz.blockId = bi : esc.blockId = bi
-            bp->instructions(splitAt + 1) = ld
-            bp->instructions(splitAt + 2) = jz
+            bp->instructions(exceptionCheckStart) = ld
+            bp->instructions(exceptionCheckStart + 1) = jz
             bp->instructionCount = headPrefixCount
             If callIns.tryTargetPlus1 <= 0 Then
                 MIRAppendManagedFunctionDrops m, fi, bi

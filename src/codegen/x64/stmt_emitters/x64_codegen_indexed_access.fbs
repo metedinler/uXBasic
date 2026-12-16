@@ -14,6 +14,16 @@ Private Function X64ArrayLowerBoundOf(ByRef ps As ParseState, ByRef varName As S
     Return info.lowerBound
 End Function
 
+Private Function X64ArrayLowerBoundAt(ByRef ps As ParseState, ByRef varName As String, ByVal useNode As Integer) As LongInt
+    Dim declNode As Integer = UXBStep3FindVisibleDeclAt(ps, varName, useNode)
+    If declNode = -1 Then Return X64ArrayLowerBoundOf(ps, varName)
+    Dim info As UXBArrayMemoryInfo
+    Dim infoErr As String
+    If UXBArrayMemoryInfoForDecl(ps, declNode, info, infoErr) = 0 Then Return 0
+    If info.found = 0 Then Return 0
+    Return info.lowerBound
+End Function
+
 ' The element's SIGNEDNESS decides how a narrow cell widens into rax: `movsx` for a
 ' signed type, `movzx` (or the implicit zero-extension of a 32-bit mov) for an unsigned
 ' one. This used to widen by cell width alone, so a U8 250 read back as -6 and a
@@ -105,7 +115,7 @@ Private Function X64EmitLoadIndexedLocal(ByRef ps As ParseState, ByRef cg As X64
 
     If X64EmitExprToRax(ps, indexExpr, cg, errText) = 0 Then Return 0
     Dim lowerBound As LongInt
-    lowerBound = X64LocalArrayLowerBoundOf(ps, cg, varName)
+    lowerBound = X64LocalArrayLowerBoundAt(ps, cg, varName, indexExpr)
     If lowerBound <> 0 Then X64EmitText cg, "    sub rax, " & LTrim(Str(lowerBound))
     X64EmitClassArrayIndexCheck ps, cg, varName, slotCount
     X64EmitText cg, "    mov rbx, rax"
@@ -137,7 +147,7 @@ Private Function X64EmitStoreIndexedLocal(ByRef ps As ParseState, ByRef cg As X6
     X64EmitText cg, "    push rax"
     If X64EmitExprToRax(ps, indexExpr, cg, errText) = 0 Then Return 0
     Dim lowerBound2 As LongInt
-    lowerBound2 = X64LocalArrayLowerBoundOf(ps, cg, varName)
+    lowerBound2 = X64LocalArrayLowerBoundAt(ps, cg, varName, indexExpr)
     If lowerBound2 <> 0 Then X64EmitText cg, "    sub rax, " & LTrim(Str(lowerBound2))
     X64EmitClassArrayIndexCheck ps, cg, varName, slotCount
 
@@ -220,7 +230,7 @@ Private Function X64EmitLoadIndexedGlobal(ByRef ps As ParseState, ByRef cg As X6
 
     If X64EmitExprToRax(ps, indexExpr, cg, errText) = 0 Then Return 0
     Dim lowerBound3 As LongInt
-    lowerBound3 = X64ArrayLowerBoundOf(ps, varName)
+    lowerBound3 = X64ArrayLowerBoundAt(ps, varName, indexExpr)
     If lowerBound3 <> 0 Then X64EmitText cg, "    sub rax, " & LTrim(Str(lowerBound3))
     X64EmitClassArrayIndexCheck ps, cg, varName, slotCount
     X64EmitText cg, "    mov rbx, rax"
@@ -256,7 +266,7 @@ Private Function X64EmitStoreIndexedGlobal(ByRef ps As ParseState, ByRef cg As X
     X64EmitText cg, "    push rax"
     If X64EmitExprToRax(ps, indexExpr, cg, errText) = 0 Then Return 0
     Dim lowerBound4 As LongInt
-    lowerBound4 = X64ArrayLowerBoundOf(ps, varName)
+    lowerBound4 = X64ArrayLowerBoundAt(ps, varName, indexExpr)
     If lowerBound4 <> 0 Then X64EmitText cg, "    sub rax, " & LTrim(Str(lowerBound4))
     X64EmitClassArrayIndexCheck ps, cg, varName, slotCount
 

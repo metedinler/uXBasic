@@ -16,6 +16,8 @@ def main():
     compiler = Path(args.uxb).resolve()
     output = Path(args.output).resolve()
     output.mkdir(parents=True, exist_ok=False)
+    fixtures = Path(__file__).resolve().parent / 'generated' / output.name
+    fixtures.mkdir(parents=True, exist_ok=False)
     specs = []
 
     def add(name, source, **expect):
@@ -70,13 +72,19 @@ def main():
     for name, source_text, expected in specs:
         work = output / name
         work.mkdir()
-        source = work / 'program.uxb'
+        case_fixtures = fixtures / name
+        case_fixtures.mkdir()
+        source = case_fixtures / 'program.uxb'
         source.write_text(source_text, encoding='utf-8')
-        expanded = work / 'expanded.uxb'
+        expanded = work / 'expanded.txt'
         report = work / 'preprocess.json'
         with tempfile.TemporaryDirectory(prefix='uxb_unified_pp_') as scratch:
             if expected.get('binary_input'):
-                (Path(scratch) / 'payload.bin').write_bytes(b'abc')
+                (case_fixtures / 'payload.bin').write_bytes(b'abc')
+                # The existing directive's relative asset path is evaluated
+                # from this isolated CWD. Preserve its input under tests and
+                # stage the identical runtime asset without moving the source.
+                (Path(scratch) / 'payload.bin').write_bytes((case_fixtures / 'payload.bin').read_bytes())
             command = [str(compiler), 'lex', str(source), '--out-root', str(Path(scratch) / 'out'),
                        '--preprocessed-out', str(expanded), '--preprocess-result-json-out', str(report)]
             command += expected.get('args', [])

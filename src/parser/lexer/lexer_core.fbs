@@ -1,3 +1,5 @@
+#include once "../../common/source_origin_map.fbs"
+
 Type LexerState
     sourceText As String
     sourceFile As String
@@ -8,6 +10,7 @@ Type LexerState
     colNo As Integer
     tokens As TokenList
     diagnostics As LexerDiagnosticList
+    origins As UXBSourceOriginMap Ptr
 End Type
 
 Private Function IsAlpha(ByVal ch As String) As Integer
@@ -128,20 +131,53 @@ Private Sub AdvanceCh(ByRef st As LexerState, ByRef outCh As String)
 End Sub
 
 Private Sub LexerAddDiagnostic(ByRef st As LexerState, ByRef codeText As String, ByRef msgText As String, ByVal ln As Integer, ByVal cn As Integer)
-    LexerDiagnosticAdd st.diagnostics, codeText, msgText, st.sourceFile, ln, cn
+    Dim fileText As String = st.sourceFile
+    If st.origins <> 0 Then
+        Dim offValue As Integer = 1
+        For physicalLine As Integer = 1 To ln - 1
+            Dim nextLf As Integer = InStr(offValue, st.sourceText, Chr(10))
+            If nextLf = 0 Then Exit For
+            offValue = nextLf + 1
+        Next physicalLine
+        offValue += cn - 1
+        Dim origin As UXBSourceOrigin
+        If UXBOriginResolve(*st.origins, offValue, origin) <> 0 Then
+            fileText = origin.sourceFile
+            ln = origin.sourceLine
+            cn = origin.sourceColumn
+        End If
+    End If
+    LexerDiagnosticAdd st.diagnostics, codeText, msgText, fileText, ln, cn
+End Sub
+
+Private Sub LexerResolveTokenOrigin(ByRef st As LexerState, ByRef offValue As Integer, ByRef ln As Integer, ByRef cn As Integer, ByRef fileText As String)
+    fileText = st.sourceFile
+    If st.origins = 0 Then Exit Sub
+    Dim origin As UXBSourceOrigin
+    If UXBOriginResolve(*st.origins, offValue, origin) = 0 Then Exit Sub
+    fileText = origin.sourceFile
+    ln = origin.sourceLine
+    cn = origin.sourceColumn
+    offValue = origin.sourceOffset
 End Sub
 
 Private Sub PushTok(ByRef st As LexerState, ByVal kind As String, ByVal lx As String, ByVal ln As Integer, ByVal cn As Integer)
     Dim offValue As Integer
     offValue = st.cursor - Len(lx)
     If offValue < 1 Then offValue = st.cursor
-    TokenListPushEx st.tokens, kind, lx, lx, ln, cn, st.sourceFile, offValue, Len(lx)
+    Dim fileText As String
+    LexerResolveTokenOrigin st, offValue, ln, cn, fileText
+    TokenListPushEx st.tokens, kind, lx, lx, ln, cn, fileText, offValue, Len(lx)
 End Sub
 
 Private Sub PushTokRaw(ByRef st As LexerState, ByVal kind As String, ByVal rawText As String, ByVal canonicalText As String, ByVal ln As Integer, ByVal cn As Integer, ByVal offValue As Integer)
-    TokenListPushEx st.tokens, kind, rawText, canonicalText, ln, cn, st.sourceFile, offValue, Len(rawText)
+    Dim fileText As String
+    LexerResolveTokenOrigin st, offValue, ln, cn, fileText
+    TokenListPushEx st.tokens, kind, rawText, canonicalText, ln, cn, fileText, offValue, Len(rawText)
 End Sub
 
 Private Sub PushNumberTokRaw(ByRef st As LexerState, ByVal rawText As String, ByVal canonicalText As String, ByVal ln As Integer, ByVal cn As Integer, ByVal offValue As Integer, ByVal baseText As String, ByVal suffixText As String)
-    TokenListPushEx st.tokens, "NUMBER", rawText, canonicalText, ln, cn, st.sourceFile, offValue, Len(rawText), baseText, suffixText
+    Dim fileText As String
+    LexerResolveTokenOrigin st, offValue, ln, cn, fileText
+    TokenListPushEx st.tokens, "NUMBER", rawText, canonicalText, ln, cn, fileText, offValue, Len(rawText), baseText, suffixText
 End Sub

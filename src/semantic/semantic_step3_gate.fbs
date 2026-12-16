@@ -6,6 +6,7 @@
 #include once "semantic_registry.fbs"
 #include once "semantic_contract_bridge.fbs"
 #include once "semantic_targets.fbs"
+#include once "../common/array_memory_ref.fbs"
 #include once "../parser/ast_contract_layer_bindings.fbs"
 #include once "../symbols/symbol_kind.fbs"
 #include once "../symbols/symbol_table.fbs"
@@ -63,6 +64,17 @@ Private Function Step3ChildAt(ByRef ps As ParseState, ByVal nodeIdx As Integer, 
         ch = ps.ast.nodes(ch).nextSibling
     Loop
     Return -1
+End Function
+
+Private Function Step3ChildCount(ByRef ps As ParseState, ByVal nodeIdx As Integer) As Integer
+    If nodeIdx < 0 Or nodeIdx >= ps.ast.count Then Return 0
+    Dim count As Integer = 0
+    Dim ch As Integer = ps.ast.nodes(nodeIdx).firstChild
+    Do While ch <> -1
+        count += 1
+        ch = ps.ast.nodes(ch).nextSibling
+    Loop
+    Return count
 End Function
 
 Private Function Step3FindChildByKind(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByVal kindText As String) As Integer
@@ -162,6 +174,35 @@ Private Function Step3ScopeForNode(ByRef ps As ParseState, ByVal nodeIdx As Inte
     Return 0
 End Function
 
+' Match the identifier type-inference scope walk, including owner-index
+' recovery when a parser node's parent chain has a gap.
+Private Function Step3EachScopeForNode(ByRef ps As ParseState, ByVal nodeIdx As Integer) As Integer
+    Dim p As Integer = nodeIdx
+    Dim guard As Integer = 0
+    Do While p >= 0 And p < ps.ast.count
+        If ps.ast.nodes(p).parent <> -1 Then Exit Do
+        Dim owner As Integer = UXBAstFindOwner(ps, p)
+        If owner = -1 Or owner = p Then Exit Do
+        p = owner
+        guard += 1
+        If guard > ps.ast.count Then Exit Do
+    Loop
+    Do While p >= 0 And p < ps.ast.count
+        Select Case Step3NodeKind(ps, p)
+        Case "FUNCTION_STMT", "SUB_STMT", "CLASS_STMT", "TYPE_STMT", "ENUM_STMT", "INTERFACE_STMT", "MODULE_STMT", "NAMESPACE_STMT", _
+             "CLASS_METHOD_DECL", "CLASS_CONSTRUCTOR_DECL", "CLASS_DESTRUCTOR_DECL", "CLASS_OPERATOR_DECL", "CLASS_PROPERTY_GET_STMT", "CLASS_PROPERTY_SET_STMT", "INTERFACE_METHOD_DECL"
+            Return p + 1
+        End Select
+        Dim nextP As Integer = ps.ast.nodes(p).parent
+        If nextP = -1 Then nextP = UXBAstFindOwner(ps, p)
+        If nextP = p Then Exit Do
+        p = nextP
+        guard += 1
+        If guard > ps.ast.count Then Exit Do
+    Loop
+    Return 0
+End Function
+
 ' The scope a member routine's NAME belongs to: the scope of its container (class / interface), not the member's own scope.
 Private Function Step3ScopeForMemberDecl(ByRef ps As ParseState, ByVal memberNode As Integer) As Integer
     If memberNode < 0 Or memberNode >= ps.ast.count Then Return 0
@@ -243,10 +284,15 @@ End Function
 Private Function Step3NodeDeclaredType(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef typeOut As String) As Integer
     typeOut = ""
     If nodeIdx < 0 Or nodeIdx >= ps.ast.count Then Return 0
-    If Trim(ps.ast.nodes(nodeIdx).typeName) <> "" Then typeOut = UXBStep3TypeCanonical(ps.ast.nodes(nodeIdx).typeName): Return 1
+    If Trim(ps.ast.nodes(nodeIdx).typeName) <> "" Then
+        typeOut = ps.ast.nodes(nodeIdx).typeName
+        If UXBStep3TypeIsTypedPointer(typeOut) = 0 Then typeOut = UXBStep3TypeCanonical(typeOut)
+        Return 1
+    End If
     Dim tNode As Integer = Step3FindChildByKind(ps, nodeIdx, "TYPE_REF")
     If tNode <> -1 Then
-        typeOut = UXBStep3TypeCanonical(ps.ast.nodes(tNode).value)
+        typeOut = ps.ast.nodes(tNode).value
+        If UXBStep3TypeIsTypedPointer(typeOut) = 0 Then typeOut = UXBStep3TypeCanonical(typeOut)
         Return IIf(Trim(typeOut) <> "", 1, 0)
     End If
     Return 0
@@ -254,7 +300,7 @@ End Function
 
 Private Function Step3InferNodeDeclaredOrInitializerType(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef typeOut As String, ByRef errText As String) As Integer
     If Step3NodeDeclaredType(ps, nodeIdx, typeOut) <> 0 Then
-        typeOut = UXBStep3TypeCanonical(typeOut)
+        If UXBStep3TypeIsTypedPointer(typeOut) = 0 Then typeOut = UXBStep3TypeCanonical(typeOut)
         ps.ast.nodes(nodeIdx).typeName = typeOut
         errText = ""
         Return 1
@@ -482,8 +528,21 @@ Private Function Step3AstNodeIsRuntimeExpression(ByRef ps As ParseState, ByVal n
     If UXBAstContractIsExpressionNode(k) = 0 Then Return 0
     If UXBAstContractIsCompileTimeNode(k) <> 0 Then Return 0
     Dim pk As String = Step3ParentKind(ps, nodeIdx)
+    ' S-738: an array bound (DIM / REDIM) is not inferred as a runtime expression, so CINT("3") written directly as a bound slipped
+    ' past the text-conversion check in the type pass (DIM a(CINT("3")) printed 3, REDIM too). A conversion call whose registry
+    ' policy refuses text (NOTTEXT:1, or NUMONLY:1 since S-739: DIM a(SQR("4"))) is still inferred there; every other bound
+    ' expression keeps the old skip.
+    If pk = "DIM_BOUNDS" Then
+        If k = "CALL_EXPR" Then
+            Dim boundRet As String, boundArgs As String, boundTarget As String
+            If UXBBuiltinTypeRegistryReturnType(UCase(Trim(ps.ast.nodes(nodeIdx).value)), boundRet, boundArgs, boundTarget) <> 0 Then
+                If UXBBuiltinArgPolicyRefusesText(boundArgs) <> 0 Then Return 1
+            End If
+        End If
+        Return 0
+    End If
     Select Case pk
-    Case "TYPE_REF", "RETURN_TYPE", "DIM_BOUNDS", "ALIAS_TARGET", "USING_ITEM", "CLASS_FLAG", "CLASS_FIELD_FLAG", "CLASS_METHOD_FLAG", "CLASS_PROPERTY_FLAG", "MODE_REF", _
+    Case "TYPE_REF", "RETURN_TYPE", "ALIAS_TARGET", "USING_ITEM", "CLASS_FLAG", "CLASS_FIELD_FLAG", "CLASS_METHOD_FLAG", "CLASS_PROPERTY_FLAG", "MODE_REF", _
          "EVENT_STMT", "THREAD_STMT", "PARALEL_STMT", "PIPE_STMT", "SLOT_STMT", "SLOT_TABLE_STMT", "SLOT_BIND_ENTRY", "SLOT_CONTROL_STMT", "TRIGGER_STMT", "SLOT_HEADER_ARGS"
         Return 0
     End Select
@@ -833,6 +892,20 @@ Private Function Step3BindDeclarations(ByRef ps As ParseState, ByRef errText As 
             If Trim(ps.ast.nodes(i).value) = "" Then Return UXBSemanticFail(SEM_E_UNKNOWN_TYPE, "empty type reference", errText)
             Dim c As String
             If UXBStep3TypeRegistryResolve(ps.ast.nodes(i).value, c, errText) = 0 Then Return 0
+            ' S-227 / S-030 escaping aggregates: a user record result has no
+            ' owned value-return lowering yet. Reject before any engine runs
+            ' instead of silently publishing a zero/empty record. External
+            ' DECLAREs and descriptor-backed LIBTYPE providers are separate.
+            If k = "RETURN_TYPE" AndAlso UXBStep3SymbolFindExact(c, SYM_TYPE, 0) <> -1 Then
+                Dim resultOwner As Integer = ps.ast.nodes(i).parent
+                If resultOwner >= 0 Then
+                    Select Case Step3NodeKind(ps, resultOwner)
+                    Case "FUNCTION_STMT", "CLASS_METHOD_DECL", "CLASS_OPERATOR_DECL", "CLASS_PROPERTY_GET_STMT", _
+                         "THREAD_STMT", "PARALEL_STMT", "PIPE_STMT", "EVENT_STMT"
+                        Return UXBSemanticFail(SEM_E_BAD_RETURN_TYPE, "UXB_RECORD_RETURN_UNSUPPORTED: record result " & c & " of " & ps.ast.nodes(resultOwner).value & " has no owned value-return lowering (S-227); use scalar field results @" & LTrim(Str(ps.ast.nodes(i).lineNo)) & ":" & LTrim(Str(ps.ast.nodes(i).colNo)), errText)
+                    End Select
+                End If
+            End If
         Case "PARAM_DECL", "DIM_DECL", "DIM_STMT", "REDIM_DECL", "REDIM_STMT"
             Dim declType As String
             If Step3InferNodeDeclaredOrInitializerType(ps, i, declType, errText) = 0 Then Return 0
@@ -999,10 +1072,24 @@ Private Function Step3BindDeclarations(ByRef ps As ParseState, ByRef errText As 
     Return 1
 End Function
 
+' Derive the public diagnostic code from a typed semantic error marker.  The
+' outer semantic failure remains a wrapper only when no specific contract code
+' is present.
+Private Function Step3DiagnosticCodeFromMessage(ByRef errText As String) As String
+    Dim upperText As String = UCase(errText)
+    If InStr(upperText, "UXB_IFF_ARGUMENT_COUNT:") > 0 Then Return "UXB_IFF_ARGUMENT_COUNT"
+    If InStr(upperText, "UXB_MIXED_STRING_NUMERIC:") > 0 Then Return "UXB_MIXED_STRING_NUMERIC"
+    If InStr(upperText, "UXB_CONST_ASSIGNMENT:") > 0 Then Return "UXB_CONST_ASSIGNMENT"
+    If InStr(upperText, "UXB_CALL_PAREN_REQUIRED:") > 0 Then Return "UXB_CALL_PAREN_REQUIRED"
+    ' Generic semantic failures use the stable catalog family code.  Specific
+    ' UXB_* markers above remain more precise and are still preferred.
+    Return "E.0300"
+End Function
+
 ' Validates every runtime expression node. The tree is not edited here, so the
 ' owner lookups (ast_owner_index.fbs) are tabulated once for the whole loop instead
 ' of scanning the entire AST per query.
-Private Function Step3ValidateExpressionsCore(ByRef ps As ParseState, ByRef errText As String) As Integer
+Private Function Step3ValidateExpressionsCore(ByRef ps As ParseState, ByRef errText As String, ByRef diagnostic As UXBSemanticDiagnostic) As Integer
     Dim i As Integer
     For i = 0 To ps.ast.count - 1
         If Step3AstNodeIsRuntimeExpression(ps, i) <> 0 Then
@@ -1016,17 +1103,29 @@ Private Function Step3ValidateExpressionsCore(ByRef ps As ParseState, ByRef errT
                 End If
             End If
             Dim t As String
-            If UXBStep3InferExprType(ps, i, t, errText) = 0 Then Return 0
-            If UXBStep3TypeIsBlocked(t) <> 0 Then Return UXBSemanticFail(SEM_E_TYPE_UNKNOWN_LEAK, "blocked inferred type", errText)
+            If UXBStep3InferExprType(ps, i, t, errText) = 0 Then
+                Dim inferCode As String = Step3DiagnosticCodeFromMessage(errText)
+                Dim inferSeverity As String = "error"
+                diagnostic = UXBSemanticMakeDiagnostic(inferCode, errText, i, inferSeverity)
+                Return 0
+            End If
+            If UXBStep3TypeIsBlocked(t) <> 0 Then
+                Dim blockedCode As String = SEM_E_TYPE_UNKNOWN_LEAK
+                Dim blockedMessage As String = "blocked inferred type"
+                Dim blockedSeverity As String = "error"
+                errText = blockedCode & ": " & blockedMessage
+                diagnostic = UXBSemanticMakeDiagnostic(blockedCode, errText, i, blockedSeverity)
+                Return 0
+            End If
         End If
 Step3ExprNext:
     Next i
     Return 1
 End Function
 
-Private Function Step3ValidateExpressions(ByRef ps As ParseState, ByRef errText As String) As Integer
+Private Function Step3ValidateExpressions(ByRef ps As ParseState, ByRef errText As String, ByRef diagnostic As UXBSemanticDiagnostic) As Integer
     UXBAstOwnerIndexBegin ps
-    Dim ok As Integer = Step3ValidateExpressionsCore(ps, errText)
+    Dim ok As Integer = Step3ValidateExpressionsCore(ps, errText, diagnostic)
     UXBAstOwnerIndexEnd
     Return ok
 End Function
@@ -1264,7 +1363,7 @@ Private Function Step3ValidateStatements(ByRef ps As ParseState, ByRef errText A
         If k = "PRINT_FILE_STMT" Or (k = "PRINT_STMT" And UCase(Trim(ps.ast.nodes(i).op)) = "FILE") Then
             Dim hNode As Integer
             hNode = Step3ChildAt(ps, i, 0)
-            If hNode <> -1 And Step3NodeKind(ps, hNode) = "NUMBER" Then
+            If hNode <> -1 AndAlso Step3NodeKind(ps, hNode) = "NUMBER" Then
                 Dim hNo As Integer
                 hNo = ValInt(ps.ast.nodes(hNode).value)
                 Dim openFound As Integer
@@ -1274,7 +1373,7 @@ Private Function Step3ValidateStatements(ByRef ps As ParseState, ByRef errText A
                     If Step3NodeKind(ps, j) = "OPEN_STMT" Then
                         Dim oh As Integer
                         oh = Step3ChildAt(ps, j, 2)
-                        If oh <> -1 And Step3NodeKind(ps, oh) = "NUMBER" Then
+                        If oh <> -1 AndAlso Step3NodeKind(ps, oh) = "NUMBER" Then
                             If ValInt(ps.ast.nodes(oh).value) = hNo Then
                                 openFound = 1
                                 Exit For
@@ -1341,6 +1440,9 @@ Private Function Step3IntegerLiteralText(ByRef ps As ParseState, ByVal exprNode 
     If exprNode < 0 Or exprNode >= ps.ast.count Then Return 0
     Dim k As String = Step3NodeKind(ps, exprNode)
     If k = "NUMBER" Then
+        ' A folded expression keeps its inferred type and cannot use the
+        ' contextual exception reserved for a literal written by the user.
+        If (ps.ast.nodes(exprNode).flags And AST_FLAG_CONST_FOLDED) <> 0 Then Return 0
         ' S-564: the NULL / NOTHING literal is the NUMBER 0 for the engines but not an integer literal for the type rules
         ' (`i = NULL` must not be accepted as `i = 0`)
         If UCase(Trim(ps.ast.nodes(exprNode).typeName)) = TYPE_NULL Then Return 0
@@ -1417,6 +1519,16 @@ Private Function Step3CheckAssignmentExpression(ByRef ps As ParseState, ByVal ta
     Case TYPE_I8, TYPE_U8, TYPE_I16, TYPE_U16, TYPE_I32, TYPE_U32, TYPE_I64, TYPE_U64
         fixedIntegerTarget = 1
     End Select
+    If fixedIntegerTarget <> 0 AndAlso Step3NodeKind(ps, exprNode) = "NUMBER" AndAlso _
+       (ps.ast.nodes(exprNode).flags And AST_FLAG_CONST_FOLDED) <> 0 AndAlso _
+       UXBNumberLiteralIsFloat(ps.ast.nodes(exprNode).value) = 0 Then
+        literalText = Trim(ps.ast.nodes(exprNode).value)
+        If Step3IntegerLiteralFits(literalText, targetType) = 0 Then
+            errText = "type: integer literal out of range for " & UXBStep3TypeCanonical(targetType) & ": " & literalText
+            Return 0
+        End If
+        Return UXBStep3CheckAssignment(targetType, actualType, errText)
+    End If
     If fixedIntegerTarget <> 0 AndAlso Step3IntegerLiteralText(ps, exprNode, literalText) <> 0 Then
         If Step3IntegerLiteralFits(literalText, targetType) <> 0 Then errText = "": Return 1
         errText = "type: integer literal out of range for " & UXBStep3TypeCanonical(targetType) & ": " & literalText
@@ -1425,7 +1537,15 @@ Private Function Step3CheckAssignmentExpression(ByRef ps As ParseState, ByVal ta
     Return UXBStep3CheckAssignment(targetType, actualType, errText)
 End Function
 
-Private Function Step3ValidateDimInitializers(ByRef ps As ParseState, ByRef errText As String) As Integer
+Private Sub Step3SetTypeFailureDiagnostic(ByRef diagnostic As UXBSemanticDiagnostic, ByRef errText As String, ByVal astNode As Integer)
+    If astNode < 0 Then Exit Sub
+    Dim codeText As String = Step3DiagnosticCodeFromMessage(errText)
+    Dim severityText As String = "error"
+    diagnostic = UXBSemanticMakeDiagnostic(codeText, errText, astNode, severityText)
+End Sub
+
+Private Function Step3ValidateDimInitializers(ByRef ps As ParseState, ByRef errText As String, ByRef failureNodeOut As Integer) As Integer
+    failureNodeOut = -1
     Dim i As Integer
     For i = 0 To ps.ast.count - 1
         If Step3NodeKind(ps, i) <> "DIM_DECL" Then Continue For
@@ -1443,11 +1563,12 @@ Private Function Step3ValidateDimInitializers(ByRef ps As ParseState, ByRef errT
         If initExpr = -1 Then initExpr = Step3ChildAt(ps, initNode, 0)
         If initExpr = -1 Then
             errText = "type: DIM initializer expression missing for " & ps.ast.nodes(i).value
+            failureNodeOut = i
             Return 0
         End If
 
         Dim actualType As String
-        If UXBStep3InferExprType(ps, initExpr, actualType, errText) = 0 Then Return 0
+        If UXBStep3InferExprType(ps, initExpr, actualType, errText) = 0 Then failureNodeOut = initExpr: Return 0
         actualType = UXBStep3TypeCanonical(actualType)
 
         ' Class assignment is nominal and directional; the generic coercion
@@ -1456,19 +1577,339 @@ Private Function Step3ValidateDimInitializers(ByRef ps As ParseState, ByRef errT
             If SemHasClassName(ps, declaredType) <> 0 Or SemFindInterfaceNode(ps, declaredType) <> -1 Or declaredType = "OBJECT" Then
                 If SemCanAssignClassType(ps, declaredType, actualType) = 0 Then
                     errText = "type: DIM initializer cannot convert " & actualType & " to " & declaredType
+                    failureNodeOut = initExpr
                     Return 0
                 End If
             Else
-                If Step3CheckAssignmentExpression(ps, declaredType, actualType, initExpr, errText) = 0 Then Return 0
+                If Step3CheckAssignmentExpression(ps, declaredType, actualType, initExpr, errText) = 0 Then failureNodeOut = initExpr: Return 0
             End If
         Else
-            If Step3CheckAssignmentExpression(ps, declaredType, actualType, initExpr, errText) = 0 Then Return 0
+            If Step3CheckAssignmentExpression(ps, declaredType, actualType, initExpr, errText) = 0 Then failureNodeOut = initExpr: Return 0
         End If
     Next i
     Return 1
 End Function
 
-Private Function Step3ValidateAssignments(ByRef ps As ParseState, ByRef errText As String) As Integer
+' Return the nearest visible declaration of a simple EACH source variable.
+Function UXBStep3FindVisibleEachSourceDecl(ByRef ps As ParseState, ByVal sourceNode As Integer) As Integer
+    If sourceNode < 0 Or sourceNode >= ps.ast.count Then Return -1
+    Dim target As String = UCase(Trim(ps.ast.nodes(sourceNode).value))
+    If target = "" Then Return -1
+    Dim scopeId As Integer = Step3EachScopeForNode(ps, sourceNode)
+    Dim sourceSymbolIdx As Integer = UXBStep3SymbolFind(target, "", scopeId)
+    If sourceSymbolIdx = -1 Then Return -1
+    Return gUXBStep3Symbols(sourceSymbolIdx).astNode
+End Function
+
+' Resolve a simple variable at an arbitrary AST use site with the same scope
+' rules as type inference. Backends use the declaration node for array layout,
+' avoiding name-only selection when routines reuse a local name.
+Function UXBStep3FindVisibleDeclAt(ByRef ps As ParseState, ByRef nameRaw As String, ByVal useNode As Integer) As Integer
+    If useNode < 0 Or useNode >= ps.ast.count Then Return -1
+    Dim target As String = UCase(Trim(nameRaw))
+    If target = "" Then Return -1
+    Dim scopeId As Integer = Step3EachScopeForNode(ps, useNode)
+    Dim symbolIdx As Integer = UXBStep3SymbolFind(target, "", scopeId)
+    If symbolIdx = -1 Then Return -1
+    Return gUXBStep3Symbols(symbolIdx).astNode
+End Function
+
+' Return 0 for a scalar value list, 1 for a statically typed ARRAY, 2 for an
+' existing provider path outside this scalar/ARRAY contract, and -1 on error.
+Private Function Step3EachProviderKind(ByRef ps As ParseState, ByVal itemsNode As Integer, ByRef arrayInfo As UXBArrayMemoryInfo, ByRef errText As String) As Integer
+    UXBArrayMemoryInfoReset arrayInfo
+    If Step3ChildCount(ps, itemsNode) <> 1 Then Return 0
+    Dim sourceNode As Integer = Step3ChildAt(ps, itemsNode, 0)
+    If sourceNode = -1 Then Return 0
+    Dim sourceKind As String = Step3NodeKind(ps, sourceNode)
+    If sourceKind = "CALL_EXPR" And UCase(Trim(ps.ast.nodes(sourceNode).value)) = "ZIP" Then Return 3
+    If sourceKind <> "IDENT" And sourceKind <> "IDENTIFIER" Then Return 0
+
+    ' Resolve the actual lexical declaration before using the legacy name-based
+    ' MemoryRef lookup. A same-named local scalar must not inherit a global
+    ' array's element type.
+    Dim sourceDecl As Integer = UXBStep3FindVisibleEachSourceDecl(ps, sourceNode)
+    If sourceDecl <> -1 Then
+        Dim sourceDeclKind As String = Step3NodeKind(ps, sourceDecl)
+        If sourceDeclKind = "DIM_DECL" Or sourceDeclKind = "REDIM_DECL" Then
+            Dim boundsNode As Integer = Step3FindChildByKind(ps, sourceDecl, "DIM_BOUNDS")
+            If boundsNode <> -1 Then
+                Dim arrayErr As String
+                If UXBArrayMemoryInfoForDecl(ps, sourceDecl, arrayInfo, arrayErr) = 0 Then
+                    errText = arrayErr
+                    Return -1
+                End If
+                If arrayInfo.found <> 0 Then Return 1
+                errText = "array metadata missing for resolved EACH source " & ps.ast.nodes(sourceNode).value
+                Return -1
+            End If
+        ElseIf sourceDeclKind = "PARAM_DECL" Then
+            Dim paramType As String
+            If Step3NodeDeclaredType(ps, sourceDecl, paramType) <> 0 And Right(UCase(Trim(paramType)), 2) = "[]" Then Return 2
+        End If
+    End If
+
+    Dim sourceType As String
+    If UXBStep3InferExprType(ps, sourceNode, sourceType, errText) = 0 Then Return -1
+    sourceType = UXBStep3TypeCanonical(sourceType)
+    If sourceType = "LIST" Or sourceType = "DICT" Or sourceType = "SET" Or sourceType = TYPE_ARRAY Or UXBStep3TypeIsString(sourceType) <> 0 Or SemHasClassName(ps, sourceType) <> 0 Then Return 2
+    Return 0
+End Function
+
+' EACH value/index bindings are implicit assignments executed by the loop
+' lowering. Keep their accepted source/target pairs identical to ordinary
+' assignments so every engine rejects the same unsafe conversion before codegen.
+Private Sub Step3SetEachBindingDiagnostic(ByRef diagnostic As UXBSemanticDiagnostic, ByRef errText As String, ByVal astNode As Integer)
+    Dim codeText As String = Step3DiagnosticCodeFromMessage(errText)
+    Dim severityText As String = "error"
+    diagnostic = UXBSemanticMakeDiagnostic(codeText, errText, astNode, severityText)
+End Sub
+
+Private Function Step3EachLValueRootName(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef rootName As String) As Integer
+    rootName = ""
+    If nodeIdx < 0 Or nodeIdx >= ps.ast.count Then Return 0
+    Dim nodeKind As String = Step3NodeKind(ps, nodeIdx)
+    If nodeKind = "IDENT" Or nodeKind = "IDENTIFIER" Or nodeKind = "VAR" Or nodeKind = "VAR_REF" Or nodeKind = "CALL_EXPR" Then
+        rootName = Trim(ps.ast.nodes(nodeIdx).value)
+        Return IIf(rootName = "", 0, 1)
+    End If
+    If nodeKind = "INDEX_EXPR" Or nodeKind = "MEMBER_EXPR" Or nodeKind = "FIELD_EXPR" Then
+        Dim receiver As Integer = ps.ast.nodes(nodeIdx).left
+        If receiver = -1 Then receiver = Step3ChildAt(ps, nodeIdx, 0)
+        Return Step3EachLValueRootName(ps, receiver, rootName)
+    End If
+    Return 0
+End Function
+
+Private Function Step3EachIsWithinNode(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByVal ancestorIdx As Integer) As Integer
+    Dim cur As Integer = nodeIdx
+    Dim depth As Integer = 0
+    Do While cur >= 0 And cur < ps.ast.count And depth <= ps.ast.count
+        If cur = ancestorIdx Then Return 1
+        cur = ps.ast.nodes(cur).parent
+        depth += 1
+    Loop
+    Return 0
+End Function
+
+' STATIC's programmer promise is not used to excuse mutations the compiler can
+' see directly in the loop body. Raw PTR/FFI and unknown callee effects remain
+' the caller's responsibility under K-MEMORY.
+Private Function Step3ValidateEachStaticSourceWrites(ByRef ps As ParseState, ByVal eachNode As Integer, ByVal itemsNode As Integer, ByRef sourceName As String, ByRef errText As String) As Integer
+    sourceName = ""
+    If Step3ChildCount(ps, itemsNode) <> 1 Then Return 1
+    Dim sourceNode As Integer = Step3ChildAt(ps, itemsNode, 0)
+    If sourceNode = -1 Then Return 1
+    Dim sourceKind As String = Step3NodeKind(ps, sourceNode)
+    If sourceKind <> "IDENT" And sourceKind <> "IDENTIFIER" Then Return 1
+    sourceName = Trim(ps.ast.nodes(sourceNode).value)
+
+    Dim bodyNode As Integer = Step3ChildAt(ps, eachNode, 1)
+    If bodyNode = -1 Then Return 1
+    For candidate As Integer = 0 To ps.ast.count - 1
+        If Step3EachIsWithinNode(ps, candidate, bodyNode) = 0 Then Continue For
+        Dim candidateKind As String = Step3NodeKind(ps, candidate)
+        If candidateKind = "ASSIGN_STMT" Then
+            Dim targetNode As Integer = ps.ast.nodes(candidate).left
+            If targetNode = -1 Then targetNode = Step3ChildAt(ps, candidate, 0)
+            Dim targetRoot As String
+            If Step3EachLValueRootName(ps, targetNode, targetRoot) <> 0 And UCase(targetRoot) = UCase(sourceName) Then
+                errText = "semantic: FOR EACH STATIC source is modified directly inside its loop: " & sourceName
+                Return 0
+            End If
+        ElseIf candidateKind = "INCDEC_STMT" Or candidateKind = "INCDEC_EXPR" Then
+            Dim incTarget As Integer = ps.ast.nodes(candidate).left
+            If incTarget = -1 Then incTarget = Step3ChildAt(ps, candidate, 0)
+            Dim incRoot As String
+            If Step3EachLValueRootName(ps, incTarget, incRoot) <> 0 And UCase(incRoot) = UCase(sourceName) Then
+                errText = "semantic: FOR EACH STATIC source is modified directly inside its loop: " & sourceName
+                Return 0
+            End If
+        ElseIf candidateKind = "REDIM_STMT" Or candidateKind = "REDIM_DECL" Then
+            If UCase(Trim(ps.ast.nodes(candidate).value)) = UCase(sourceName) Then
+                errText = "semantic: FOR EACH STATIC source cannot be REDIM'd inside its loop: " & sourceName
+                Return 0
+            End If
+        ElseIf candidateKind = "CALL_EXPR" Or candidateKind = "CALL_STMT" Or candidateKind = "CALL" Then
+            Dim calleeName As String = UCase(Trim(ps.ast.nodes(candidate).value))
+            If calleeName = "LISTADD" Or calleeName = "LISTREMOVE" Or calleeName = "LISTSET" Or calleeName = "LISTCLEAR" Or _
+               calleeName = "DICTSET" Or calleeName = "DICTCLEAR" Or calleeName = "SETADD" Or calleeName = "SETREMOVE" Or calleeName = "SETCLEAR" Then
+                Dim firstArg As Integer = Step3ChildAt(ps, candidate, 0)
+                Dim firstArgRoot As String
+                If Step3EachLValueRootName(ps, firstArg, firstArgRoot) <> 0 And UCase(firstArgRoot) = UCase(sourceName) Then
+                    errText = "semantic: FOR EACH STATIC source is modified directly inside its loop: " & sourceName
+                    Return 0
+                End If
+            End If
+        End If
+    Next candidate
+    Return 1
+End Function
+
+Private Function Step3ValidateEachBindings(ByRef ps As ParseState, ByRef errText As String, ByRef diagnostic As UXBSemanticDiagnostic) As Integer
+    UXBSemanticDiagnosticInit diagnostic
+    For eachNode As Integer = 0 To ps.ast.count - 1
+        Dim eachKind As String = Step3NodeKind(ps, eachNode)
+        If eachKind <> "FOR_EACH_STMT" And eachKind <> "DO_EACH_STMT" Then Continue For
+
+        Dim itemsNode As Integer = Step3ChildAt(ps, eachNode, 0)
+        If itemsNode = -1 Then Continue For ' Existing structural validation reports this.
+
+        Dim bindingNames(0 To 1) As String
+        bindingNames(0) = Trim(ps.ast.nodes(eachNode).value)
+        bindingNames(1) = Trim(ps.ast.nodes(eachNode).op)
+        Dim arrayInfo As UXBArrayMemoryInfo
+        Dim providerKind As Integer = Step3EachProviderKind(ps, itemsNode, arrayInfo, errText)
+        If providerKind < 0 Then
+            Step3SetEachBindingDiagnostic diagnostic, errText, eachNode
+            Return 0
+        End If
+        If (ps.ast.nodes(eachNode).flags And AST_FLAG_EACH_STATIC) <> 0 Then
+            Dim staticSupported As Integer = 0
+            If eachKind = "FOR_EACH_STMT" Then
+                If providerKind = 1 Then
+                    staticSupported = 1
+                ElseIf providerKind = 2 Then
+                    Dim staticSourceNode As Integer = Step3ChildAt(ps, itemsNode, 0)
+                    Dim staticSourceType As String
+                    If staticSourceNode <> -1 And Step3ChildCount(ps, itemsNode) = 1 Then
+                        If UXBStep3InferExprType(ps, staticSourceNode, staticSourceType, errText) <> 0 Then
+                            staticSourceType = UXBStep3TypeCanonical(staticSourceType)
+                            Dim staticNodeKind As String = Step3NodeKind(ps, staticSourceNode)
+                            If (staticNodeKind = "IDENT" Or staticNodeKind = "IDENTIFIER") And _
+                               (staticSourceType = "LIST" Or staticSourceType = "DICT" Or staticSourceType = "SET") Then staticSupported = 1
+                        End If
+                    End If
+                End If
+            End If
+            If staticSupported = 0 Then
+                errText = "semantic: FOR EACH STATIC requires one statically bounded ARRAY or one LIST, DICT, or SET variable"
+                Step3SetEachBindingDiagnostic diagnostic, errText, eachNode
+                Return 0
+            End If
+            Dim staticSourceName As String
+            If Step3ValidateEachStaticSourceWrites(ps, eachNode, itemsNode, staticSourceName, errText) = 0 Then
+                Step3SetEachBindingDiagnostic diagnostic, errText, eachNode
+                Return 0
+            End If
+            If UCase(Trim(ps.ast.nodes(eachNode).value)) = UCase(staticSourceName) Or _
+               (Trim(ps.ast.nodes(eachNode).op) <> "" And UCase(Trim(ps.ast.nodes(eachNode).op)) = UCase(staticSourceName)) Then
+                errText = "semantic: FOR EACH STATIC item/index variable cannot replace its source variable: " & staticSourceName
+                Step3SetEachBindingDiagnostic diagnostic, errText, eachNode
+                Return 0
+            End If
+        End If
+        For bindingIndex As Integer = 0 To 1
+            Dim bindingName As String = bindingNames(bindingIndex)
+            If bindingName = "" Then Continue For
+
+            Dim bindingScope As Integer = Step3EachScopeForNode(ps, eachNode)
+            ' Resolve by lexical scope first, matching identifier type inference;
+            ' kind-first resolution could incorrectly select an outer VAR before
+            ' a nearer PARAM and would type-check a different target than lowering.
+            Dim bindingSymbolIdx As Integer = UXBStep3SymbolFind(bindingName, "", bindingScope)
+            If bindingSymbolIdx = -1 Then Continue For
+            If UCase(Trim(gUXBStep3Symbols(bindingSymbolIdx).kind)) = SYM_CONST Then
+                errText = "UXB_CONST_ASSIGNMENT: cannot assign to CONST " & bindingName
+                Step3SetEachBindingDiagnostic diagnostic, errText, eachNode
+                Return 0
+            End If
+            Dim targetType As String = UXBStep3TypeCanonical(gUXBStep3Symbols(bindingSymbolIdx).typeName)
+            If targetType = "" Then Continue For
+
+            ' R2/C-029: ZIP currently materializes LIST pairs and the AST
+            ' compatibility binder performs element conversion at runtime.
+            ' Tuple TypeRef inference will replace this permissive gate when
+            ' the canonical dual-binding MIR ABI lands.
+            If providerKind = 3 Then Continue For
+
+            If bindingIndex = 0 And providerKind = 1 Then
+                Dim elementType As String = UXBStep3TypeCanonical(arrayInfo.elementType)
+                Dim classAssignmentHandled As Integer = 0
+                If SemHasClassName(ps, elementType) <> 0 Then
+                    If SemHasClassName(ps, targetType) <> 0 Or SemFindInterfaceNode(ps, targetType) <> -1 Or targetType = TYPE_OBJECT Then
+                        If SemCanAssignClassType(ps, targetType, elementType) = 0 Then
+                            errText = "type: assignment cannot convert " & elementType & " to " & targetType
+                            Step3SetEachBindingDiagnostic diagnostic, errText, eachNode
+                            Return 0
+                        End If
+                        classAssignmentHandled = 1
+                    End If
+                End If
+                If classAssignmentHandled = 0 Then
+                    If UXBStep3CheckAssignment(targetType, elementType, errText) = 0 Then
+                        Step3SetEachBindingDiagnostic diagnostic, errText, eachNode
+                        Return 0
+                    End If
+                End If
+            ElseIf bindingIndex = 0 And providerKind = 0 Then
+                Dim sourceNode As Integer = ps.ast.nodes(itemsNode).firstChild
+                Do While sourceNode <> -1
+                    Dim sourceType As String
+                    If UXBStep3InferExprType(ps, sourceNode, sourceType, errText) = 0 Then
+                        Step3SetEachBindingDiagnostic diagnostic, errText, sourceNode
+                        Return 0
+                    End If
+                    sourceType = UXBStep3TypeCanonical(sourceType)
+
+                    Dim classAssignmentHandled As Integer = 0
+                    If SemHasClassName(ps, sourceType) <> 0 Then
+                        If SemHasClassName(ps, targetType) <> 0 Or SemFindInterfaceNode(ps, targetType) <> -1 Or targetType = TYPE_OBJECT Then
+                            If SemCanAssignClassType(ps, targetType, sourceType) = 0 Then
+                                errText = "type: assignment cannot convert " & sourceType & " to " & targetType
+                                Step3SetEachBindingDiagnostic diagnostic, errText, sourceNode
+                                Return 0
+                            End If
+                            classAssignmentHandled = 1
+                        End If
+                    End If
+                    If classAssignmentHandled = 0 Then
+                        If Step3CheckAssignmentExpression(ps, targetType, sourceType, sourceNode, errText) = 0 Then
+                            Step3SetEachBindingDiagnostic diagnostic, errText, sourceNode
+                            Return 0
+                        End If
+                    End If
+                    sourceNode = ps.ast.nodes(sourceNode).nextSibling
+                Loop
+            ElseIf bindingIndex = 1 And providerKind = 0 Then
+                ' Scalar lists bind a zero-based I32 ordinal. Check each
+                ' compile-time ordinal just like an integer literal assignment.
+                Dim eachItemCount As Integer = Step3ChildCount(ps, itemsNode)
+                Dim eachOrdinal As Integer
+                For eachOrdinal = 0 To eachItemCount - 1
+                    If Step3IntegerLiteralFits(LTrim(Str(eachOrdinal)), targetType) = 0 Then
+                        Select Case targetType
+                        Case TYPE_I8, TYPE_U8, TYPE_I16, TYPE_U16, TYPE_I32, TYPE_U32, TYPE_I64, TYPE_U64
+                            errText = "type: integer literal out of range for " & targetType & ": " & LTrim(Str(eachOrdinal))
+                            Step3SetEachBindingDiagnostic diagnostic, errText, eachNode
+                            Return 0
+                        Case Else
+                            If UXBStep3CheckAssignment(targetType, TYPE_I32, errText) = 0 Then
+                                Step3SetEachBindingDiagnostic diagnostic, errText, eachNode
+                                Return 0
+                            End If
+                            Exit For
+                        End Select
+                    End If
+                Next eachOrdinal
+            ElseIf bindingIndex = 1 And providerKind = 1 Then
+                ' ARRAY binds the actual cursor/index, not the scalar-list
+                ' ordinal. Its static bounds do not create an implicit narrowing
+                ' exception: assign the engine's I32/I64 cursor by normal rules.
+                Dim indexType As String = TYPE_I32
+                If arrayInfo.dynamicBounds <> 0 Or arrayInfo.lowerBound < -2147483648LL Or arrayInfo.upperBound > 2147483647LL Then indexType = TYPE_I64
+                If UXBStep3CheckAssignment(targetType, indexType, errText) = 0 Then
+                    Step3SetEachBindingDiagnostic diagnostic, errText, eachNode
+                    Return 0
+                End If
+            End If
+        Next bindingIndex
+    Next eachNode
+    Return 1
+End Function
+
+Private Function Step3ValidateAssignments(ByRef ps As ParseState, ByRef errText As String, ByRef failureNodeOut As Integer) As Integer
+    failureNodeOut = -1
     Dim i As Integer
     For i = 0 To ps.ast.count - 1
         If Step3NodeKind(ps, i) = "ASSIGN_STMT" Then
@@ -1488,6 +1929,7 @@ Private Function Step3ValidateAssignments(ByRef ps As ParseState, ByRef errText 
                     ' SYM_CONST alone would incorrectly skip that shadow.
                     If constLhsName <> "" And UXBSymbolResolveAnyKindLexical(Step3ScopeForNode(ps, lhs), constLhsName, constLhsResult) <> 0 AndAlso UCase(Trim(constLhsResult.kind)) = SYM_CONST Then
                         errText = "UXB_CONST_ASSIGNMENT: cannot assign to CONST " & constLhsName
+                        failureNodeOut = i
                         Return 0
                     End If
                 ElseIf lhsKind = "CALL_EXPR" Then
@@ -1498,15 +1940,22 @@ Private Function Step3ValidateAssignments(ByRef ps As ParseState, ByRef errText 
                     Dim constCallResult As UXBSymbolResolveResult
                     If constCallName <> "" And UXBSymbolResolveAnyKindLexical(Step3ScopeForNode(ps, lhs), constCallName, constCallResult) <> 0 AndAlso UCase(Trim(constCallResult.kind)) = SYM_CONST Then
                         errText = "UXB_CONST_ASSIGNMENT: cannot assign to CONST " & constCallName
+                        failureNodeOut = i
                         Return 0
                     End If
                 End If
                 If lhsKind = "CALL_EXPR" Then
+                    Dim indexedFieldElementType As String
+                    If UXBStep3IndexedFieldArrayElementType(ps, lhs, indexedFieldElementType) <> 0 Then
+                        ' TYPE inline array field (h.Names(i)) is writable storage.
+                        Continue For
+                    End If
                     Dim callName As String
                     callName = UCase(Trim(ps.ast.nodes(lhs).value))
                     If callName = "" Then callName = UCase(Trim(ps.ast.nodes(lhs).symbolName))
                     If callName = "" Then
                         errText = "assign: left side is not writable: CALL_EXPR"
+                        failureNodeOut = i
                         Return 0
                     End If
 
@@ -1525,6 +1974,7 @@ Private Function Step3ValidateAssignments(ByRef ps As ParseState, ByRef errText 
                         End If
                         If nsDeclFound = 0 Then
                             errText = "assign: left side is not writable: CALL_EXPR"
+                            failureNodeOut = i
                             Return 0
                         End If
                         Continue For
@@ -1535,14 +1985,15 @@ Private Function Step3ValidateAssignments(ByRef ps As ParseState, ByRef errText 
                         ' CALL_EXPR array-index form (A(i)) writable.
                     Case Else
                         errText = "assign: left side is not writable: CALL_EXPR"
+                        failureNodeOut = i
                         Return 0
                     End Select
                 Else
-                    If UXBStep3CheckAssignableNodeKind(lhsKind, errText) = 0 Then Return 0
+                    If UXBStep3CheckAssignableNodeKind(lhsKind, errText) = 0 Then failureNodeOut = i: Return 0
                 End If
                 Dim lt As String, rt As String
-                If UXBStep3InferExprType(ps, lhs, lt, errText) = 0 Then Return 0
-                If UXBStep3InferExprType(ps, rhs, rt, errText) = 0 Then Return 0
+                If UXBStep3InferExprType(ps, lhs, lt, errText) = 0 Then failureNodeOut = lhs: Return 0
+                If UXBStep3InferExprType(ps, rhs, rt, errText) = 0 Then failureNodeOut = rhs: Return 0
                 If UXBStep3TypeCanonical(lt) = TYPE_OBJECT Then
                     Dim lk As String
                     lk = Step3NodeKind(ps, lhs)
@@ -1571,16 +2022,17 @@ Private Function Step3ValidateAssignments(ByRef ps As ParseState, ByRef errText 
                         If SemHasClassName(ps, UCase(Trim(lt))) <> 0 Or SemFindInterfaceNode(ps, UCase(Trim(lt))) <> -1 Or UCase(Trim(lt)) = "OBJECT" Then
                             If SemCanAssignClassType(ps, UCase(Trim(lt)), UCase(Trim(rt))) = 0 Then
                                 errText = "type: assignment cannot convert " & rt & " to " & lt
+                                failureNodeOut = i
                                 Return 0
                             End If
                             classAssignmentHandled = 1
                         End If
                     End If
                     If classAssignmentHandled = 0 Then
-                        If Step3CheckAssignmentExpression(ps, lt, rt, rhs, errText) = 0 Then Return 0
+                        If Step3CheckAssignmentExpression(ps, lt, rt, rhs, errText) = 0 Then failureNodeOut = i: Return 0
                     End If
                 Else
-                    If Step3ValidateCompoundAssignmentTypes(assignOp, lt, rt, errText) = 0 Then Return 0
+                    If Step3ValidateCompoundAssignmentTypes(assignOp, lt, rt, errText) = 0 Then failureNodeOut = i: Return 0
                 End If
             End If
         End If
@@ -1734,6 +2186,132 @@ Private Function Step3ValidateInterfaceArguments(ByRef ps As ParseState, ByRef e
             End If
             ch = ps.ast.nodes(ch).nextSibling
         Loop
+    Next i
+    Return 1
+End Function
+
+' R2 A-05: enforce the parameterized collection TypeRef at builtin mutation
+' boundaries. Legacy untyped LIST/DICT/SET declarations intentionally keep the
+' historical ANY behavior; only COLLECTION_TYPE_REF declarations are checked.
+Private Function Step3FindGenericCollectionType(ByRef ps As ParseState, ByRef nameRaw As String, ByRef familyOut As String, ByRef elemOut As String, ByRef keyOut As String, ByRef valueOut As String) As Integer
+    familyOut = "": elemOut = "": keyOut = "": valueOut = ""
+    Dim wanted As String = UCase(Trim(nameRaw))
+    If wanted = "" Then Return 0
+    For i As Integer = ps.ast.count - 1 To 0 Step -1
+        If Step3NodeKind(ps, i) <> "DIM_DECL" Then Continue For
+        If UCase(Trim(ps.ast.nodes(i).value)) <> wanted Then Continue For
+        Dim ch As Integer = ps.ast.nodes(i).firstChild
+        Do While ch <> -1
+            If Step3NodeKind(ps, ch) = "TYPE_REF" And Left(UCase(Trim(ps.ast.nodes(ch).role)), 11) = "COLLECTION_" Then
+                Dim tv As String = UCase(Trim(ps.ast.nodes(ch).value))
+                If Left(tv, 8) = "LIST OF " Then familyOut = "LIST"
+                If Left(tv, 8) = "DICT OF " Then familyOut = "DICT"
+                If Left(tv, 7) = "SET OF " Then familyOut = "SET"
+                Dim gc As Integer = ps.ast.nodes(ch).firstChild
+                Do While gc <> -1
+                    Dim roleText As String = UCase(Trim(ps.ast.nodes(gc).role))
+                    If roleText = "COLLECTION_ELEMENT_TYPE" Then elemOut = UCase(Trim(ps.ast.nodes(gc).value))
+                    If roleText = "COLLECTION_KEY_TYPE" Then keyOut = UCase(Trim(ps.ast.nodes(gc).value))
+                    If roleText = "COLLECTION_VALUE_TYPE" Then valueOut = UCase(Trim(ps.ast.nodes(gc).value))
+                    gc = ps.ast.nodes(gc).nextSibling
+                Loop
+                Return IIf(familyOut <> "", 1, 0)
+            End If
+            ch = ps.ast.nodes(ch).nextSibling
+        Loop
+    Next i
+    Return 0
+End Function
+
+Private Function Step3ValidateGenericCollectionArg(ByRef ps As ParseState, ByVal callNode As Integer, ByVal argNode As Integer, ByRef expectedRaw As String, ByRef errText As String) As Integer
+    If expectedRaw = "" Or argNode = -1 Then Return 1
+    Dim actual As String
+    Dim inferErr As String
+    inferErr = ""
+    If UXBStep3InferExprType(ps, argNode, actual, inferErr) = 0 Then Return 1
+    If UXBStep3RequireImplicitAssignment(actual, expectedRaw, inferErr) = 0 Then
+        errText = "type: generic collection argument " & LTrim(Str(argNode)) & " of " & UCase(Trim(ps.ast.nodes(callNode).value)) & ": " & inferErr
+        Return 0
+    End If
+    Return 1
+End Function
+
+' S-113 / R2 A-11: typed-pointer syntax is now normalized by the parser to a
+' single TYPE_REF value (`PTR TO T`).  Keep the legacy detached-node check for
+' stale/parser-edge paths and reject both shapes until stride/deref ABI exists.
+Private Function Step3RejectUnimplementedTypedPointer(ByRef ps As ParseState, ByRef errText As String) As Integer
+    Dim i As Integer
+    For i = 0 To ps.ast.count - 1
+        Dim declKind As String = Step3NodeKind(ps, i)
+        If declKind <> "DIM_DECL" And declKind <> "PARAM_DECL" And declKind <> "DIM_STMT" Then Continue For
+        Dim typeNode As Integer = Step3FindChildByKind(ps, i, "TYPE_REF")
+        If typeNode < 0 Then Continue For
+        Dim typeValue As String = UCase(Trim(ps.ast.nodes(typeNode).value))
+        If Left(typeValue, 7) = "PTR TO " Then
+            errText = "UXB_TYPED_PTR_UNSUPPORTED: PTR TO T requires typed-pointer stride/dereference ABI; raw PTR is byte-based"
+            Return 0
+        End If
+        If typeValue <> "PTR" Then Continue For
+        Dim j As Integer
+        For j = i + 1 To ps.ast.count - 1
+            If ps.ast.nodes(j).lineNo <> ps.ast.nodes(i).lineNo Then
+                If ps.ast.nodes(j).lineNo > ps.ast.nodes(i).lineNo Then Exit For
+                Continue For
+            End If
+            If Step3NodeKind(ps, j) = "KEYWORD_REF" And UCase(Trim(ps.ast.nodes(j).value)) = "TO" Then
+                errText = "UXB_TYPED_PTR_UNSUPPORTED: PTR TO T requires typed-pointer stride/dereference ABI; raw PTR is byte-based"
+                Return 0
+            End If
+        Next j
+    Next i
+    Return 1
+End Function
+
+Private Function Step3ValidateGenericCollectionBuiltins(ByRef ps As ParseState, ByRef errText As String) As Integer
+    For i As Integer = 0 To ps.ast.count - 1
+        Dim k As String = Step3NodeKind(ps, i)
+        If k <> "CALL_EXPR" And k <> "CALL_STMT" Then Continue For
+        Dim collectionCall As String = UCase(Trim(ps.ast.nodes(i).value))
+        If collectionCall <> "LISTLEN" And collectionCall <> "LISTGET" And collectionCall <> "LISTADD" And collectionCall <> "LISTSET" And collectionCall <> "LISTREMOVE" And collectionCall <> "LISTCLEAR" And _
+           collectionCall <> "DICTLEN" And collectionCall <> "DICTSET" And collectionCall <> "DICTHAS" And collectionCall <> "DICTGET" And collectionCall <> "DICTCLEAR" And _
+           collectionCall <> "SETLEN" And collectionCall <> "SETADD" And collectionCall <> "SETHAS" And collectionCall <> "SETREMOVE" And collectionCall <> "SETCLEAR" Then Continue For
+        Dim firstArg As Integer = Step3ChildAt(ps, i, 0)
+        If firstArg = -1 Then Continue For
+        Dim firstKind As String = Step3NodeKind(ps, firstArg)
+        If firstKind <> "IDENT" And firstKind <> "IDENTIFIER" Then Continue For
+        Dim family As String, elemType As String, keyType As String, valueType As String
+        If Step3FindGenericCollectionType(ps, ps.ast.nodes(firstArg).value, family, elemType, keyType, valueType) = 0 Then Continue For
+        Dim requiredFamily As String = ""
+        If Left(collectionCall, 4) = "LIST" Then requiredFamily = "LIST"
+        If Left(collectionCall, 4) = "DICT" Then requiredFamily = "DICT"
+        If Left(collectionCall, 3) = "SET" Then requiredFamily = "SET"
+        If requiredFamily <> "" And family <> requiredFamily Then
+            errText = "type: " & collectionCall & " expects " & requiredFamily & " collection, got " & family
+            Return 0
+        End If
+        Dim argPos As Integer = 1
+        If collectionCall = "LISTSET" Then
+            If Step3ValidateGenericCollectionArg(ps, i, Step3ChildAt(ps, i, 1), "I32", errText) = 0 Then Return 0
+            argPos = 2
+        ElseIf collectionCall = "LISTGET" Or collectionCall = "LISTREMOVE" Then
+            If Step3ValidateGenericCollectionArg(ps, i, Step3ChildAt(ps, i, 1), "I32", errText) = 0 Then Return 0
+            Continue For
+        ElseIf collectionCall = "DICTSET" Then
+            If Step3ValidateGenericCollectionArg(ps, i, Step3ChildAt(ps, i, 1), keyType, errText) = 0 Then Return 0
+            argPos = 2
+        ElseIf collectionCall = "DICTHAS" Or collectionCall = "DICTGET" Then
+            argPos = 1
+            If Step3ValidateGenericCollectionArg(ps, i, Step3ChildAt(ps, i, argPos), keyType, errText) = 0 Then Return 0
+            Continue For
+        ElseIf collectionCall = "SETHAS" Or collectionCall = "SETREMOVE" Then
+            If Step3ValidateGenericCollectionArg(ps, i, Step3ChildAt(ps, i, 1), elemType, errText) = 0 Then Return 0
+            Continue For
+        End If
+        If collectionCall = "DICTSET" Then
+            If Step3ValidateGenericCollectionArg(ps, i, Step3ChildAt(ps, i, 2), valueType, errText) = 0 Then Return 0
+        ElseIf collectionCall = "LISTADD" Or collectionCall = "LISTSET" Or collectionCall = "SETADD" Then
+            If Step3ValidateGenericCollectionArg(ps, i, Step3ChildAt(ps, i, argPos), elemType, errText) = 0 Then Return 0
+        End If
     Next i
     Return 1
 End Function
@@ -1903,8 +2481,9 @@ Function UXBSemanticWriteEnumsJson(ByRef ps As ParseState, ByRef outPath As Stri
     Return Step3WriteEnumJson(ps, outPath, errText)
 End Function
 
-Function SemStep3SemanticTypeLayoutGate(ByRef ps As ParseState, ByRef errText As String) As Integer
+Function SemStep3SemanticTypeLayoutGate(ByRef ps As ParseState, ByRef errText As String, ByRef diagnostic As UXBSemanticDiagnostic) As Integer
     errText = ""
+    UXBSemanticDiagnosticInit diagnostic
     TypeBindingInit
     If Step3LoadLibraryTypeManifestIncludes(ps, errText) = 0 Then Return 0
     UXBStep3SymbolReset
@@ -1914,13 +2493,30 @@ Function SemStep3SemanticTypeLayoutGate(ByRef ps As ParseState, ByRef errText As
     If Step3ValidateContractCoverage(ps, errText) = 0 Then Return 0
     If Step3RegisterDeclaredTypes(ps, errText) = 0 Then Return 0
     If Step3ValidateEnums(ps, errText) = 0 Then Return 0
+    ' Inspect source TYPE_REF spelling before declaration binding canonicalizes
+    ' it to TYPE_PTR; this preserves the typed-pointer diagnostic instead of
+    ' leaking a generic "unknown type"/byte-pointer path.
+    ' R2 A-11: PTR TO T declarations are valid typed values. The semantic
+    ' gate used to reject every declaration before lowering could preserve the
+    ' pointee stride. Keep unsupported operations fail-closed at their
+    ' operation-specific gates instead of rejecting the type itself.
     If Step3BindDeclarations(ps, errText) = 0 Then Return 0
-    If Step3ValidateExpressions(ps, errText) = 0 Then Return 0
+    If Step3ValidateExpressions(ps, errText, diagnostic) = 0 Then Return 0
     If Step3ValidateStatements(ps, errText) = 0 Then Return 0
-    If Step3ValidateDimInitializers(ps, errText) = 0 Then Return 0
-    If Step3ValidateAssignments(ps, errText) = 0 Then Return 0
+    Dim typeFailureNode As Integer = -1
+    If Step3ValidateDimInitializers(ps, errText, typeFailureNode) = 0 Then
+        Step3SetTypeFailureDiagnostic diagnostic, errText, typeFailureNode
+        Return 0
+    End If
+    typeFailureNode = -1
+    If Step3ValidateAssignments(ps, errText, typeFailureNode) = 0 Then
+        Step3SetTypeFailureDiagnostic diagnostic, errText, typeFailureNode
+        Return 0
+    End If
+    If Step3ValidateEachBindings(ps, errText, diagnostic) = 0 Then Return 0
     If Step3ValidateCallsAndReturns(ps, errText) = 0 Then Return 0
     If Step3ValidateInterfaceArguments(ps, errText) = 0 Then Return 0
+    If Step3ValidateGenericCollectionBuiltins(ps, errText) = 0 Then Return 0
     If Step3ValidateFFI(ps, errText) = 0 Then Return 0
     If Step3ValidateTypeLeak(ps, errText) = 0 Then Return 0
     If Step3ValidateLayoutCoverage(ps, errText) = 0 Then Return 0

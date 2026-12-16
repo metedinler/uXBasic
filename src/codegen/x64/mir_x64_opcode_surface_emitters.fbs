@@ -16,6 +16,20 @@ Private Function MIRX64EmitBinaryOpcode(ByRef ins As MIRIRInstruction, ByRef op 
         If MIRX64OperandIsString(cg, ins.operands(0)) <> 0 Or MIRX64OperandIsString(cg, ins.operands(1)) <> 0 Then
             Return MIRX64EmitRuntimeStringConcat(cg, "rax", "r10", ins.result, errText)
         End If
+        ' R2 typed-pointer ABI: generic surface emitters handle ADD before the
+        ' legacy core switch, so apply element stride here as well.
+        Dim ptrType As String = Trim(ins.declaredOperandTypes(0))
+        If ptrType = "" Then ptrType = MIRX64ResolvedOperandType(cg, ins.operands(0))
+        If cg.modulePtr <> 0 And UXBStep3TypedPointerStrideBytes(ptrType) <= 0 Then
+            For ptrGi As Integer = 0 To cg.modulePtr->globalVarCount - 1
+                If UCase(Trim(cg.modulePtr->globalVars(ptrGi))) = UCase(Trim(ins.operands(0))) Then
+                    If UXBStep3TypedPointerStrideBytes(cg.modulePtr->globalVarTypes(ptrGi)) > 0 Then ptrType = cg.modulePtr->globalVarTypes(ptrGi)
+                    Exit For
+                End If
+            Next ptrGi
+        End If
+        Dim ptrStride As Integer = UXBStep3TypedPointerStrideBytes(ptrType)
+        If ptrStride > 0 Then MIRX64Emit cg, "    imul r10, " & LTrim(Str(ptrStride))
     End If
     If MIRX64EmitSafeBinaryI64(cg, op, errText) = 0 Then Return 0
     Return MIRX64StoreRegToVar(cg, "rax", ins.result, errText)
@@ -186,6 +200,15 @@ Private Function MIRX64EmitCompoundAssignOpcode(ByRef ins As MIRIRInstruction, B
         Return 0
     End If
 
+    If op = "POW_ASSIGN" And (MIRX64OperandIsFloat(cg, targetName) <> 0 Or MIRX64OperandIsFloat(cg, rhsText) <> 0) Then
+        If MIRX64LoadFloatOperandToXmm(cg, targetName, "xmm0", errText) = 0 Then Return 0
+        If MIRX64LoadFloatOperandToXmm(cg, rhsText, "xmm1", errText) = 0 Then Return 0
+        MIRX64EmitRuntimeExtern cg, "pow"
+        MIRX64Emit cg, "    sub rsp, 32"
+        MIRX64Emit cg, "    call pow"
+        MIRX64Emit cg, "    add rsp, 32"
+        Return MIRX64StoreXmmToVar(cg, "xmm0", targetName, errText)
+    End If
     If MIRX64EmitLoadPairToRaxR10(cg, targetName, rhsText, errText) = 0 Then Return 0
 
     Dim binOp As String
@@ -229,6 +252,15 @@ Private Function MIRX64EmitPowOpcode(ByRef ins As MIRIRInstruction, ByRef cg As 
     If ins.operandCount < 2 Or Trim(ins.result) = "" Then
         errText = "MIR x64 emitter: POW requires two operands and result"
         Return 0
+    End If
+    If MIRX64OperandIsFloat(cg, ins.operands(0)) <> 0 Or MIRX64OperandIsFloat(cg, ins.operands(1)) <> 0 Then
+        If MIRX64LoadFloatOperandToXmm(cg, ins.operands(0), "xmm0", errText) = 0 Then Return 0
+        If MIRX64LoadFloatOperandToXmm(cg, ins.operands(1), "xmm1", errText) = 0 Then Return 0
+        MIRX64EmitRuntimeExtern cg, "pow"
+        MIRX64Emit cg, "    sub rsp, 32"
+        MIRX64Emit cg, "    call pow"
+        MIRX64Emit cg, "    add rsp, 32"
+        Return MIRX64StoreXmmToVar(cg, "xmm0", ins.result, errText)
     End If
     If MIRX64EmitLoadPairToRaxR10(cg, ins.operands(0), ins.operands(1), errText) = 0 Then Return 0
     Return MIRX64EmitRuntimeBinaryI64(cg, "__uxb_rt_pow_i64", "rax", "r10", ins.result, errText)
@@ -510,6 +542,18 @@ Private Function MIRX64TryEmitSurfaceOpcode(ByRef ins As MIRIRInstruction, ByRef
         handledOut = 1
         Return MIRX64EmitArrayFieldStore(ins, cg, errText)
 
+    Case "MIR_INLINE_FIELD_ARRAY_LOAD"
+        handledOut = 1
+        Return MIRX64EmitInlineFieldArrayLoad(ins, cg, errText)
+
+    Case "MIR_INLINE_FIELD_ARRAY_STORE"
+        handledOut = 1
+        Return MIRX64EmitInlineFieldArrayStore(ins, cg, errText)
+
+    Case "MIR_INLINE_FIELD_ARRAY_REF"
+        handledOut = 1
+        Return MIRX64EmitInlineFieldArrayRef(ins, cg, errText)
+
     Case "MIR_VIRTUAL_INIT", "VIRTUAL_INIT"
         handledOut = 1
         Return MIRX64EmitVirtualInit(ins, cg, errText)
@@ -623,6 +667,28 @@ Private Function MIRX64TryEmitSurfaceOpcode(ByRef ins As MIRIRInstruction, ByRef
         ' carries (real class, derived to base) and marks it dead.
         handledOut = 0
         Return 1
+
+    Case "ITER_CREATE"
+        handledOut = 1
+        If ins.operandCount <> 3 Or Trim(ins.result) = "" Then errText = "MIR x64 emitter: ITER_CREATE requires source, kind and policy": Return 0
+        Return MIRX64EmitRuntimeHostCallInstruction(cg, "ITER_CREATE", ins, 0, ins.result, errText)
+
+    Case "ITER_NEXT"
+        handledOut = 1
+        If ins.operandCount <> 2 Or Trim(ins.result) = "" Then errText = "MIR x64 emitter: ITER_NEXT requires handle and hasValue target": Return 0
+        MIRX64MarkIteratorResult cg, ins.result
+        If MIRX64EmitRuntimeHostCallInstruction(cg, "ITER_NEXT", ins, 0, ins.result, errText) = 0 Then Return 0
+        Return MIRX64EmitRuntimeHostCallInstruction(cg, "ITER_HASVALUE", ins, 0, ins.operands(1), errText)
+
+    Case "ITER_CLOSE"
+        handledOut = 1
+        If ins.operandCount <> 1 Then errText = "MIR x64 emitter: ITER_CLOSE requires handle": Return 0
+        Return MIRX64EmitRuntimeHostCallInstruction(cg, "ITER_CLOSE", ins, 0, ins.result, errText)
+
+    Case "ITER_AUX"
+        handledOut = 1
+        If ins.operandCount <> 1 Or Trim(ins.result) = "" Then errText = "MIR x64 emitter: ITER_AUX requires handle and result": Return 0
+        Return MIRX64EmitRuntimeHostCallInstruction(cg, "ITER_AUX", ins, 0, ins.result, errText)
     End Select
 
 

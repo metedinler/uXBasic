@@ -21,6 +21,7 @@ Const UXB_MIRFFI_REQUIRED_VERSION As Long = 131
 Declare Function UXBMIRFfiLoadLibraryA Lib "kernel32" Alias "LoadLibraryA" (ByVal lpLibFileName As ZString Ptr) As Any Ptr
 Declare Function UXBMIRFfiGetProcAddress Lib "kernel32" Alias "GetProcAddress" (ByVal hModule As Any Ptr, ByVal lpProcName As ZString Ptr) As Any Ptr
 Declare Function UXBMIRFfiGetModuleFileNameA Lib "kernel32" Alias "GetModuleFileNameA" (ByVal hModule As Any Ptr, ByVal lpFilename As ZString Ptr, ByVal nSize As ULong) As ULong
+#include once "../../common/uxb_ffi_dll_path.fbs"
 Declare Function UXBMIRFfiFreeLibrary Lib "kernel32" Alias "FreeLibrary" (ByVal hModule As Any Ptr) As Long
 
 Type UXBMIRFfiInvoke10Fn As Function Cdecl ( _
@@ -327,6 +328,13 @@ Private Function UXBMIRInterpExecFfi(ByRef ins As UXBMIRInstructionRecord, ByRef
     If UXBMIRFfiOperandText(st, ins, metadataStart + 1, symbolName) = 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "MIR CALL(DLL) symbol cannot be resolved")
     If UXBMIRFfiOperandText(st, ins, metadataStart + 2, returnTypeText) = 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "MIR CALL(DLL) return signature cannot be resolved")
     If InStr(dllName, ".") = 0 Then dllName &= ".dll"
+    Scope
+        Dim ffiExeBuf As ZString * 32768
+        ffiExeBuf = ""
+        Dim ffiExePath As String
+        If UXBMIRFfiGetModuleFileNameA(0, @ffiExeBuf, 32767) <> 0 Then ffiExePath = ffiExeBuf
+        dllName = UXBFfiResolveDllPath(dllName, UXBMIRFfiDirName(ffiExePath))
+    End Scope
 
     Dim returnKind As Long
     Dim canonicalReturnType As String

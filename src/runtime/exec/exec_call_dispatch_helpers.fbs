@@ -700,7 +700,7 @@ Private Function ExecPlanArgumentCalls(ByRef ps As ParseState, ByRef es As ExecS
         Return ExecPlanArgumentCalls(ps, es, ps.ast.nodes(n).right, calls(), callCount, hasShared, depth + 1)
     Case "CALL_EXPR"
         Dim valueType As String, typeErr As String
-        If UXBStep3InferExprType(ps, n, valueType, typeErr) = 0 Then Return 0
+        If ExecStaticExprType(ps, n, valueType, typeErr) = 0 Then Return 0
         If UXBTaskSyncValueType(valueType) = 0 Then Return 0
         Dim varIdx As Integer = ExecFindVar(es, ps.ast.nodes(n).value)
         If varIdx >= 0 AndAlso es.vars(varIdx).isArray <> 0 Then
@@ -921,6 +921,19 @@ Private Function ExecInvokeRoutineByIndexOffset(ByRef ps As ParseState, ByRef es
     Dim aliasSlotPlus1(Any) As Integer
     If paramCount > 0 Then ReDim aliasSlotPlus1(paramCount - 1) Else ReDim aliasSlotPlus1(0)
 
+    ' B1: BYREF bilesik sol-deger (dizi elemani, alan). Konum cagridan once BIR KEZ cozulur, deger kopyalanir,
+    ' cagri basariyla donunce parametrenin son degeri o konuma yazilir (deger-sonuc; MIR esi
+    ' semantic/mir_lower_byref_lvalue.fbs). 0 yok, 1 dizi elemani, 2 cozulmus alan, 3 cozulemeyen alan (ozellik).
+    Dim wbKind(Any) As Integer, wbArrVar(Any) As Integer, wbElem(Any) As Integer
+    Dim wbField(Any) As ExecResolvedField, wbNode(Any) As Integer
+    If paramCount > 0 Then
+        ReDim wbKind(paramCount - 1): ReDim wbArrVar(paramCount - 1): ReDim wbElem(paramCount - 1)
+        ReDim wbField(paramCount - 1): ReDim wbNode(paramCount - 1)
+    Else
+        ReDim wbKind(0): ReDim wbArrVar(0): ReDim wbElem(0): ReDim wbField(0): ReDim wbNode(0)
+    End If
+    Dim wbAny As Integer = 0
+
     Dim firstSnapshot As Integer = es.runtime.argumentSnapshotCount
     If prependReceiver = 0 Then
         If ExecPrepareArgumentCalls(ps, es, callNodeIdx, firstExplicitArg, explicitArgCount, writePos, paramByRef(), paramTypes(), paramCount, firstSnapshot, errText) = 0 Then Return 0
@@ -949,6 +962,80 @@ Private Function ExecInvokeRoutineByIndexOffset(ByRef ps As ParseState, ByRef es
             End If
         End If
 
+        If writePos < paramCount AndAlso paramByRef(writePos) <> 0 Then
+            Dim wbArgKind As String = UCase(Trim(ps.ast.nodes(argNode).kind))
+            Dim wbParamType As String = UCase(Trim(paramTypes(writePos)))
+            If (wbArgKind = "CALL_EXPR" Or wbArgKind = "FIELD_EXPR") AndAlso Not (Len(wbParamType) > 2 AndAlso Right(wbParamType, 2) = "[]") Then
+                Dim wbHandled As Integer = 0
+                If wbArgKind = "CALL_EXPR" Then
+                    ' R2/S-227: p.vals(i) is an inline TYPE-array field, not a
+                    ' heap array CALL_EXPR. Resolve its concrete field address
+                    ' once, pass the value to the BYREF callee, and reuse the
+                    ' resolved field for post-call writeback.
+                    Dim inlineFieldRv As ExecResolvedField
+                    Dim inlineFieldErr As String
+                    inlineFieldErr = ""
+                    Dim inlineFieldResolved As Integer = ExecTryResolveInlineFieldArray(ps, es, argNode, inlineFieldRv, inlineFieldErr)
+                    If inlineFieldResolved < 0 Then
+                        If inlineFieldErr <> "" Then errText = inlineFieldErr Else errText = "exec: BYREF inline field array resolve failed"
+                        ExecReleaseArgumentSnapshots es, firstSnapshot
+                        Return 0
+                    End If
+                    If inlineFieldResolved > 0 Then
+                        If ExecReadResolvedFieldValue(ps, es, inlineFieldRv, argValues(writePos), errText) = 0 Then
+                            ExecReleaseArgumentSnapshots es, firstSnapshot
+                            Return 0
+                        End If
+                        wbField(writePos) = inlineFieldRv
+                        wbKind(writePos) = 2
+                        wbHandled = 1
+                    End If
+                    If wbHandled = 0 Then
+                    Dim wbVarIdx As Integer, wbElemIdx As Integer
+                    Dim wbRv As Integer = ExecTryResolveArrayAccess(ps, es, argNode, wbVarIdx, wbElemIdx, errText)
+                    If wbRv < 0 Or (wbRv <> 0 And wbVarIdx < 0) Then
+                        If errText = "" Then errText = "exec: BYREF array element resolve failed"
+                        ExecReleaseArgumentSnapshots es, firstSnapshot
+                        Return 0
+                    End If
+                    If wbRv > 0 Then
+                        If ExecGetArrayElement(es, wbVarIdx, wbElemIdx, argValues(writePos)) = 0 Then
+                            errText = "exec: BYREF array element read failed"
+                            ExecReleaseArgumentSnapshots es, firstSnapshot
+                            Return 0
+                        End If
+                        wbKind(writePos) = 1: wbArrVar(writePos) = wbVarIdx: wbElem(writePos) = wbElemIdx
+                        wbHandled = 1
+                    End If
+                    End If
+                Else
+                    Dim wbResolveErr As String
+                    Dim wbF As ExecResolvedField
+                    If ExecResolveFieldAccess(ps, es, argNode, wbF.address, wbF.typeText, wbF.byteSize, wbF.rootType, wbF.rootAddress, wbF.pathText, wbResolveErr) <> 0 Then
+                        If ExecReadResolvedFieldValue(ps, es, wbF, argValues(writePos), errText) = 0 Then
+                            ExecReleaseArgumentSnapshots es, firstSnapshot
+                            Return 0
+                        End If
+                        wbField(writePos) = wbF
+                        wbKind(writePos) = 2
+                    Else
+                        If ExecReadFieldValue(ps, es, argNode, argValues(writePos), errText) = 0 Then
+                            ExecReleaseArgumentSnapshots es, firstSnapshot
+                            Return 0
+                        End If
+                        wbKind(writePos) = 3
+                    End If
+                    wbHandled = 1
+                End If
+                If wbHandled <> 0 Then
+                    wbNode(writePos) = argNode
+                    wbAny = 1
+                    writePos += 1
+                    Continue For
+                End If
+            End If
+        End If
+
         If writePos < paramCount Then
             Dim paramTypeForArg As String
             paramTypeForArg = UCase(Trim(paramTypes(writePos)))
@@ -960,7 +1047,7 @@ Private Function ExecInvokeRoutineByIndexOffset(ByRef ps As ParseState, ByRef es
                 End If
                 Dim callerArrayIdx As Integer
                 callerArrayIdx = ExecFindVar(es, ps.ast.nodes(argNode).value)
-                If callerArrayIdx < 0 Or callerArrayIdx >= es.count Or ExecVarAt(es, callerArrayIdx).isArray = 0 Then
+                If callerArrayIdx < 0 OrElse callerArrayIdx >= es.count OrElse ExecVarAt(es, callerArrayIdx).isArray = 0 Then
                     errText = "exec: array parameter " & UCase(Trim(paramNames(writePos))) & " requires an array variable argument"
                     ExecReleaseArgumentSnapshots es, firstSnapshot
                     Return 0
@@ -1118,7 +1205,7 @@ Private Function ExecInvokeRoutineByIndexOffset(ByRef ps As ParseState, ByRef es
     savedRoutineName = es.runtime.currentRoutineName
     savedRoutineNodeIdx = es.runtime.currentRoutineNodeIdx
     es.runtime.callReturnValue = 0
-    es.runtime.callReturnValueEx.valueType = "INTEGER"
+    es.runtime.callReturnValueEx.valueType = EXEC_VT_INTEGER
     es.runtime.callReturnValueEx.intValue = 0
     es.runtime.callReturnValueEx.floatValue = 0.0
     es.runtime.callReturnValueEx.stringValue = ""
@@ -1237,6 +1324,17 @@ Private Function ExecInvokeRoutineByIndexOffset(ByRef ps As ParseState, ByRef es
         valueOut = 0
     End If
 
+    ' B1: cerceve kapanmadan once BYREF bilesik parametrelerin son degerleri alinir.
+    Dim wbFinal(Any) As ExecValue
+    If wbAny <> 0 Then
+        ReDim wbFinal(paramCount - 1)
+        For ai = 0 To paramCount - 1
+            If wbKind(ai) <> 0 Then
+                If ExecGetVarValue(es, paramNames(ai), wbFinal(ai)) = 0 Then ExecValueInit wbFinal(ai)
+            End If
+        Next ai
+    End If
+
     es.runtime.callContextDepth -= 1
     es.runtime.callReturnValue = savedReturnValue
     es.runtime.callReturnValueEx = savedReturnValueEx
@@ -1244,6 +1342,22 @@ Private Function ExecInvokeRoutineByIndexOffset(ByRef ps As ParseState, ByRef es
     es.runtime.currentRoutineName = savedRoutineName
     es.runtime.currentRoutineNodeIdx = savedRoutineNodeIdx
     ExecRestoreRoutineVars es, snapshotVars(), snapshotCount, snapshotNextAddr
+
+    If wbAny <> 0 Then
+        For ai = 0 To paramCount - 1
+            Select Case wbKind(ai)
+            Case 1
+                If ExecSetArrayElement(es, wbArrVar(ai), wbElem(ai), wbFinal(ai)) = 0 Then
+                    errText = "exec: BYREF array element write-back failed"
+                    Return 0
+                End If
+            Case 2
+                If ExecWriteResolvedFieldValue(ps, es, wbField(ai), wbFinal(ai), errText) = 0 Then Return 0
+            Case 3
+                If ExecWriteFieldValue(ps, es, wbNode(ai), wbFinal(ai), errText) = 0 Then Return 0
+            End Select
+        Next ai
+    End If
     Return 1
 End Function
 
@@ -1427,7 +1541,7 @@ Private Function ExecInvokeRoutineByPreparedArgs(ByRef ps As ParseState, ByRef e
     savedRoutineName = es.runtime.currentRoutineName
     savedRoutineNodeIdx = es.runtime.currentRoutineNodeIdx
     es.runtime.callReturnValue = 0
-    es.runtime.callReturnValueEx.valueType = "INTEGER"
+    es.runtime.callReturnValueEx.valueType = EXEC_VT_INTEGER
     es.runtime.callReturnValueEx.intValue = 0
     es.runtime.callReturnValueEx.floatValue = 0.0
     es.runtime.callReturnValueEx.stringValue = ""
@@ -1657,7 +1771,7 @@ Private Function ExecResolveReceiverExpr(ByRef ps As ParseState, ByRef es As Exe
             Return 0
         End If
 
-        If receiverAddrOut = 0 Or ExecObjectIsDead(CUInt(receiverAddrOut)) <> 0 Then
+        If receiverAddrOut = 0 OrElse ExecObjectIsDead(CUInt(receiverAddrOut)) <> 0 Then
             errText = "exec: method call on a null object reference: field receiver"
             Return 0
         End If
@@ -1676,7 +1790,7 @@ Private Function ExecResolveReceiverExpr(ByRef ps As ParseState, ByRef es As Exe
         If ExecEvalExpression(ps, receiverNodeIdx, es, receiverValue, errText) = 0 Then Return 0
 
         receiverAddrOut = ExecValueToInteger(receiverValue)
-        If receiverAddrOut = 0 Or ExecObjectIsDead(CUInt(receiverAddrOut)) <> 0 Then
+        If receiverAddrOut = 0 OrElse ExecObjectIsDead(CUInt(receiverAddrOut)) <> 0 Then
             errText = "exec: method call on a null object reference: receiver expression"
             Return 0
         End If

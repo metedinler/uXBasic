@@ -11,8 +11,8 @@ const advanceWasmCursor = value => {
 const formatWasmNumber = (value, digits) => {
     if (typeof value !== "number") return String(value);
     if (value === 0) return "0";
-    if (Number.isNaN(value)) return "nan";
-    if (!Number.isFinite(value)) return value < 0 ? "-inf" : "inf";
+    if (Number.isNaN(value)) return "NAN";
+    if (!Number.isFinite(value)) return value < 0 ? "-INF" : "INF";
     if (digits >= 16 && Number.isSafeInteger(value)) return String(value);
     const scientific = value.toExponential(digits - 1);
     const parts = scientific.split("e");
@@ -25,6 +25,37 @@ const formatWasmNumber = (value, digits) => {
     const fixed = value.toFixed(Math.max(0, digits - 1 - exponent));
     return fixed.indexOf(".") >= 0 ? fixed.replace(/\.?0+$/, "") : fixed;
   };
+
+// TIP-P0 (D1+D8): VAL hic rakam yoksa NaN; &H/&O/&B 64 bit isaretli; 0x/0o/0b (rakam yoksa ondalik yola duser).
+// native uxb_val_parse ve C referansi (tests/claude_val_ref_20261117) ile 220041 girdide bit esit.
+// TIP-P0: VAL (S-737 + D1 rakam yoksa NaN + D8 0x/0o/0b). native uxb_val_parse ile ayni kural.
+const uxbVal = (value) => {
+  const s = String(value ?? '');
+  let p = 0;
+  while (p < s.length && ' \t\n\r\v\f'.indexOf(s[p]) >= 0) p++;
+  const radix = (start, base) => {
+    let acc = 0n, nd = 0;
+    for (let i = start; i < s.length; i++) {
+      const d = '0123456789abcdef'.indexOf(s[i].toLowerCase());
+      if (d < 0 || d >= base) break;
+      acc = (acc * BigInt(base) + BigInt(d)) & 0xFFFFFFFFFFFFFFFFn;
+      nd++;
+    }
+    return nd > 0 ? Number(BigInt.asIntN(64, acc)) : null;
+  };
+  if (s[p] === '&') {
+    const base = { h: 16, o: 8, b: 2 }[(s[p + 1] || '').toLowerCase()];
+    if (!base) return NaN;
+    const v = radix(p + 2, base);
+    return v === null ? NaN : v;
+  }
+  if (s[p] === '0') {
+    const base = { x: 16, o: 8, b: 2 }[(s[p + 1] || '').toLowerCase()];
+    if (base) { const v = radix(p + 2, base); if (v !== null) return v; }
+  }
+  const found = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eEdD][+-]?\d+)?/.exec(s.slice(p));
+  return found ? Number(found[0].replace(/[dD]/, 'e')) : NaN;
+};
 
 // Included inside the generated WASM host closure. Values crossing the numeric
 // ABI are JavaScript Numbers; i32 handles and keys are converted only at lookup.
@@ -53,6 +84,12 @@ const internText = value => {
   new Uint8Array(memory.buffer, ptr, bytes.length).set(bytes);
   return handle;
 };
+// S-764: SET members arrive with the emitter's value kind in the fourth host_call4
+// argument, exactly like LISTADD/LISTSET: 3 = managed string handle, 2 = float,
+// anything else = integer. Guessing "string handle first" turned the integers
+// 7 and 9 into the same empty string, because any small integer is also a
+// readable linear-memory address.
+const setMember = (value, kind) => (kind|0) === 3 ? text(value) : ((kind|0) === 2 ? Number(value) : value|0);
 
 // File services keep the canonical 1..255 channels and one-based positions.
 // This is a host provider: bytes live in real Node files, strings stay in WASM
@@ -219,11 +256,17 @@ const wasmFileCall = (id, args) => {
   }
 };
 globalThis.uxbWasmCloseFiles = fileCloseAll;
+const radixText = (value, base) => {
+  let q = typeof value === 'bigint' ? value : BigInt(Math.trunc(Number(value) || 0));
+  if (q < 0n) q = BigInt.asUintN(64, q);
+  const out = q.toString(base | 0);
+  return (base | 0) === 16 ? out.toUpperCase() : out;
+};
 const stringOp = (id, a, b) => {
   switch (id | 0) {
     case 1: return internText(text(a) + text(b));
     case 2: return text(a) === text(b) ? 0 : text(a) < text(b) ? -1 : 1;
-    case 3: return text(a).length;
+    case 3: { const r = (typeof arrays !== 'undefined' && arrays.get) ? arrays.get(a|0) : null; return r ? r.data.length : text(a).length; }
     case 4: return text(a).length ? text(a).charCodeAt(0) : 0;
     case 5: return internText(String.fromCharCode(a & 255));
     case 6: return internText(text(a).slice(0, Math.max(0, b | 0)));
@@ -233,10 +276,115 @@ const stringOp = (id, a, b) => {
     case 10: return internText(text(a).trim());
     case 11: return internText(text(a).replace(/^\s+/, ''));
     case 12: return internText(text(a).replace(/\s+$/, ''));
+    case 13: return internText(radixText(a, 16));
+    case 14: return internText(radixText(a, 8));
+    case 15: return internText(radixText(a, 2));
+    case 16: { const raw = new TextEncoder().encode(text(a)); const p = b|0; if (p < 0 || p >= raw.length) return 1; const c = raw[p]; return c < 192 ? 1 : c < 224 ? 2 : c < 240 ? 3 : 4; }
     case 99: throw new Error(text(a));
     default: throw new Error('UXB_WASM_STRING_OPERATION_UNBOUND:' + id);
   }
 };
+// TIP-P2: tipli parse cekirdegi (native uxb_parse_num aynasi). Donus [durum, deger]:
+// 0 OK, 6101 bos, 6102 sozdizimi, 6103 aralik. Deger: I8..U32 Number, I64/U64 BigInt, F32/F64 Number.
+// F32/F64 BigInt ile kesin yuvarlanir (Number(text) 20 basamaktan sonra dogru yuvarlamayi garanti etmez).
+const uxbParseNum = (() => {
+  const WS = ' \t\n\r\v\f';
+  const HEX = '0123456789abcdef';
+  const bitLen = (v) => v.toString(2).length;
+  const roundIeee = (dig, ex, f32) => {          // dig > 0n, deger dig*10^ex; donus binary bitleri veya null (tasma)
+    const mant = f32 ? 24 : 53, emin = f32 ? -149 : -1074, emax = f32 ? 127 : 1023;
+    const num0 = ex >= 0 ? dig * 10n ** BigInt(ex) : dig;
+    const den0 = ex >= 0 ? 1n : 10n ** BigInt(-ex);
+    const ratio = (k) => (k >= 0 ? [num0, den0 << BigInt(k)] : [num0 << BigInt(-k), den0]);
+    let k = bitLen(num0) - bitLen(den0) - mant;
+    for (;;) { const [n, d] = ratio(k); if (n >= d << BigInt(mant)) k++; else break; }
+    for (;;) { const [n, d] = ratio(k); if (n < d << BigInt(mant - 1)) k--; else break; }
+    if (k < emin) k = emin;
+    const [n, d] = ratio(k);
+    let q = n / d;
+    const r2 = (n % d) * 2n;
+    if (r2 > d || (r2 === d && (q & 1n))) q++;
+    if (q === 1n << BigInt(mant)) { q >>= 1n; k++; }
+    if (k + mant - 1 > emax) return null;
+    if (q < 1n << BigInt(mant - 1)) return q;                       // alt normal (q*2^emin)
+    const bias = f32 ? 127 : 1023;
+    return (BigInt(k + mant - 1 + bias) << BigInt(mant - 1)) | (q - (1n << BigInt(mant - 1)));
+  };
+  const toValue = (kind, bits) => {
+    if (kind <= 6) { const w = 8 << ((kind - 1) >> 1); const v = Number(BigInt.asUintN(w, bits));
+      return kind & 1 ? Number(BigInt.asIntN(w, bits)) : v; }
+    if (kind === 7) return BigInt.asIntN(64, bits);
+    if (kind === 8) return BigInt.asUintN(64, bits);
+    const dv = new DataView(new ArrayBuffer(8));
+    if (kind === 9) { dv.setUint32(0, Number(bits)); return dv.getFloat32(0); }
+    dv.setBigUint64(0, bits); return dv.getFloat64(0);
+  };
+  const raw = (text, kind, flags) => {
+    const s = String(text ?? '');
+    const lax = (flags & 1) !== 0;
+    let p = 0, e = s.length;
+    while (p < e && WS.includes(s[p])) p++;
+    if (p === e) return [6101, 0n];
+    while (e > p && WS.includes(s[e - 1])) e--;
+    const isInt = kind <= 8, width = isInt ? 8 << ((kind - 1) >> 1) : 64, signed = isInt && (kind & 1) === 1;
+    const done = (q) => (lax || q === e ? 0 : 6102);
+    const dig = (c, b) => { const d = HEX.indexOf((c || '').toLowerCase()); return d >= 0 && d < b ? d : -1; };
+    let base = 0, q = p;
+    if (s[p] === '&') {
+      base = { h: 16, o: 8, b: 2 }[(s[p + 1] || '').toLowerCase()] || 0;
+      if (!base || p + 1 >= e) return [6102, 0n];
+      q = p + 2;
+    } else if (s[p] === '0' && p + 2 < e) {
+      const b = { x: 16, o: 8, b: 2 }[s[p + 1].toLowerCase()] || 0;
+      if (b && dig(s[p + 2], b) >= 0) { base = b; q = p + 2; }
+    }
+    if (base) {
+      let acc = 0n; const start = q;
+      while (q < e && dig(s[q], base) >= 0) { acc = acc * BigInt(base) + BigInt(dig(s[q], base)); q++; }
+      if (q === start) return [6102, 0n];
+      const st = done(q); if (st) return [st, 0n];
+      if (acc >> 64n || (width < 64 && acc >> BigInt(width))) return [6103, 0n];
+      if (isInt) return [0, signed ? BigInt.asUintN(64, BigInt.asIntN(width, acc)) : acc];
+      const sv = BigInt.asIntN(64, acc);
+      if (sv === 0n) return [0, 0n];
+      const b = roundIeee(sv < 0n ? -sv : sv, 0, kind === 9);
+      return [0, b | (sv < 0n ? 1n << BigInt(kind === 9 ? 31 : 63) : 0n)];
+    }
+    let neg = false;
+    if (s[q] === '+' || s[q] === '-') { neg = s[q] === '-'; q++; }
+    if (isInt) {
+      const start = q;
+      while (q < e && s[q] >= '0' && s[q] <= '9') q++;
+      if (q === start) return [6102, 0n];
+      const st = done(q); if (st) return [st, 0n];
+      const mag = BigInt(s.slice(start, q));
+      const posMax = signed ? (1n << BigInt(width - 1)) - 1n : (1n << BigInt(width)) - 1n;
+      const negMax = signed ? posMax + 1n : 0n;
+      if (mag > (neg ? negMax : posMax)) return [6103, 0n];
+      return [0, BigInt.asUintN(64, neg ? -mag : mag)];
+    }
+    const m = /^(?:(\d+)\.?(\d*)|\.(\d+))(?:[eEdD]([+-]?\d+))?/.exec(s.slice(q, e));
+    if (!m) return [6102, 0n];
+    q += m[0].length;
+    const st = done(q); if (st) return [st, 0n];
+    const ip = m[1] ?? '', fp = m[3] ?? m[2] ?? '';
+    const digits = (ip + fp).replace(/^0+/, '');
+    const signBit = neg ? 1n << BigInt(kind === 9 ? 31 : 63) : 0n;
+    if (!digits) return [0, signBit];
+    const expNum = m[4] === undefined ? 0 : Number(m[4]);          // asiri us: Number +-Infinity olabilir
+    const ex = expNum - fp.length;
+    const scale = digits.length + ex;
+    if (scale > 400) return [6103, 0n];
+    if (scale < -400) return [0, signBit];
+    const b = roundIeee(BigInt(digits), ex, kind === 9);
+    if (b === null) return [6103, 0n];
+    return [0, b | signBit];
+  };
+  const parse = (text, kind, flags) => { const [st, bits] = raw(text, kind, flags); return [st, st ? 0 : toValue(kind, bits)]; };
+  parse.raw = raw;
+  return parse;
+})();
+
 const hostNumber4 = (id, a, b, c, d) => {
   switch (id | 0) {
     case 1: write(a); return a;
@@ -259,14 +407,51 @@ const hostNumber4 = (id, a, b, c, d) => {
       return fraction < 0.5 ? lower : fraction > 0.5 ? lower + 1 : lower % 2 === 0 ? lower : lower + 1;
     }
     case 23: return Math.sign(a);
+    // TIP-P1b: BOOLEAN -1/0 over the f64 ABI (UXBWasmConvert F64->BOOLEAN keeps -1/0).
+    case 36: return Number.isNaN(a) ? -1 : 0;
+    case 37: return a === Infinity || a === -Infinity ? -1 : 0;
+    case 38: return Number.isFinite(a) ? -1 : 0;
     case 24: return a;
     case 25: return Math.fround(a);
-    case 33: { const value = Number.parseFloat(text(a)); return Number.isNaN(value) ? 0 : value; }
+    case 26: case 27: case 28: case 29: case 30: { const mode = (id|0)===27 ? 1 : (id|0)===28 ? 2 : (id|0)===29 ? 3 : (id|0)===30 ? 4 : Number(b || 0); if (mode === 2) return Math.trunc(a); if (mode === 3) return Math.floor(a); if (mode === 4) return Math.ceil(a); const lo = Math.floor(a); const f = a - lo; return f < 0.5 ? lo : f > 0.5 ? lo + 1 : (mode === 1 ? (a < 0 ? lo : lo + 1) : (lo % 2 === 0 ? lo : lo + 1)); }
+    case 33: return uxbVal(text(a));
+    // TIP-P2b: tipli parse; F64 tasiyici (I64/U64 2^53 ustu S085 genis I64 ile birlikte acik).
+    case 39: return uxbParseNum.raw(text(a), b | 0, c | 0)[0];
+    case 40: case 41: case 42: case 43: case 44: case 45: case 46: case 47: case 48: case 49: {
+      const r = uxbParseNum(text(a), (id | 0) - 39, b | 0); return r[0] ? 0 : Number(r[1]);
+    }
+    // Collection calls can arrive through the numeric lane when their MIR
+    // result is inferred as a scalar handle/value. Keep the same handle ABI
+    // as host_call4 so LIST/DICT/SET lowering is target-consistent.
+    case 110: { const h=nextHandle++; collections.set(h,{kind:'LIST',value:[]}); return h; }
+    // d carries the static collection element kind: 1=I64, 2=F64, 3=STRING.
+    case 111: { const c=collections.get(a|0); if(!c) throw new Error('UXB_COLLECTION_MISSING:'+a); c.value.push((d|0)===3?text(b):((d|0)===2?Number(b):b|0)); return -1; }
+    case 112: { const c=collections.get(a|0); if(!c) throw new Error('UXB_COLLECTION_MISSING:'+a); const v=c.value[b|0]; return (d|0)===3?internText(String(v??'')):((d|0)===2?Number(v??0):Number(v??0)|0); }
+    case 113: { const col=collections.get(a|0); if(!col) throw new Error('UXB_COLLECTION_MISSING:'+a); col.value[b|0]=(d|0)===3?text(c):((d|0)===2?Number(c):c|0); return -1; }
+    case 114: { const c=collections.get(a|0); if(!c) throw new Error('UXB_COLLECTION_MISSING:'+a); c.value.splice(b|0,1); return -1; }
+    case 115: { const c=collections.get(a|0); if(!c) throw new Error('UXB_COLLECTION_MISSING:'+a); c.value.length=0; return -1; }
+    case 116: { const c=collections.get(a|0); if(!c) throw new Error('UXB_COLLECTION_MISSING:'+a); return c.value.length; }
+    case 120: { const h=nextHandle++; collections.set(h,{kind:'DICT',value:new Map()}); return h; }
+    case 121: { const col=collections.get(a|0); if(!col) throw new Error('UXB_COLLECTION_MISSING:'+a); col.value.set(text(b|0),c|0); return -1; }
+    case 122: { const c=collections.get(a|0); if(!c) throw new Error('UXB_COLLECTION_MISSING:'+a); return Number(c.value.get(text(b|0))??0); }
+    case 123: { const c=collections.get(a|0); if(!c) throw new Error('UXB_COLLECTION_MISSING:'+a); return c.value.has(text(b|0))?-1:0; }
+    case 124: { const c=collections.get(a|0); if(!c) throw new Error('UXB_COLLECTION_MISSING:'+a); c.value.clear(); return -1; }
+    case 125: { const c=collections.get(a|0); if(!c) throw new Error('UXB_COLLECTION_MISSING:'+a); return c.value.size; }
+    case 126: { const c=collections.get(a|0); if(!c) throw new Error('UXB_COLLECTION_MISSING:'+a); return internText(Array.from(c.value.keys())[b|0]??''); }
+    case 127: { const c=collections.get(a|0); if(!c) throw new Error('UXB_COLLECTION_MISSING:'+a); return Number(Array.from(c.value.values())[b|0]??0); }
+    case 130: { const h=nextHandle++; collections.set(h,{kind:'SET',value:new Set()}); return h; }
+    case 131: { const c=collections.get(a|0); if(!c) throw new Error('UXB_COLLECTION_MISSING:'+a); c.value.add(setMember(b, d)); return -1; }
+    case 132: { const c=collections.get(a|0); if(!c) throw new Error('UXB_COLLECTION_MISSING:'+a); return c.value.has(setMember(b, d))?-1:0; }
+    case 133: { const c=collections.get(a|0); if(!c) throw new Error('UXB_COLLECTION_MISSING:'+a); c.value.delete(setMember(b, d)); return -1; }
+    case 134: { const c=collections.get(a|0); if(!c) throw new Error('UXB_COLLECTION_MISSING:'+a); c.value.clear(); return -1; }
+    case 135: { const c=collections.get(a|0); if(!c) throw new Error('UXB_COLLECTION_MISSING:'+a); return c.value.size; }
+    case 136: { const c=collections.get(a|0); if(!c) throw new Error('UXB_COLLECTION_MISSING:'+a); return internText(String(Array.from(c.value.values())[b|0]??'')); }
     case 34: return internText(fmtNum(a));
     case 35: return internText(formatWasmNumber(Math.fround(a), 7));
     case 86: case 87: {
       const array = arrays.get(a | 0);
       if (!array) throw new Error('UXB_WASM_ARRAY_MISSING:' + a);
+      if (array.stale) throw new Error('UXB_REF_STALE: stale REF after REDIM');
       const index = (b | 0) - array.lower;
       if (index < 0 || index >= array.data.length) throw new Error('array index out of bounds');
       const code = c % 16, offset = Math.floor(c / 16);

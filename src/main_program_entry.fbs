@@ -81,6 +81,8 @@ If cliInitOk = 0 Then
     ' Output paths cannot be trusted before CLI validation. Report on the
     ' terminal without creating a default log in the caller's working directory.
     UxbError cliErrText, 0
+    ' R2: kayitli ama henuz uygulanmamis fiil/secenek ayri cikis kodu alir (betikler "yanlis yazdim" ile ayirabilsin).
+    If gUXBCli.errorCode = "UXB_NOT_IMPLEMENTED" Then End 30
     End 20
 End If
 
@@ -165,6 +167,10 @@ If GetArgValue("--emit-x64-nasm-out", x64OutPath) = 0 Then
 End If
 
 inventoryJsonOutPath = ""
+If Trim(x64OutPath) <> "" And UXBFileTypeHasRole(x64OutPath, UXB_FILE_NASM_OUTPUT) = 0 Then
+    UxbError "CLI_OUTPUT_CONTRACT: NASM output expected .asm|.nasm: " & x64OutPath
+    End 2
+End If
 If GetArgValue("--ir-json-out", inventoryJsonOutPath) = 0 Then
     If GetArgValue("--inventory-json-out", inventoryJsonOutPath) = 0 Then
         If GetArgValue("--hir-json-out", inventoryJsonOutPath) = 0 Then
@@ -274,6 +280,25 @@ If Trim(validateAllReportJsonOutPath) = "reports\system_health_report.json" Or T
 End If
 If Trim(astJsonOutPath) = "" Then astJsonOutPath = outputContractPaths.parserAstJsonOutPath
 If Trim(runReportJsonOutPath) = "" Then runReportJsonOutPath = outputContractPaths.runManifestJsonOutPath
+
+' Invalidate reused successful reports before any source/pipeline work. CLI
+' syntax is validated above; validate these paths before writing them.
+Dim attemptReportErr As String
+If UXBValidateArtifactPathPolicy(runReportJsonOutPath, attemptReportErr) = 0 Then
+    UxbError LocalizeErrorMessage(attemptReportErr)
+    End 2
+End If
+If UXBValidateArtifactPathPolicy(artifactReportJsonOutPath, attemptReportErr) = 0 Then
+    UxbError LocalizeErrorMessage(attemptReportErr)
+    End 2
+End If
+Dim attemptSourcePath As String
+Dim attemptSourceErr As String
+TryGetSourcePath attemptSourcePath, attemptSourceErr
+If UXBWriteRunAttemptReports(runReportJsonOutPath, artifactReportJsonOutPath, outputContractPaths.runId, attemptSourcePath, "RUNNING", "initialization", "Compiler invocation started; no successful completion has been recorded. This is not an execution-success result. Consult process exit and linked diagnostics.", -1, outputContractPaths.allDiagnosticsJsonOutPath, outputContractPaths.vscodeDiagnosticsJsonOutPath, attemptReportErr) = 0 Then
+    UxbError "Calisma raporu baslangic kaydi yazilamadi: " & attemptReportErr
+    End 15
+End If
 If Trim(messageLogOutPath) = "" Then messageLogOutPath = outputContractPaths.buildRoot & "/logs/compiler_messages.log"
 If Trim(layerEventLogOutPath) = "" Then layerEventLogOutPath = outputContractPaths.buildRoot & "/logs/layer_events.log"
 If Trim(logOutPath) = "" Then logOutPath = outputContractPaths.buildRoot & "/logs/uxbasic.log"
@@ -295,6 +320,9 @@ x64BuildOutPath = PathNormalize(x64BuildOutPath)
 If LCase(Right(Trim(x64BuildOutPath), 4)) = ".exe" Then
     x64BuildExePath = x64BuildOutPath
     x64BuildOutPath = PathDirName(x64BuildExePath)
+    ' R2: `bld p.uxb -o p.exe` (yalin dosya adi) klasoru "." verir; build_all.bat bu goreli klasorde
+    ' bulunamiyor ve derleme "is not recognized" ile dusuyordu. Calisma klasorunun tam yolu kullanilir.
+    If x64BuildOutPath = "." Or Trim(x64BuildOutPath) = "" Then x64BuildOutPath = CurDir
     x64BuildExeFileName = x64BuildExePath
     Dim x64BuildPathPos As Integer
     For x64BuildPathPos = Len(x64BuildExePath) To 1 Step -1
@@ -503,6 +531,11 @@ UxbConsoleConfigure consoleMode, programOutputOutPath, programOutputJsonOutPath,
 
 Dim terminalDiagnosticFormat As String = "text"
 GetArgValue("--diag-format", terminalDiagnosticFormat)
+' S-455: tanınmayan deger eskiden sessizce metin kipine duserdi.
+If LCase(Trim(terminalDiagnosticFormat)) <> "text" And LCase(Trim(terminalDiagnosticFormat)) <> "json" Then
+    UxbError "UXB_INVALID_DIAG_FORMAT: --diag-format text|json beklenir: " & terminalDiagnosticFormat, 0
+    End 2
+End If
 UXBErrorSetTerminalFormat45 terminalDiagnosticFormat
 If LCase(terminalDiagnosticFormat) = "json" Then quietMode = 1: errorToTerminal = 0
 UXBErrorSystemConfigure45 errorLogOutPath, messageLang, errorLanguageFilePath, errorToTerminal, explicitErrorLogPath
@@ -529,6 +562,84 @@ startupMessage = UXBMessageText("UXB_SESSION_STARTED", "uXBasic calistirildi", "
 UxbInfo startupMessage
 UxbTraceInit sessionLiveJsonOutPath, layerTimingJsonOutPath, hookTraceMode, "main"
 UxbTraceMark "SESSION", "START", startupMessage
+UXBCliR2Mark "BASLANGIC"
+
+' R2 CLI: katman uyarilari gunluk hazir olduktan sonra basilir.
+If gUXBCli.warningText <> "" Then
+    Dim cliWarnRest As String = gUXBCli.warningText
+    Do While cliWarnRest <> ""
+        Dim cliWarnCut As Integer = InStr(cliWarnRest, Chr(10))
+        If cliWarnCut > 0 Then
+            UxbWarn Left(cliWarnRest, cliWarnCut - 1)
+            cliWarnRest = Mid(cliWarnRest, cliWarnCut + 1)
+        Else
+            UxbWarn cliWarnRest
+            cliWarnRest = ""
+        End If
+    Loop
+End If
+
+' R2 G9: arac zinciri secenekleri ortam degiskenlerine yazilir (CLI > ortam > yerlesik varsayilan).
+Scope
+    Dim toolErr As String
+    Dim toolRuntimeDir As String
+    If GetArgValue("--runtime-dir", toolRuntimeDir) <> 0 Then
+        If Dir(toolRuntimeDir, &h10) = "" Then
+            UxbError "UXB_TOOLCHAIN_PATH: --runtime-dir klasoru bulunamadi: " & toolRuntimeDir
+            End 2
+        End If
+        SetEnviron "UXB_NATIVE_RUNTIME_DIR=" & toolRuntimeDir
+    End If
+    If UXBCliR2SetToolEnv("--assembler", "UXB_ASM", toolErr) = 0 Then UxbError "UXB_TOOLCHAIN_PATH: " & toolErr: End 2
+    If UXBCliR2SetToolEnv("--linker", "UXB_LINK", toolErr) = 0 Then UxbError "UXB_TOOLCHAIN_PATH: " & toolErr: End 2
+    If UXBCliR2SetToolEnv("--cc", "UXB_CC", toolErr) = 0 Then UxbError "UXB_TOOLCHAIN_PATH: " & toolErr: End 2
+    If UXBCliR2SetToolEnv("--cxx", "UXB_CXX", toolErr) = 0 Then UxbError "UXB_TOOLCHAIN_PATH: " & toolErr: End 2
+End Scope
+
+' R2 info fiili: kaynak yuklemeden derleyici bilgisi (secenekler, rotalar, cikti sozlesmesi, yetenekler).
+If gUXBCli.route.verb = "info" Then
+    Dim infoText As String = ""
+    Dim infoAll As Integer = IIf(HasArg("--options") = 0 And HasArg("--routes") = 0 And HasArg("--contract") = 0 And HasArg("--capabilities") = 0, 1, 0)
+    Dim infoJson As Integer = IIf(LCase(terminalDiagnosticFormat) = "json" Or Trim(gUXBCli.route.jsonOut) <> "", 1, 0)
+    If infoJson <> 0 And (HasArg("--options") <> 0 Or infoAll <> 0) Then
+        infoText = UXBCliR2InfoOptionsText(1)
+    Else
+        If HasArg("--options") <> 0 Or infoAll <> 0 Then infoText &= UXBCliR2InfoOptionsText(0)
+        If HasArg("--routes") <> 0 Then infoText &= "FIIL ROTA MATRISI (csv):" & Chr(10) & UXBCliRouteMatrixCsv() & Chr(10)
+        If HasArg("--contract") <> 0 Or infoAll <> 0 Then
+            infoText &= "CIKTI SOZLESMESI (bu calistirma icin):" & Chr(10)
+            infoText &= "  build kok     : " & outputContractPaths.buildRoot & Chr(10)
+            infoText &= "  artefakt kok  : " & outputContractPaths.artifactRoot & Chr(10)
+            infoText &= "  asm kok       : " & outputContractPaths.asmRoot & Chr(10)
+            infoText &= "  exe kok       : " & outputContractPaths.exeRoot & Chr(10)
+            infoText &= "  parser AST    : " & outputContractPaths.parserAstJsonOutPath & Chr(10)
+            infoText &= "Cikis kodlari: 0 basari | 1 derleme/asama hatasi | 2 gecersiz deger/yol | 20 CLI hatasi | 30 henuz uygulanmadi" & Chr(10)
+        End If
+        If HasArg("--capabilities") <> 0 Or infoAll <> 0 Then
+            infoText &= "YETENEKLER:" & Chr(10)
+            infoText &= "  yorumlayici motorlari : ast, mir (both = karsilastirma)" & Chr(10)
+            infoText &= "  native uretim        : x64 (MIR-x64 varsayilan, AST-x64 -x ast ile); x86 emekli" & Chr(10)
+            infoText &= "  web uretimi          : js, wat, wasm (wat2wasm gerekir), browser paketi" & Chr(10)
+            infoText &= "  UXB_NATIVE_RUNTIME_DIR: " & IIf(Environ("UXB_NATIVE_RUNTIME_DIR") <> "", Environ("UXB_NATIVE_RUNTIME_DIR"), "(tanimsiz)") & Chr(10)
+            infoText &= "  UXB_WAT2WASM          : " & IIf(Environ("UXB_WAT2WASM") <> "", Environ("UXB_WAT2WASM"), "(tanimsiz)") & Chr(10)
+            infoText &= "  arac konum dosyasi    : " & IIf(UXBToolConfigLoadedPath() <> "", UXBToolConfigLoadedPath(), "(yok: tools\uxb_arac_bul.ps1 calistirin)") & Chr(10)
+            ' S-771: tek hata katalogu (yoksa yalniz gomulu asgari katalog kullanilir)
+            infoText &= "  hata katalogu         : " & IIf(UXBErrorDefaultCatalogPath45() <> "", UXBErrorDefaultCatalogPath45(), "(yok: gomulu asgari katalog)") & " (" & LTrim(Str(UXBErrorCatalogCount45())) & " kod)" & Chr(10)
+            infoText &= "  UXB_ASM / UXB_LINK    : " & IIf(Environ("UXB_ASM") <> "", Environ("UXB_ASM"), "(varsayilan)") & " / " & IIf(Environ("UXB_LINK") <> "", Environ("UXB_LINK"), "(varsayilan)") & Chr(10)
+        End If
+    End If
+    Dim infoOut As String = ""
+    GetArgValue("--out", infoOut)
+    If Trim(infoOut) = "" And infoJson <> 0 Then infoOut = gUXBCli.route.jsonOut
+    If Trim(infoOut) <> "" Then
+        Dim infoErr As String
+        If UXBCliWriteTextFile(infoOut, infoText, infoErr) = 0 Then UxbError infoErr: End 2
+        UxbInfo "info yazildi: " & infoOut
+    Else
+        Print infoText;
+    End If
+    End 0
+End If
 
 If HasArg("--emit-surface-matrices") Or gUXBCli.route.verb = "mtx" Then
     ' Use the registered output-root option and preserve its default.
@@ -560,7 +671,17 @@ End If
 
 If validateAllMode <> 0 Then
     Dim validateAllCmd As String
-    validateAllCmd = "powershell -NoProfile -ExecutionPolicy Bypass -File " & Chr(34) & "tools\\run_validate_all_gate.ps1" & Chr(34)
+    ' R2 (K7): betik once calisma klasorunde, sonra derleyici klasoru ve ustlerinde aranir.
+    ' S-323/S-750: kanonik kapi tool_py\tools\Stools\ altindadir (alt araclari ayni
+    ' klasordedir, depo kokunu src\main.bas'tan bulur); eski iki yol yedek olarak aranir.
+    Dim validateAllScript As String = UXBCliR2FindToolScript("tool_py\tools\Stools\run_validate_all_gate.ps1")
+    If validateAllScript = "" Then validateAllScript = UXBCliR2FindToolScript("tool_py\tools\run_validate_all_gate.ps1")
+    If validateAllScript = "" Then validateAllScript = UXBCliR2FindToolScript("tools\run_validate_all_gate.ps1")
+    If validateAllScript = "" Then
+        UxbError "UXB_GATE_SCRIPT_MISSING: run_validate_all_gate.ps1 ne tool_py\tools\Stools\ ne tool_py\tools\ ne tools\ altinda bulundu (calisma klasoru ve derleyici klasoru ile ustleri arandi)"
+        End 2
+    End If
+    validateAllCmd = "powershell -NoProfile -ExecutionPolicy Bypass -File " & Chr(34) & validateAllScript & Chr(34)
     validateAllCmd &= " -OutJson " & Chr(34) & validateAllReportJsonOutPath & Chr(34)
     validateAllCmd &= " -SkipBuild"
     If HasArg("--validate-all-fail-fast") <> 0 Then validateAllCmd &= " -FailFast"
@@ -590,9 +711,49 @@ If TryGetSourcePath(sourcePath, sourceArgErr) = 0 Then
     UxbError LocalizeErrorMessage(sourceArgErr)
     End 2
 End If
+Dim requestedSourceKind As String
+requestedSourceKind = "auto"
+If GetArgValue("--source-kind", requestedSourceKind) = 0 Then requestedSourceKind = "auto"
+If UXBValidateSourceKindPolicy(sourcePath, requestedSourceKind, sourceArgErr) = 0 Then
+    UxbError LocalizeErrorMessage(sourceArgErr)
+    End 2
+End If
+
+Dim headerSurfaceOutPath As String
+headerSurfaceOutPath = ""
+If GetArgValue("--emit-header-surface-json-out", headerSurfaceOutPath) <> 0 Then
+    Dim headerSourceText As String
+    If UXBFileTypeHasRole(sourcePath, UXB_FILE_HEADER) = 0 Then
+        UxbError LocalizeErrorMessage("UXB_HEADER_SURFACE_REQUIRES_HEADER: --emit-header-surface-json-out requires a .uxbh or .uxh source")
+        End 2
+    End If
+    If LoadTextFile(sourcePath, headerSourceText) = 0 Then
+        UxbError LocalizeErrorMessage("header surface source could not be read: " & sourcePath)
+        End 2
+    End If
+    If UXBWriteHeaderSurfaceJson(sourcePath, headerSourceText, headerSurfaceOutPath, sourceArgErr) = 0 Then
+        UxbError LocalizeErrorMessage(sourceArgErr)
+        End 2
+    End If
+    UxbInfo "Header surface JSON: " & headerSurfaceOutPath
+    End 0
+End If
 If UXBValidateSourcePathPolicy(sourcePath, sourceArgErr) = 0 Then
     UxbError LocalizeErrorMessage(sourceArgErr)
     End 2
+End If
+Dim includePathOption As String
+includePathOption = ""
+' R2: -I / --include-path ve -D / --define birden cok kez verilebilir; hepsi toplanir.
+includePathOption = UXBCliR2CollectValues("--include-path")
+If includePathOption <> "" Then PreprocessSetIncludePaths includePathOption
+Dim cliDefineOption As String = UXBCliR2CollectValues("--define")
+If cliDefineOption <> "" Then
+    Dim cliDefineErr As String
+    If PreprocessSetCliDefines(cliDefineOption, cliDefineErr) = 0 Then
+        UxbError "UXB_CLI_DEFINE_INVALID: " & cliDefineErr
+        End 2
+    End If
 End If
 UXBErrorSetSourcePath45 sourcePath
 UxbTraceSetSource sourcePath
@@ -699,13 +860,22 @@ End If
 UxbTraceMetric "PREPROCESSOR", "expanded_length", LTrim(Str(Len(sourceText)))
 UXBLayerEventEnd "PREPROCESSOR", "ok", "expanded source ready"
 UxbTraceEnd "PREPROCESSOR", "OK", "expanded source ready"
+UXBCliR2Mark "ON_ISLEM"
+
+' R2 G5: --dump pp okunur dokumu, --stop-after pp (pp fiili) burada durur.
+If UXBCliR2DumpIs("pp") <> 0 Then Print sourceText
+If UXBCliR2StopIs("pp") <> 0 Then
+    If Trim(outputContractPaths.preprocessedOutPath) <> "" Then UxbInfo "On islem ciktisi: " & outputContractPaths.preprocessedOutPath
+    UxbTraceFinish 0
+    End 0
+End If
 
 Dim As LexerState st
 UxbTraceBegin "LEXER", sourcePath
 UXBLayerEventBegin "LEXER", sourcePath
 ' S-579: the code-generating backends (x64 NASM, WAT, JS) get ASCII-only names; the interpreters keep the Turkish spelling
 gUxbAsciiIdentNames = IIf(x64BuildMode <> 0 Or x64EmitMode <> 0 Or codegenMode <> 0 Or jsBackendMode <> 0, 1, 0)
-LexerInitFromPreprocessed st, sourceText, sourcePath
+LexerInitFromPreprocessed st, sourceText, sourcePath, @preprocessResult.origins
 
 Dim lexerBridgeCount As Integer
 lexerBridgeCount = UXBLexerDiagnosticBridgePushAll(frontendDiagnostics, st.diagnostics)
@@ -789,6 +959,21 @@ UxbTraceEnd "LEXER", "OK", "tokens=" & LTrim(Str(st.tokens.count))
             End If
         End If
     End If
+UXBCliR2Mark "SOZCUK"
+
+' R2 G5: --dump tokens okunur token dokumu; --stop-after lex (lex fiili) burada durur.
+If UXBCliR2DumpIs("tokens") <> 0 Then
+    Dim r2TokIdx As Integer
+    For r2TokIdx = 0 To st.tokens.count - 1
+        Print LTrim(Str(st.tokens.items(r2TokIdx).lineNo)) & ":" & LTrim(Str(st.tokens.items(r2TokIdx).colNo)) & Chr(9) & st.tokens.items(r2TokIdx).kind & Chr(9) & st.tokens.items(r2TokIdx).lexeme
+    Next r2TokIdx
+End If
+If UXBCliR2StopIs("lex") <> 0 Then
+    UxbInfo "Token sayisi: " & LTrim(Str(st.tokens.count))
+    If Trim(outputContractPaths.tokensJsonOutPath) <> "" Then UxbInfo "Token JSON: " & outputContractPaths.tokensJsonOutPath
+    UxbTraceFinish 0
+    End 0
+End If
 
 Dim As ParseState ps
 UxbTraceBegin "PARSER", sourcePath
@@ -821,6 +1006,7 @@ If parseOk = 0 Then
     UXBLayerEventDiagnostic "PARSER", "UXB_PARSER_FAILED", ps.lastError
     UXBLayerEventEnd "PARSER", "fail", ps.lastError
     UxbTraceEnd "PARSER", "FAIL", ps.lastError
+    Dim parseDiagIndex As Integer
     If ps.parseErrorCount > 0 Then
         Dim parseReportPath As String
         parseReportPath = outputContractPaths.buildRoot & "/logs/parse_errors.txt"
@@ -835,11 +1021,33 @@ If parseOk = 0 Then
         ' Tek resmi cikti: build/<run_id>/logs/parse_errors.txt.
         If parseReportMainOk <> 0 Then
             If debugMode Then UxbDebug "wrote parse report: " & parseReportPath
-            UxbError IIf(messageLang = "tr", "Ayristirma basarisiz: ", "Parsing failed: ") & LocalizeErrorMessage(ps.lastError)
-            UxbError IIf(messageLang = "tr", "Detayli parse hatalari yazildi: ", "Detailed parse errors written to: ") & parseReportPath
+            If gUXBError45.terminalFormat = "json" Then
+                For parseDiagIndex = 0 To frontendDiagnostics.count - 1
+                    If frontendDiagnostics.items(parseDiagIndex).layer = "parser" And frontendDiagnostics.items(parseDiagIndex).severity >= UXB_DIAG_ERROR Then
+                        UXBDiagnosticEmitTerminal45 frontendDiagnostics.items(parseDiagIndex)
+                    End If
+                Next parseDiagIndex
+                Dim reportInfoEn As String = "Detailed parse errors written to: " & parseReportPath
+                Dim reportInfoTr As String = "Detayli parse hatalari yazildi: " & parseReportPath
+                UXBErrorEmitStructured45 "info", "UXB_PARSE_REPORT_WRITTEN", "report", "write", reportInfoEn, reportInfoTr, sourcePath, 0, 0, 0, parseReportPath, 1
+            Else
+                UxbError IIf(messageLang = "tr", "Ayristirma basarisiz: ", "Parsing failed: ") & LocalizeErrorMessage(ps.lastError)
+                UxbInfo IIf(messageLang = "tr", "Detayli parse hatalari yazildi: ", "Detailed parse errors written to: ") & parseReportPath
+            End If
         Else
-            UxbError IIf(messageLang = "tr", "Ayristirma basarisiz: ", "Parsing failed: ") & LocalizeErrorMessage(ps.lastError)
-            UxbError "Detayli parse raporu yazilamadi: " & parseReportPath
+            If gUXBError45.terminalFormat = "json" Then
+                For parseDiagIndex = 0 To frontendDiagnostics.count - 1
+                    If frontendDiagnostics.items(parseDiagIndex).layer = "parser" And frontendDiagnostics.items(parseDiagIndex).severity >= UXB_DIAG_ERROR Then
+                        UXBDiagnosticEmitTerminal45 frontendDiagnostics.items(parseDiagIndex)
+                    End If
+                Next parseDiagIndex
+                Dim reportErrEn As String = "Detailed parse report could not be written: " & parseReportPath
+                Dim reportErrTr As String = "Detayli parse raporu yazilamadi: " & parseReportPath
+                UXBErrorEmitStructured45 "error", "UXB_PARSE_REPORT_WRITE_FAILED", "report", "write", reportErrEn, reportErrTr, sourcePath, 0, 0, 0, parseReportPath, 1
+            Else
+                UxbError IIf(messageLang = "tr", "Ayristirma basarisiz: ", "Parsing failed: ") & LocalizeErrorMessage(ps.lastError)
+                UxbError "Detayli parse raporu yazilamadi: " & parseReportPath
+            End If
         End If
         Dim failDiagErr1 As String
         failDiagErr1 = ""
@@ -847,11 +1055,38 @@ If parseOk = 0 Then
         End 1
     End If
 
-    UxbError IIf(messageLang = "tr", "Ayristirma basarisiz: ", "Parsing failed: ") & LocalizeErrorMessage(ps.lastError)
+    If gUXBError45.terminalFormat = "json" Then
+        For parseDiagIndex = 0 To frontendDiagnostics.count - 1
+            If frontendDiagnostics.items(parseDiagIndex).layer = "parser" And frontendDiagnostics.items(parseDiagIndex).severity >= UXB_DIAG_ERROR Then
+                UXBDiagnosticEmitTerminal45 frontendDiagnostics.items(parseDiagIndex)
+            End If
+        Next parseDiagIndex
+    Else
+        UxbError IIf(messageLang = "tr", "Ayristirma basarisiz: ", "Parsing failed: ") & LocalizeErrorMessage(ps.lastError)
+    End If
     Dim failDiagErr2 As String
     failDiagErr2 = ""
     UXBOutputContractWriteFailureDiagnostics outputContractPaths, "parser", ps.lastError, failDiagErr2
     End 1
+End If
+UXBCliR2Mark "AYRISTIRMA"
+
+' R2 G5: --stop-after par (par fiili) burada durur; ayristirici AST raporu cikti sozlesmesiyle zaten yazildi.
+If UXBCliR2StopIs("par") <> 0 Then
+    UxbInfo IIf(messageLang = "tr", "Ayristirma basarili: ", "Parse ok: ") & LTrim(Str(ps.ast.count)) & IIf(messageLang = "tr", " AST dugumu", " AST nodes")
+    UxbTraceFinish 0
+    End 0
+End If
+
+' TIP-P4: ERROR.Engine derleme zamani sabiti (semantic_error_object.fbs) -- test kosucusunun motor adlari
+If wasmBackendMode <> 0 Or watBackendMode <> 0 Then
+    gUXBEngineName = "WASM"
+ElseIf jsBackendMode <> 0 Then
+    gUXBEngineName = "JS"
+ElseIf x64EmitMode <> 0 Or codegenMode <> 0 Or x64BuildMode <> 0 Then
+    gUXBEngineName = IIf(UCase(codegenSourceMode) = "AST", "AST-x64", "x64")
+ElseIf execMemMode <> 0 Then
+    gUXBEngineName = IIf(UCase(interpreterBackend) = "MIR", "MIR", "AST")
 End If
 
 runSemanticPass = IIf(semanticMode <> 0 Or execMemMode <> 0 Or interopMode <> 0 Or x64EmitMode <> 0 Or codegenMode <> 0 Or x64BuildMode <> 0 Or jsBackendMode <> 0, 1, 0)
@@ -862,6 +1097,8 @@ If Trim(mirModuleJsonOutPath) <> "" Then runSemanticPass = 1
 ' Structural validity alone must never let an ill-typed source report success.
 If mirVerifyRequested <> 0 Then runSemanticPass = 1
 If (interpreterBackend = "MIR" Or interpreterBackend = "BOTH") And execMemMode <> 0 Then runSemanticPass = 1
+' R2 G5: anlam/HIR/MIR asamasinda durma ya da MIR dokumu istenince anlam analizi zorunludur.
+If UXBCliR2StopIs("sem") <> 0 Or UXBCliR2StopIs("hir") <> 0 Or UXBCliR2StopIs("mir") <> 0 Or UXBCliR2DumpIs("mir") <> 0 Then runSemanticPass = 1
 
 If runSemanticPass <> 0 Then
     UxbTraceBegin "SEMANTIC", "SemanticAnalyze + HIRSemanticAnalyze"
@@ -872,8 +1109,26 @@ If runSemanticPass <> 0 Then
         UXBLayerEventDiagnostic "SEMANTIC", "UXB_SEMANTIC_GATE_FAILED", semanticErr
         UXBLayerEventEnd "SEMANTIC", "fail", semanticErr
         UxbTraceEnd "SEMANTIC", "FAIL", semanticErr
-        UxbError "Semantic gate basarisiz: " & LocalizeErrorMessage(semanticErr)
-        UXBOutputContractPushFailureDiagnostic frontendDiagnostics, "semantic", semanticErr, sourcePath
+        Dim semanticDiagIndex As Integer
+        semanticDiagIndex = UXBOutputContractPushFailureDiagnostic(frontendDiagnostics, "semantic", semanticErr, sourcePath)
+        If semanticDiagIndex >= 0 Then
+            If Trim(semanticGateResult.semanticDiagnostic.code) <> "" Then frontendDiagnostics.items(semanticDiagIndex).code = semanticGateResult.semanticDiagnostic.code
+        End If
+        If semanticDiagIndex >= 0 And semanticGateResult.semanticDiagnostic.astNode >= 0 And semanticGateResult.semanticDiagnostic.astNode < ps.ast.count Then
+            Dim semanticErrorNode As ASTNode = ps.ast.nodes(semanticGateResult.semanticDiagnostic.astNode)
+            With frontendDiagnostics.items(semanticDiagIndex)
+                .sourceFile = semanticErrorNode.sourceFile
+                .lineNo = semanticErrorNode.lineNo
+                .colNo = semanticErrorNode.colNo
+                .length = semanticErrorNode.sourceLength
+                If .length <= 0 Then .length = 1
+            End With
+        End If
+        If gUXBError45.terminalFormat = "json" And semanticDiagIndex >= 0 Then
+            UXBDiagnosticEmitTerminal45 frontendDiagnostics.items(semanticDiagIndex)
+        Else
+            UxbError "Semantic gate basarisiz: " & LocalizeErrorMessage(semanticErr)
+        End If
         If UXBOutputContractWriteDiagnosticList(outputContractPaths, frontendDiagnostics, outputContractErr) = 0 Then
             UxbError "birlesik semantic diagnostics yazilamadi: " & outputContractErr
         End If
@@ -947,6 +1202,10 @@ If debugMode Then
     UxbInfo "Ayristirma basarili. AST dugum sayisi: " & Str(ps.ast.count)
     'ASTDump ps.ast, ps.rootNode
 End If
+UXBCliR2Mark "ANLAM"
+
+' R2 G5: --dump ast icin AST JSON her zaman yazilir (yol verilmediyse artefakt kokune) ve terminale basilir.
+If UXBCliR2DumpIs("ast") <> 0 And Trim(astJsonOutPath) = "" Then astJsonOutPath = outputContractPaths.artifactRoot & "/frontend/ast_dump.json"
 
 If Trim(astJsonOutPath) <> "" Then
     Dim astJsonErr As String
@@ -1030,6 +1289,24 @@ If Trim(pipelineJsonOutPath) <> "" Then
     UxbTraceEnd "MIR_PIPELINE_JSON", "OK", "pipeline json written"
 End If
 
+If UXBCliR2DumpIs("ast") <> 0 Then
+    Dim r2AstDumpText As String
+    If LoadTextFile(astJsonOutPath, r2AstDumpText) <> 0 Then Print r2AstDumpText
+End If
+
+' R2 G5: --stop-after ast|sem|hir (ast/sem/hir fiilleri) burada durur.
+If UXBCliR2StopIs("ast") <> 0 Or UXBCliR2StopIs("sem") <> 0 Or UXBCliR2StopIs("hir") <> 0 Then
+    If UXBCliR2StopIs("ast") <> 0 Then
+        UxbInfo "AST hazir: " & LTrim(Str(ps.ast.count)) & " dugum" & IIf(Trim(astJsonOutPath) <> "", " -> " & astJsonOutPath, "")
+    ElseIf UXBCliR2StopIs("sem") <> 0 Then
+        UxbInfo "Anlam analizi basarili" & IIf(Trim(outputContractPaths.semanticJsonOutPath) <> "", " -> " & outputContractPaths.semanticJsonOutPath, "")
+    Else
+        UxbInfo "HIR hazir" & IIf(Trim(inventoryJsonOutPath) <> "", " -> " & inventoryJsonOutPath, "")
+    End If
+    UxbTraceFinish 0
+    End 0
+End If
+
 Dim needMirModule As Integer
 Dim mirModuleReady As Integer
 needMirModule = 0
@@ -1043,6 +1320,9 @@ If mirVerifyRequested <> 0 Then needMirModule = 1
 If Trim(mirVerifyJsonOutPath) <> "" Then needMirModule = 1
 If Trim(mirFullJsonOutPath) <> "" Then needMirModule = 1
 If codegenSourceMode = "MIR" And Trim(x64CodegenPolicyJsonOutPath) <> "" Then needMirModule = 1
+' R2 G5: MIR asamasinda durma ya da MIR dokumu MIR modulunu gerektirir; dokum icin tam MIR JSON yolu kurulur.
+If UXBCliR2StopIs("mir") <> 0 Or UXBCliR2DumpIs("mir") <> 0 Then needMirModule = 1
+If UXBCliR2DumpIs("mir") <> 0 And Trim(mirFullJsonOutPath) = "" Then mirFullJsonOutPath = outputContractPaths.artifactRoot & "/mir/mir_dump.json"
 
 ' X64_AST_CLOSE_GATE_MIR_READY_FIX_20260711:
 ' ADIM25 close-gate checks AST->MIR evidence.  The gate is also enabled for
@@ -1178,6 +1458,18 @@ If needMirModule <> 0 Then
         UxbError outputContractErr
         End 22
     End If
+End If
+UXBCliR2Mark "MIR"
+
+' R2 G5: --dump mir tam MIR JSON'unu basar; --stop-after mir (mir fiili) burada durur.
+If UXBCliR2DumpIs("mir") <> 0 Then
+    Dim r2MirDumpText As String
+    If LoadTextFile(mirFullJsonOutPath, r2MirDumpText) <> 0 Then Print r2MirDumpText
+End If
+If UXBCliR2StopIs("mir") <> 0 Then
+    UxbInfo "MIR hazir ve dogrulandi" & IIf(Trim(mirFullJsonOutPath) <> "", " -> " & mirFullJsonOutPath, "")
+    UxbTraceFinish 0
+    End 0
 End If
 
 Dim As Integer needX64Policy
@@ -1334,7 +1626,7 @@ If GetArgValue("--wat2wasm", wat2wasmOverridePath) <> 0 Then
     webCli.wat2wasmPath = wat2wasmOverridePath
 ElseIf Trim(Environ("UXB_WAT2WASM")) <> "" Then
     webCli.wat2wasmPath = Trim(Environ("UXB_WAT2WASM"))
-End If
+End If   ' ikisi de yoksa varsayilan config/uxb_araclar.json (backend_web_cli_args.fbs)
 
 If UXBBackendWebCliArgsAnyRequested(webCli) <> 0 Then
     Dim webResult As UXBBackendWebPipelineResult
@@ -1348,6 +1640,21 @@ If UXBBackendWebCliArgsAnyRequested(webCli) <> 0 Then
     If UXBOutputContractAfterBackend(outputContractPaths, UXBBackendResultToJson(webResult.result), outputContractErr) = 0 Then
         UxbError outputContractErr
         End 22
+    End If
+    ' R2: js --run uretilen JS'i node ile hemen calistirir; cikis kodu programinkidir.
+    If HasArg("--run") <> 0 And webCli.jsEmitMode <> 0 Then
+        If Dir(webCli.jsOutPath) = "" Then
+            UxbError "UXB_RUN_ARTIFACT_MISSING: uretilen JS bulunamadi: " & webCli.jsOutPath
+            End 23
+        End If
+        UXBCliR2Mark "JS"
+        Dim r2NodeExit As Integer = Shell("node " & Chr(34) & webCli.jsOutPath & Chr(34))
+        If r2NodeExit = -1 Then
+            UxbError "UXB_RUN_NODE_MISSING: node calistirilamadi (Node.js kurulu ve PATH'te olmali)"
+            End 23
+        End If
+        UxbTraceFinish r2NodeExit
+        End r2NodeExit
     End If
 End If
 

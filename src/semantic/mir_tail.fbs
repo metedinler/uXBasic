@@ -182,7 +182,16 @@ Sub MIRAppendFunctionParam(ByRef module As MIRModule, ByVal fnIdx As Integer, By
         ReDim Preserve fn->paramByRef(fn->paramVarCount)
     End If
     fn->paramVars(fn->paramVarCount) = paramName
-    fn->paramVarTypes(fn->paramVarCount) = MIRCanonicalTypeName(paramTypeRaw)
+    ' S-765 (2026-12-11): `p AS REF TO T` parametresi MIR'de dizi parametresi (`T[]`, S-068 yolu) olur: govdede
+    ' p(i) / p(i).alan parametrenin kendisi uzerinden indislenir (LOAD_INDEXED p ...), cagri yerinde REF degiskeni
+    ' dizi gibi gecirilir (MIR yorumlayicisinda tutamac, native x64'te MIRX64FindArrayIndex takma ad cozumu).
+    ' Eskiden tip RUNTIME'a iniyordu ve govde ayni adli KURESEL REF'in kaynak dizisine baglaniyordu.
+    Dim paramTypeUpper As String = UCase(Trim(paramTypeRaw))
+    If Left(paramTypeUpper, 7) = "REF TO " AndAlso Trim(Mid(paramTypeUpper, 8)) <> "" Then
+        fn->paramVarTypes(fn->paramVarCount) = MIRCanonicalTypeName(Trim(Mid(paramTypeUpper, 8))) & "[]"
+    Else
+        fn->paramVarTypes(fn->paramVarCount) = MIRCanonicalTypeName(paramTypeRaw)
+    End If
     If fn->paramVarTypes(fn->paramVarCount) = "" Then fn->paramVarTypes(fn->paramVarCount) = "I64"
     fn->paramByRef(fn->paramVarCount) = isByRef
     fn->paramVarCount += 1
@@ -197,7 +206,9 @@ Sub MIRAppendFunctionLocal(ByRef module As MIRModule, ByVal fnIdx As Integer, By
     Dim i As Integer
     For i = 0 To fn->localVarCount - 1
         If UCase(Trim(fn->localVars(i))) = localName Then
-            If Trim(fn->localVarTypes(i)) = "" Then fn->localVarTypes(i) = MIRCanonicalTypeName(localTypeRaw)
+            If Trim(fn->localVarTypes(i)) = "" Then
+                If Left(UCase(Trim(localTypeRaw)), 7) = "REF TO " Then fn->localVarTypes(i) = UCase(Trim(localTypeRaw)) Else fn->localVarTypes(i) = MIRCanonicalTypeName(localTypeRaw)
+            End If
             Exit Sub
         End If
     Next i
@@ -209,7 +220,7 @@ Sub MIRAppendFunctionLocal(ByRef module As MIRModule, ByVal fnIdx As Integer, By
         ReDim Preserve fn->localVarTypes(fn->localVarCount)
     End If
     fn->localVars(fn->localVarCount) = localName
-    fn->localVarTypes(fn->localVarCount) = MIRCanonicalTypeName(localTypeRaw)
+    If Left(UCase(Trim(localTypeRaw)), 7) = "REF TO " Then fn->localVarTypes(fn->localVarCount) = UCase(Trim(localTypeRaw)) Else fn->localVarTypes(fn->localVarCount) = MIRCanonicalTypeName(localTypeRaw)
     If fn->localVarTypes(fn->localVarCount) = "" Then fn->localVarTypes(fn->localVarCount) = "I64"
     fn->localVarCount += 1
 End Sub
@@ -298,6 +309,12 @@ Private Function MIRLowerRoutineNodeCore(ByRef ps As ParseState, ByVal routineNo
             paramDefaultType = "I64"
             Dim paramType As String
             paramType = MIRDeclaredTypeForAstNode(ps, ch, paramDefaultType)
+            ' S-765: MIRDeclaredTypeForAstNode "REF TO T"yi RUNTIME'a indirir; REF TO parametresinin ham tipi
+            ' MIRAppendFunctionParam'a gider ve orada T[] dizi parametresi olur.
+            Dim paramTypeRefNode As Integer = MIRFindChildByKind(ps, ch, "TYPE_REF")
+            If paramTypeRefNode <> -1 AndAlso Left(UCase(Trim(ps.ast.nodes(paramTypeRefNode).value)), 7) = "REF TO " Then
+                paramType = UCase(Trim(ps.ast.nodes(paramTypeRefNode).value))
+            End If
             Dim paramIsByRef As Integer
             paramIsByRef = IIf(UCase(Trim(ps.ast.nodes(ch).op)) = "BYREF", 1, 0)
             MIRAppendFunctionParam module, fnIdx, ps.ast.nodes(ch).value, paramType, paramIsByRef
@@ -812,7 +829,7 @@ Private Sub MIRAnnotateModuleResultTypes(ByRef module As MIRModule)
                                     inferredType = "STRING"
                                 Case "ABS"
                                     If inst->operandCount >= 2 Then inferredType = MIRKnownValueType(*fn, inst->operands(1))
-                                Case "SGN", "INT", "FIX", "CINT", "CLNG", "LEN", "ASC", "INSTR", "VAL", "TIMER", "RND", "INPUT", "INPUTF"
+                                Case "SGN", "INT", "FIX", "ROUND", "CINT", "CLNG", "LEN", "ASC", "INSTR", "VAL", "TIMER", "RND", "INPUT", "INPUTF"
                                     inferredType = "I64"
                                 Case "LIST_NEW", "DICT_NEW", "SET_NEW", "NEW"
                                     inferredType = "PTR"
@@ -851,6 +868,49 @@ Private Sub MIRNormalizeBooleanNegationResults(ByRef module As MIRModule)
     Next fi
 End Sub
 
+
+' S-231: STATIC sinif uyesi modul globali olarak kaydediliyordu (MIRRegisterStaticClassMembers) ama hicbir
+' talimat onu ana kapsamda OLUSTURMUYORDU. MIR yorumlayicisi globalleri yalniz talimatlardan tanir: ilk yazim bir
+' yontemin icinde oldugunda hucre o yontemin yerel kapsaminda dogup cikista kayboluyordu (sonuc sessizce 0).
+' Ana govdeden once, DIM'in skaler varsayilan yazimiyla ayni bicimde (tipli LOAD_CONST + STORE_VAR, varsa ilk
+' her STATIC skaler uye global kapsamda sifirla kurulur; ilk deger (`STATIC x AS T = c`) semantic_field_init.fbs'in
+' program basina yazdigi atamadir. Dizi uyeleri MIRPreRegisterArrayGlobals yolundadir.
+Private Function MIREmitStaticClassMemberInits(ByRef ps As ParseState, ByRef module As MIRModule, ByVal blkIdx As Integer, ByRef tempSeed As Integer, ByRef errText As String) As Integer
+    For i As Integer = 0 To ps.ast.count - 1
+        If UCase(Trim(ps.ast.nodes(i).kind)) <> "CLASS_STMT" Then Continue For
+        Dim className As String = UCase(Trim(ps.ast.nodes(i).value))
+        If className = "" Then Continue For
+        Dim ch As Integer = ps.ast.nodes(i).firstChild
+        Do While ch <> -1
+            If UCase(Trim(ps.ast.nodes(ch).kind)) = "CLASS_FIELD" AndAlso MIRClassFieldHasFlag(ps, ch, "STATIC") <> 0 Then
+                Dim typeName As String = "I64"
+                Dim isArray As Integer = 0
+                Dim cc As Integer = ps.ast.nodes(ch).firstChild
+                Do While cc <> -1
+                    Select Case UCase(Trim(ps.ast.nodes(cc).kind))
+                    Case "TYPE_REF": typeName = UCase(Trim(ps.ast.nodes(cc).value))
+                    Case "DIM_BOUNDS": isArray = 1
+                    End Select
+                    cc = ps.ast.nodes(cc).nextSibling
+                Loop
+                If isArray = 0 Then
+                    Dim globalName As String = className & "." & UCase(Trim(ps.ast.nodes(ch).value))
+                    Dim initTmp As String = MIRNextTemp(tempSeed)
+                    If typeName = "STRING" Then
+                        MIRAppendInstruction module, 0, blkIdx, MIR_OP_LOAD_CONST, initTmp, 1, Chr(34) & Chr(34)
+                    Else
+                        MIRAppendInstruction module, 0, blkIdx, MIR_OP_LOAD_CONST, initTmp, 1, "0"
+                    End If
+                    MIRSetLastInstructionMetadata module, 0, blkIdx, typeName
+                    MIRAppendInstruction module, 0, blkIdx, MIR_OP_STORE_VAR, globalName, 1, initTmp
+                    MIRSetLastInstructionMetadata module, 0, blkIdx, typeName
+                End If
+            End If
+            ch = ps.ast.nodes(ch).nextSibling
+        Loop
+    Next i
+    Return 1
+End Function
 
 Private Function MIRRegisterStaticClassMembers(ByRef ps As ParseState, ByRef module As MIRModule, ByRef errText As String) As Integer
     Dim i As Integer
@@ -956,6 +1016,7 @@ Function MIRBuildModuleFromAST(ByRef ps As ParseState, ByRef moduleOut As MIRMod
     errText = ""
     gMirLowerLoopDepth = 0
     gMirLowerTryDepth = 0
+    gMirLowerFinallyDepth = 0
     gMIRStmtSeqCounter = 0
     gMIRCurrentStmtSeq = 0
     moduleOut.functionCount = 0
@@ -991,6 +1052,8 @@ Function MIRBuildModuleFromAST(ByRef ps As ParseState, ByRef moduleOut As MIRMod
     UXBTaskEnsureSyncAnalysis ps, syncAnalysisErr
     errText = ""
     MIRLockResetForModule ps
+    ' S-732: CATCH degiskenleri icin kullanilan `__ERR_*` alanlarini topla ve tasima degiskenlerini kaydet.
+    MIRCatchInfoResetForModule ps, moduleOut
 
     If MIRRegisterStaticClassMembers(ps, moduleOut, errText) = 0 Then Return 0
 
@@ -1003,6 +1066,8 @@ Function MIRBuildModuleFromAST(ByRef ps As ParseState, ByRef moduleOut As MIRMod
 
     Dim curBlock As Integer
     curBlock = 0
+
+    If MIREmitStaticClassMemberInits(ps, moduleOut, curBlock, tempSeed, errText) = 0 Then Return 0
 
     Dim explicitMainNode As Integer
     explicitMainNode = MIRFindFirstMainStmtNode(ps, ps.rootNode)

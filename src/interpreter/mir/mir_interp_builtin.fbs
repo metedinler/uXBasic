@@ -4,10 +4,16 @@
 #include once "../../mir/mir_instruction.fbs"
 #include once "../common/interp_context.fbs"
 #include once "mir_interp_state.fbs"
+#include once "../../common/uxb_val_text.fbs"
+#include once "../../common/uxb_text_instr.fbs"
+#include once "../../common/uxb_text_len.fbs"
+#include once "../../common/uxb_parse_num.fbs"
+#include once "../../common/uxb_parse_family.fbs"
 
 Private Function UXBMIRBuiltinAsDouble(ByRef v As UXBInterpValue) As Double
     If v.kind = UXB_VAL_STRING Or v.kind = UXB_VAL_WSTRING Or v.kind = UXB_VAL_BIGF Or v.kind = UXB_VAL_BIGD Or v.kind = UXB_VAL_BALL Or v.kind = UXB_VAL_BIGINT Then Return Val(v.stringValue)
-    If v.kind = UXB_VAL_BOOL Then Return CDbl(v.boolValue)
+    ' The language numeric representation of TRUE is -1, also for floating casts.
+    If v.kind = UXB_VAL_BOOL Then Return IIf(v.boolValue <> 0, -1.0, 0.0)
     If v.floatValue <> 0 Then Return v.floatValue
     Return CDbl(v.intValue)
 End Function
@@ -44,6 +50,7 @@ Function UXBMIRInterpBuiltinOpcodeFromCall(ByRef ins As UXBMIRInstructionRecord)
     Case "COS": Return "MIR_COS"
     Case "EXP": Return "MIR_EXP"
     Case "FIX": Return "MIR_FIX"
+    Case "ROUND", "ROUND_EVEN", "ROUND_AWAY", "ROUND_TRUNC", "ROUND_FLOOR", "ROUND_CEIL": Return "MIR_ROUND"
     Case "INT": Return "MIR_INT"
     Case "LCASE", "LCASE$": Return "MIR_LCASE"
     Case "LEN": Return "MIR_LEN"
@@ -56,6 +63,9 @@ Function UXBMIRInterpBuiltinOpcodeFromCall(ByRef ins As UXBMIRInstructionRecord)
     Case "RTRIM", "RTRIM$": Return "MIR_RTRIM"
     Case "TRIM", "TRIM$": Return "MIR_TRIM"
     Case "SGN": Return "MIR_SGN"
+    Case "ISNAN": Return "MIR_ISNAN"
+    Case "ISINF": Return "MIR_ISINF"
+    Case "ISFINITE": Return "MIR_ISFINITE"
     Case "SIN": Return "MIR_SIN"
     Case "SPACE", "SPACE$": Return "MIR_SPACE"
     Case "STRING": Return "MIR_STRING_REPEAT"
@@ -64,6 +74,8 @@ Function UXBMIRInterpBuiltinOpcodeFromCall(ByRef ins As UXBMIRInstructionRecord)
     Case "TAN": Return "MIR_TAN"
     Case "UCASE", "UCASE$": Return "MIR_UCASE"
     Case "VAL": Return "MIR_VAL"
+    Case "_UXB_VAL_STATUS": Return "MIR_VAL_STATUS"   ' TIP-P2b
+    Case "_UXB_VALI8_VALUE", "_UXB_VALU8_VALUE", "_UXB_VALI16_VALUE", "_UXB_VALU16_VALUE", "_UXB_VALI32_VALUE", "_UXB_VALU32_VALUE", "_UXB_VALI64_VALUE", "_UXB_VALU64_VALUE", "_UXB_VALF32_VALUE", "_UXB_VALF64_VALUE": Return "MIR_VAL_VALUE"
     Case "INSTR": Return "MIR_INSTR"
     Case "HEX", "HEX$": Return "MIR_HEX"
     Case "OCT", "OCT$": Return "MIR_OCT"
@@ -101,12 +113,34 @@ Function UXBMIRInterpExecBuiltin(ByRef ins As UXBMIRInstructionRecord, ByRef ctx
     Select Case op
     Case "MIR_ASC"
         Dim s As String = UXBInterpValueToString(a)
-        If Len(s) = 0 Then Return UXBInterpValueInt(0)
+        ' Keep MIR consistent with the AST execution contract: ASC requires
+        ' at least one character and must reject an empty string instead of
+        ' silently manufacturing code point 0.
+        If Len(s) = 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "ASC empty string")
         Return UXBInterpValueInt(Asc(Left(s, 1)))
     Case "MIR_CHR"
         Return UXBInterpValueString(Chr(CInt(UXBMIRBuiltinAsInt(a) And 255)))
+    Case "MIR_VAL_STATUS"
+        ' TIP-P2b: tipli parse cekirdegi durum kodu (uxb_parse_num.fbs).
+        Dim pnStatusBits As ULongInt
+        Return UXBInterpValueInt(UXBParseNum(UXBInterpValueToString(a), CLng(UXBMIRBuiltinAsInt(b)), CLng(UXBMIRBuiltinAsInt(c)), pnStatusBits))
+    Case "MIR_VAL_VALUE"
+        ' TIP-P2b: cekirdek degeri hedef tipte; tip adi cagri adinda (_UXB_VAL<T>_VALUE).
+        Dim pnKind As Long = UXBParseFamilyValueBuiltinKind(UXBMIRInterpBuiltinNameFromCall(ins))
+        Dim pnBits As ULongInt
+        If UXBParseNum(UXBInterpValueToString(a), pnKind, CLng(UXBMIRBuiltinAsInt(b)), pnBits) <> 0 Then pnBits = 0
+        Select Case pnKind
+        Case 8
+            Return UXBInterpValueUInt(pnBits)
+        Case 9
+            Dim pnSingleBits As ULong = CULng(pnBits And &hFFFFFFFFull)
+            Return UXBInterpApplyDeclaredType(UXBInterpValueFloat(CDbl(*CPtr(Single Ptr, @pnSingleBits))), "F32")
+        Case 10
+            Return UXBInterpValueFloat(*CPtr(Double Ptr, @pnBits))
+        End Select
+        Return UXBInterpApplyDeclaredType(UXBInterpValueInt(CLngInt(pnBits)), UXBParseFamilyTypeName(pnKind))
     Case "MIR_VAL"
-        Return UXBInterpValueFloat(Val(UXBInterpValueToString(a)))
+        Return UXBInterpValueFloat(UXBValText(UXBInterpValueToString(a)))
     Case "MIR_STR"
         Return UXBInterpValueString(UXBInterpValueToString(a))
     Case "MIR_CINT", "MIR_CLNG"
@@ -117,13 +151,58 @@ Function UXBMIRInterpExecBuiltin(ByRef ins As UXBMIRInstructionRecord, ByRef ctx
         Return UXBInterpValueInt(CLngInt(Fix(UXBMIRBuiltinAsDouble(a))))
     Case "MIR_INT"
         Return UXBInterpValueInt(CLngInt(Int(UXBMIRBuiltinAsDouble(a))))
-    Case "MIR_CSNG", "MIR_CDBL"
+    Case "MIR_ROUND"
+        Dim roundX As Double = UXBMIRBuiltinAsDouble(a)
+        Dim roundMode As Integer = UXBMIRBuiltinAsInt(b)
+        Dim roundName As String = UXBMIRInterpBuiltinNameFromCall(ins)
+        If roundName = "ROUND_AWAY" Then roundMode = 1
+        If roundName = "ROUND_TRUNC" Then roundMode = 2
+        If roundName = "ROUND_FLOOR" Then roundMode = 3
+        If roundName = "ROUND_CEIL" Then roundMode = 4
+        If roundMode = 2 Then
+            roundX = Fix(roundX)
+        ElseIf roundMode = 3 Then
+            roundX = Int(roundX)
+        ElseIf roundMode = 4 Then
+            roundX = -Int(-roundX)
+        Else
+            Dim roundLower As Double = Int(roundX)
+            If roundX < roundLower Then roundLower -= 1
+            Dim roundFraction As Double = roundX - roundLower
+            If roundFraction < 0.5 Then
+                roundX = roundLower
+            ElseIf roundFraction > 0.5 Then
+                roundX = roundLower + 1
+            ElseIf roundMode = 1 Then
+                roundX = IIf(roundX < 0, roundLower, roundLower + 1)
+            ElseIf (CLngInt(roundLower) Mod 2) = 0 Then
+                roundX = roundLower
+            Else
+                roundX = roundLower + 1
+            End If
+        End If
+        If a.kind = UXB_VAL_F32 Or a.kind = UXB_VAL_F64 Then Return UXBInterpValueFloat(roundX)
+        Return UXBInterpValueInt(CLngInt(roundX))
+    Case "MIR_CSNG"
+        ' CSNG changes precision, not just the result's display/type label.
+        Return UXBInterpApplyDeclaredType(UXBInterpValueFloat(UXBMIRBuiltinAsDouble(a)), "F32")
+    Case "MIR_CDBL"
         Return UXBInterpValueFloat(UXBMIRBuiltinAsDouble(a))
     Case "MIR_SGN"
         Dim x As Double = UXBMIRBuiltinAsDouble(a)
         If x < 0 Then Return UXBInterpValueInt(-1)
         If x > 0 Then Return UXBInterpValueInt(1)
         Return UXBInterpValueInt(0)
+    Case "MIR_ISNAN", "MIR_ISINF", "MIR_ISFINITE"
+        ' TIP-P1b: integer kinds are never NaN/Inf; floats are classified by IEEE bits (sign dropped by Shl 1).
+        If a.kind = UXB_VAL_I32 Or a.kind = UXB_VAL_I64 Or a.kind = UXB_VAL_U32 Or a.kind = UXB_VAL_U64 Or a.kind = UXB_VAL_BOOL Then
+            Return UXBInterpValueBool(IIf(op = "MIR_ISFINITE", 1, 0))
+        End If
+        Dim ieeeX As Double = UXBMIRBuiltinAsDouble(a)
+        Dim ieeeBits As ULongInt = (*CPtr(ULongInt Ptr, @ieeeX)) Shl 1
+        If op = "MIR_ISNAN" Then Return UXBInterpValueBool(IIf(ieeeBits > &hFFE0000000000000ull, 1, 0))
+        If op = "MIR_ISINF" Then Return UXBInterpValueBool(IIf(ieeeBits = &hFFE0000000000000ull, 1, 0))
+        Return UXBInterpValueBool(IIf(ieeeBits < &hFFE0000000000000ull, 1, 0))
     Case "MIR_ABS"
         Dim x As Double = UXBMIRBuiltinAsDouble(a)
         If x < 0 Then x = -x
@@ -143,7 +222,22 @@ Function UXBMIRInterpExecBuiltin(ByRef ins As UXBMIRInstructionRecord, ByRef ctx
         Return UXBInterpValueFloat(Log(x))
     Case "MIR_EXP": Return UXBInterpValueFloat(Exp(UXBMIRBuiltinAsDouble(a)))
     Case "MIR_RND": Return UXBInterpValueFloat(Rnd)
-    Case "MIR_LEN": Return UXBInterpValueInt(Len(UXBInterpValueToString(a)))
+    Case "MIR_LEN"
+        ' R2 B3: an ARRAY value carries its descriptor in the MIR heap; use
+        ' the descriptor count rather than coercing the handle to text.
+        If a.kind = UXB_VAL_ARRAY Then
+            If a.arrayId < 0 Or a.arrayId >= ctx.heap.slotCount Then Return UXBInterpValueError(UXB_INTERP_ERR_RUNTIME_SERVICE, "LEN array handle is invalid")
+            If UCase(Trim(ctx.heap.slots(a.arrayId).slotKind)) <> "ARRAY" Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "LEN expects an array value")
+            Return UXBInterpValueInt(ctx.heap.slots(a.arrayId).count)
+        End If
+        If ins.operandCount - argShift >= 2 Then
+            Dim lenSelectorRaw As String = ins.operands(argShift)
+            Dim lenTextValue As String = UXBInterpValueToString(b)
+            Dim selectedLength As Integer = UXBTextLenSelector(lenSelectorRaw, lenTextValue)
+            If selectedLength < 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "LEN invalid selector or text encoding: " & lenSelectorRaw)
+            Return UXBInterpValueInt(selectedLength)
+        End If
+        Return UXBInterpValueInt(Len(UXBInterpValueToString(a)))
     Case "MIR_CPLEN"
         ' S-107: number of bytes of the UTF-8 code point that starts at the 0-based byte position b
         ' (lead byte: 0xxxxxxx 1, 110xxxxx 2, 1110xxxx 3, 11110xxx 4; a stray continuation byte counts 1)
@@ -191,16 +285,18 @@ Function UXBMIRInterpExecBuiltin(ByRef ins As UXBMIRInstructionRecord, ByRef ctx
             hay = UXBInterpValueToString(a)
             needle = UXBInterpValueToString(b)
         End If
-        If startPos < 1 Then startPos = 1
-        Return UXBInterpValueInt(InStr(startPos, hay, needle))
+        Return UXBInterpValueInt(UXBTextInstr(startPos, hay, needle))
     Case "MIR_STR_LEFT"
         Return UXBInterpValueString(Left(UXBInterpValueToString(a), CInt(UXBMIRBuiltinAsInt(b))))
     Case "MIR_STR_RIGHT"
         Return UXBInterpValueString(Right(UXBInterpValueToString(a), CInt(UXBMIRBuiltinAsInt(b))))
     Case "MIR_STR_MID"
         Dim startAt As Integer = CInt(UXBMIRBuiltinAsInt(b))
+        ' S-290: uzunluk verilmediyse metnin sonuna kadar; verilen 0 gecerlidir ve "" dondurur (eskiden
+        ' "verilmedi" ile karistirilip sona kadar aliniyordu). Gecerlilik semantic_text_args.fbs'te.
+        If ins.operandCount - argShift < 3 Then Return UXBInterpValueString(Mid(UXBInterpValueToString(a), startAt))
         Dim sizeValue As Integer = CInt(UXBMIRBuiltinAsInt(c))
-        If sizeValue <= 0 Then Return UXBInterpValueString(Mid(UXBInterpValueToString(a), startAt))
+        If sizeValue <= 0 Then Return UXBInterpValueString("")
         Return UXBInterpValueString(Mid(UXBInterpValueToString(a), startAt, sizeValue))
     Case "MIR_HEX": Return UXBInterpValueString(Hex(UXBMIRBuiltinAsInt(a)))
     Case "MIR_OCT": Return UXBInterpValueString(Oct(UXBMIRBuiltinAsInt(a)))

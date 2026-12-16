@@ -32,6 +32,23 @@ class HybridContract(unittest.TestCase):
         self.assertIn('live.fbs:3',prompt)
         self.assertIn('Uydurma dosya adı',prompt)
 
+    def test_large_routing_plan_cannot_displace_live_evidence(self):
+        plan={'regex_patterns':['routing metadata '*1000], 'original_question':'internal duplicate'}
+        prompt=hybrid.build_prompt({'max_context_chars':1600},'What does the function do?',plan,[],[],[
+            {'kind':'rg','source':'live.fbs:3','text':'REAL_SOURCE_BODY'}])
+        self.assertIn('REAL_SOURCE_BODY',prompt)
+        self.assertIn('What does the function do?',prompt)
+        self.assertNotIn('routing metadata',prompt)
+        self.assertNotIn('QUERY PLAN',prompt)
+
+    def test_priority_context_preserves_original_citation_rank(self):
+        prompt=hybrid.build_prompt({'max_context_chars':1600},'Explain',{},
+            [{'rank':7,'source':'live.fbs:42','text':'body'}],[],
+            [{'rank':1,'kind':'rg','source':'live.fbs:42','text':'body'}])
+        priority=prompt.split('BIRLESTIRILMIS ONCELIKLI BULGULAR:',1)[1].split('RG / REGEX BULGULARI:',1)[0]
+        self.assertIn('[RG7] live.fbs:42',priority)
+        self.assertNotIn('[RG1]',priority)
+
     def test_backend_path_beats_parse_state_hint(self):
         cfg=load_config(str(V4/'config.core.json'))
         self.assertEqual(detect_layer(cfg, V4.parent.parent/'uxb/src/codegen/x64/code_generator.fbs',

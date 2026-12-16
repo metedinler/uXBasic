@@ -332,6 +332,10 @@ Function ParseWhileStmt(ByRef ps As ParseState, ByRef firstTok As Token) As Inte
 End Function
 
 Function ParseForEachStmt(ByRef ps As ParseState, ByRef firstTok As Token) As Integer
+    Dim eachStatic As Integer
+    eachStatic = 0
+    If MatchKeyword(ps, "STATIC") <> 0 Then eachStatic = 1
+
     Dim itemTok As Token
     itemTok = CurToken(ps)
     If ParserTokenIsReservedName(itemTok) <> 0 Then
@@ -368,6 +372,7 @@ Function ParseForEachStmt(ByRef ps As ParseState, ByRef firstTok As Token) As In
 
     Dim forEachNode As Integer
     forEachNode = MakeNodeFromToken(ps, "FOR_EACH_STMT", itemTok.lexeme, indexName, firstTok)
+    If eachStatic <> 0 Then ps.ast.nodes(forEachNode).flags = ps.ast.nodes(forEachNode).flags Or AST_FLAG_EACH_STATIC
 
     Dim itemsNode As Integer
     itemsNode = MakeNodeFromToken(ps, "EACH_ITEMS", "", "", firstTok)
@@ -696,6 +701,51 @@ Function ParseTryStmt(ByRef ps As ParseState, ByRef firstTok As Token) As Intege
             AdvanceTok ps
         End If
 
+        ' TIP-P4: CATCH [ad] AS ERROR [(kod | alt TO ust {, ...})]. typeName = "ERROR"; kod listesi
+        ' catch dugumunun left alaninda deger-yalniz CASE_BLOCK olarak durur (govde cocuklarina karismaz;
+        ' yeni AST turu yok: MakeNodeFromToken sozlesmede olmayan turu -1 ile reddeder).
+        ' semantic_error_object.fbs bunu motorlardan once tek CATCH + SELECT CASE __ERR_CODE'a indirger.
+        If IsKw(ps, "AS") Then
+            AdvanceTok ps
+            If UCase(CurToken(ps).lexeme) <> "ERROR" Then
+                ps.lastError = "CATCH AS: only ERROR is supported (CATCH e AS ERROR [(code | lo TO hi, ...)])"
+                Return -1
+            End If
+            AdvanceTok ps
+            ps.ast.nodes(catchNode).typeName = "ERROR"
+            If MatchOp(ps, "(") Then
+                Dim filterNode As Integer
+                filterNode = MakeNodeFromToken(ps, "CASE_BLOCK", "", "", catchTok)
+                If filterNode = -1 Then Return -1
+                Do
+                    Dim codeExpr As Integer
+                    codeExpr = ParseExpression(ps)
+                    If codeExpr = -1 Then
+                        ps.lastError = "CATCH AS ERROR: error code expected"
+                        Return -1
+                    End If
+                    If MatchKeyword(ps, "TO") <> 0 Then
+                        Dim codeUpper As Integer = ParseExpression(ps)
+                        If codeUpper = -1 Then
+                            ps.lastError = "CATCH AS ERROR: upper code expected after TO"
+                            Return -1
+                        End If
+                        Dim codeRange As Integer = MakeNodeFromToken(ps, "CASE_RANGE_VALUE", "", "TO", catchTok)
+                        ps.ast.nodes(codeRange).left = codeExpr
+                        ps.ast.nodes(codeRange).right = codeUpper
+                        codeExpr = codeRange
+                    End If
+                    ASTAddChild ps.ast, filterNode, codeExpr
+                    If MatchOp(ps, ",") = 0 Then Exit Do
+                Loop
+                If MatchOp(ps, ")") = 0 Then
+                    ps.lastError = "CATCH AS ERROR: missing )"
+                    Return -1
+                End If
+                ASTSetLeft ps.ast, catchNode, filterNode
+            End If
+        End If
+
         SkipSeparators ps
 
         Do While CurToken(ps).kind <> "EOF"
@@ -750,6 +800,35 @@ Function ParseTryStmt(ByRef ps As ParseState, ByRef firstTok As Token) As Intege
     AdvanceTok ps
 
     Return tryNode
+End Function
+
+' TIP-P5: CHECK ... END CHECK. CHECK baglamsal ad (anahtar sozcuk degil): satir basinda tek basina.
+' Govde BLOCK(value=CHECK) altinda toplanir; semantic_check_block.fbs tasma denetimli yardimcilara indirger
+' ve blogu ust deyim listesine acar (motorlar BLOCK gormez).
+Private Function IsEndCheckStart(ByRef ps As ParseState) As Integer
+    If IsKw(ps, "END") = 0 Then Return 0
+    Dim nx As Token = LookToken(ps, 1)
+    Return IIf(UCase(nx.lexeme) = "CHECK" AndAlso (nx.kind = "IDENT" Or nx.kind = "KEYWORD"), 1, 0)
+End Function
+
+Function ParseCheckBlock(ByRef ps As ParseState, ByRef firstTok As Token) As Integer
+    AdvanceTok ps
+    Dim blockNode As Integer = MakeNodeFromToken(ps, "BLOCK", "CHECK", "", firstTok)
+    If blockNode = -1 Then Return -1
+    SkipSeparators ps
+    Do While CurToken(ps).kind <> "EOF"
+        If IsEndCheckStart(ps) <> 0 Then
+            AdvanceTok ps
+            AdvanceTok ps
+            Return blockNode
+        End If
+        Dim st As Integer = ParseSimpleStatement(ps)
+        If st = -1 Then Return -1
+        ASTAddChild ps.ast, blockNode, st
+        SkipSeparators ps
+    Loop
+    ps.lastError = "missing END CHECK"
+    Return -1
 End Function
 
 Function ParseThrowStmt(ByRef ps As ParseState, ByRef firstTok As Token) As Integer

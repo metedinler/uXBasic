@@ -19,8 +19,8 @@ EXPECTED = [
     "runtime_ext/uxclz/src/uxclz.cpp",
     "runtime_ext/uxclz/tests/uxclz_smoke.cpp",
     "libsx/uxclz/uxclz.bas",
-    "include/modules/uxclz.uxmh",
-    "include/modules/uxclazz.uxmh",
+    "include/modules/uxclz.uxbh",
+    "include/modules/uxclazz.uxbh",
     "docs/UXCLAZZ_UXBDLL_MIMARI_VE_KULLANIM_KILAVUZU_TR.md",
 ]
 

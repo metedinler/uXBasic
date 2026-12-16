@@ -21,7 +21,7 @@ Private Function UXBBuiltinTypeRuleMake(ByVal nameText As String, ByVal returnTy
 End Function
 
 Function UXBBuiltinTypeRuleCount() As Integer
-    Return 82
+    Return 119
 End Function
 
 Function UXBBuiltinTypeRuleAt(ByVal idx As Integer, ByRef r As UXBBuiltinTypeRule) As Integer
@@ -36,23 +36,29 @@ Function UXBBuiltinTypeRuleAt(ByVal idx As Integer, ByRef r As UXBBuiltinTypeRul
     Case 7: r = UXBBuiltinTypeRuleMake("INSTR", TYPE_I32, "STRING,STRING", "ALL")
     Case 8: r = UXBBuiltinTypeRuleMake("ASC", TYPE_I32, "STRING:1", "ALL")
     Case 9: r = UXBBuiltinTypeRuleMake("CHR", TYPE_STRING, "INT:1", "ALL")
-    Case 10: r = UXBBuiltinTypeRuleMake("ABS", TYPE_F64, "NUMERIC:1", "ALL")
-    Case 11: r = UXBBuiltinTypeRuleMake("SIN", TYPE_F64, "NUMERIC:1", "ALL")
-    Case 12: r = UXBBuiltinTypeRuleMake("COS", TYPE_F64, "NUMERIC:1", "ALL")
-    Case 13: r = UXBBuiltinTypeRuleMake("TAN", TYPE_F64, "NUMERIC:1", "ALL")
-    Case 14: r = UXBBuiltinTypeRuleMake("ATN", TYPE_F64, "NUMERIC:1", "ALL")
-    Case 15: r = UXBBuiltinTypeRuleMake("LOG", TYPE_F64, "NUMERIC:1", "ALL")
-    Case 16: r = UXBBuiltinTypeRuleMake("EXP", TYPE_F64, "NUMERIC:1", "ALL")
-    Case 17: r = UXBBuiltinTypeRuleMake("SQR", TYPE_F64, "NUMERIC:1", "ALL")
-    Case 18: r = UXBBuiltinTypeRuleMake("SQRT", TYPE_F64, "NUMERIC:1", "ALL")
+    ' S-739 (Mete 2026-11-08): the numeric functions refuse text too. NUMONLY:1 = exactly one argument that is not a STRING /
+    ' WSTRING (same check as NOTTEXT:1, read through UXBBuiltinArgPolicyRefusesText); only the error wording differs
+    ' ("takes a number" instead of "converts numbers"). Before this, NUMERIC:1 was never enforced and ABS("5") gave six different
+    ' answers on the six engines.
+    Case 10: r = UXBBuiltinTypeRuleMake("ABS", TYPE_F64, "NUMONLY:1", "ALL")
+    Case 11: r = UXBBuiltinTypeRuleMake("SIN", TYPE_F64, "NUMONLY:1", "ALL")
+    Case 12: r = UXBBuiltinTypeRuleMake("COS", TYPE_F64, "NUMONLY:1", "ALL")
+    Case 13: r = UXBBuiltinTypeRuleMake("TAN", TYPE_F64, "NUMONLY:1", "ALL")
+    Case 14: r = UXBBuiltinTypeRuleMake("ATN", TYPE_F64, "NUMONLY:1", "ALL")
+    Case 15: r = UXBBuiltinTypeRuleMake("LOG", TYPE_F64, "NUMONLY:1", "ALL")
+    Case 16: r = UXBBuiltinTypeRuleMake("EXP", TYPE_F64, "NUMONLY:1", "ALL")
+    Case 17: r = UXBBuiltinTypeRuleMake("SQR", TYPE_F64, "NUMONLY:1", "ALL")
+    Case 18: r = UXBBuiltinTypeRuleMake("SQRT", TYPE_F64, "NUMONLY:1", "ALL")
     Case 19: r = UXBBuiltinTypeRuleMake("RND", TYPE_F64, "OPTIONAL_SEED", "ALL")
     Case 20: r = UXBBuiltinTypeRuleMake("TIMER", TYPE_F64, "NOARGS", "ALL")
-    Case 21: r = UXBBuiltinTypeRuleMake("SGN", TYPE_I32, "NUMERIC:1", "ALL")
+    Case 21: r = UXBBuiltinTypeRuleMake("SGN", TYPE_I32, "NUMONLY:1", "ALL")
     Case 22: r = UXBBuiltinTypeRuleMake("INT", TYPE_I32, "NUMERIC:1", "ALL")
-    Case 23: r = UXBBuiltinTypeRuleMake("CINT", TYPE_I32, "ANY:1", "ALL")
-    Case 24: r = UXBBuiltinTypeRuleMake("CLNG", TYPE_I32, "ANY:1", "ALL")
-    Case 25: r = UXBBuiltinTypeRuleMake("CSNG", TYPE_F32, "ANY:1", "ALL")
-    Case 26: r = UXBBuiltinTypeRuleMake("CDBL", TYPE_F64, "ANY:1", "ALL")
+    ' S-738 (Mete 2026-11-06): the number conversions refuse text. NOTTEXT:1 = exactly one argument that is not a STRING /
+    ' WSTRING; the type pass (type_infer_expr.fbs, CALL_EXPR) reads this policy, so the error is one compile error on every engine.
+    Case 23: r = UXBBuiltinTypeRuleMake("CINT", TYPE_I32, "NOTTEXT:1", "ALL")
+    Case 24: r = UXBBuiltinTypeRuleMake("CLNG", TYPE_I32, "NOTTEXT:1", "ALL")
+    Case 25: r = UXBBuiltinTypeRuleMake("CSNG", TYPE_F32, "NOTTEXT:1", "ALL")
+    Case 26: r = UXBBuiltinTypeRuleMake("CDBL", TYPE_F64, "NOTTEXT:1", "ALL")
     Case 27: r = UXBBuiltinTypeRuleMake("LCASE", TYPE_STRING, "STRING:1", "ALL")
     Case 28: r = UXBBuiltinTypeRuleMake("UCASE", TYPE_STRING, "STRING:1", "ALL")
     Case 29: r = UXBBuiltinTypeRuleMake("TRIM", TYPE_STRING, "STRING:1", "ALL")
@@ -111,11 +117,58 @@ Function UXBBuiltinTypeRuleAt(ByVal idx As Integer, ByRef r As UXBBuiltinTypeRul
     ' S-508: FIX truncates toward zero and has the same static integer result
     ' contract as INT; leaving it out made the type pass classify FIX(...) as
     ' TYPE_OBJECT, so only direct PRINT could consume the value.
-    Case 77: r = UXBBuiltinTypeRuleMake("FIX", TYPE_I32, "NUMERIC:1", "ALL")
+    ' S-738: FIX is INT's registered sibling and INT already refuses text ("INT conversion requires a numeric ... operand"); FIX("5")
+    ' alone was accepted (AST/MIR/JS 5, x64 an address, WASM a handle number). NOTTEXT:1 puts it under the same refusal.
+    Case 77: r = UXBBuiltinTypeRuleMake("FIX", TYPE_I32, "NOTTEXT:1", "ALL")
     Case 78: r = UXBBuiltinTypeRuleMake("GETKEY", TYPE_I32, "NOARGS", "CONSOLE_RUNTIME")
     Case 79: r = UXBBuiltinTypeRuleMake("INKEY", TYPE_I32, "FLAGS[,STATE]", "CONSOLE_RUNTIME")
     Case 80: r = UXBBuiltinTypeRuleMake("CSRLIN", TYPE_I32, "NOARGS", "ALL")
     Case 81: r = UXBBuiltinTypeRuleMake("POS", TYPE_I32, "NOARGS", "ALL")
+    ' STRING(count, byte) is a parser/runtime builtin, not a user routine.
+    ' Giving it its real result type prevents EACH assignment checking from
+    ' treating the returned string as the generic OBJECT fallback.
+    Case 82: r = UXBBuiltinTypeRuleMake("STRING", TYPE_STRING, "ANY,ANY", "ALL")
+    ' TIP-P1b: IEEE class tests. BOOLEAN (-1/0). An integer operand is never NaN/Inf: ISNAN/ISINF 0, ISFINITE -1.
+    Case 83: r = UXBBuiltinTypeRuleMake("ISNAN", TYPE_BOOL, "NUMONLY:1", "ALL")
+    Case 84: r = UXBBuiltinTypeRuleMake("ISINF", TYPE_BOOL, "NUMONLY:1", "ALL")
+    Case 85: r = UXBBuiltinTypeRuleMake("ISFINITE", TYPE_BOOL, "NUMONLY:1", "ALL")
+    ' TIP-P2b: kullanici yuzeyi (semantic yardimciya cevirir; donus 1 argumanda T, 2/3 argumanda BOOLEAN)
+    Case 86: r = UXBBuiltinTypeRuleMake("VALI8", "I8", "PARSE:STRING[,OUT:I8[,OUT:I32]][,LAX]", "ALL")
+    Case 87: r = UXBBuiltinTypeRuleMake("VALU8", "U8", "PARSE:STRING[,OUT:U8[,OUT:I32]][,LAX]", "ALL")
+    Case 88: r = UXBBuiltinTypeRuleMake("VALI16", "I16", "PARSE:STRING[,OUT:I16[,OUT:I32]][,LAX]", "ALL")
+    Case 89: r = UXBBuiltinTypeRuleMake("VALU16", "U16", "PARSE:STRING[,OUT:U16[,OUT:I32]][,LAX]", "ALL")
+    Case 90: r = UXBBuiltinTypeRuleMake("VALI32", "I32", "PARSE:STRING[,OUT:I32[,OUT:I32]][,LAX]", "ALL")
+    Case 91: r = UXBBuiltinTypeRuleMake("VALU32", "U32", "PARSE:STRING[,OUT:U32[,OUT:I32]][,LAX]", "ALL")
+    Case 92: r = UXBBuiltinTypeRuleMake("VALI64", "I64", "PARSE:STRING[,OUT:I64[,OUT:I32]][,LAX]", "ALL")
+    Case 93: r = UXBBuiltinTypeRuleMake("VALU64", "U64", "PARSE:STRING[,OUT:U64[,OUT:I32]][,LAX]", "ALL")
+    Case 94: r = UXBBuiltinTypeRuleMake("VALF32", "F32", "PARSE:STRING[,OUT:F32[,OUT:I32]][,LAX]", "ALL")
+    Case 95: r = UXBBuiltinTypeRuleMake("VALF64", "F64", "PARSE:STRING[,OUT:F64[,OUT:I32]][,LAX]", "ALL")
+    ' TIP-P2b: ic yuzey (_UXB_ oneki; yalniz uretilmis yardimcilar cagirir)
+    Case 96: r = UXBBuiltinTypeRuleMake("_UXB_VAL_STATUS", "I32", "STRING,I32,I32", "ALL")
+    Case 97: r = UXBBuiltinTypeRuleMake("_UXB_VALI8_VALUE", "I8", "STRING,I32", "ALL")
+    Case 98: r = UXBBuiltinTypeRuleMake("_UXB_VALU8_VALUE", "U8", "STRING,I32", "ALL")
+    Case 99: r = UXBBuiltinTypeRuleMake("_UXB_VALI16_VALUE", "I16", "STRING,I32", "ALL")
+    Case 100: r = UXBBuiltinTypeRuleMake("_UXB_VALU16_VALUE", "U16", "STRING,I32", "ALL")
+    Case 101: r = UXBBuiltinTypeRuleMake("_UXB_VALI32_VALUE", "I32", "STRING,I32", "ALL")
+    Case 102: r = UXBBuiltinTypeRuleMake("_UXB_VALU32_VALUE", "U32", "STRING,I32", "ALL")
+    Case 103: r = UXBBuiltinTypeRuleMake("_UXB_VALI64_VALUE", "I64", "STRING,I32", "ALL")
+    Case 104: r = UXBBuiltinTypeRuleMake("_UXB_VALU64_VALUE", "U64", "STRING,I32", "ALL")
+    Case 105: r = UXBBuiltinTypeRuleMake("_UXB_VALF32_VALUE", "F32", "STRING,I32", "ALL")
+    Case 106: r = UXBBuiltinTypeRuleMake("_UXB_VALF64_VALUE", "F64", "STRING,I32", "ALL")
+    ' TIP-P3: TipN parse yuzeyi (semantic yardimciya cevirir; NAN/INF/-INF yazimini kabul eder)
+    Case 107: r = UXBBuiltinTypeRuleMake("VALI8N", "I8", "PARSE:STRING[,OUT:I8N[,OUT:I32]][,LAX]", "ALL")
+    Case 108: r = UXBBuiltinTypeRuleMake("VALU8N", "U8", "PARSE:STRING[,OUT:U8N[,OUT:I32]][,LAX]", "ALL")
+    Case 109: r = UXBBuiltinTypeRuleMake("VALI16N", "I16", "PARSE:STRING[,OUT:I16N[,OUT:I32]][,LAX]", "ALL")
+    Case 110: r = UXBBuiltinTypeRuleMake("VALU16N", "U16", "PARSE:STRING[,OUT:U16N[,OUT:I32]][,LAX]", "ALL")
+    Case 111: r = UXBBuiltinTypeRuleMake("VALI32N", "I32", "PARSE:STRING[,OUT:I32N[,OUT:I32]][,LAX]", "ALL")
+    Case 112: r = UXBBuiltinTypeRuleMake("VALU32N", "U32", "PARSE:STRING[,OUT:U32N[,OUT:I32]][,LAX]", "ALL")
+    Case 113: r = UXBBuiltinTypeRuleMake("VALI64N", "I64", "PARSE:STRING[,OUT:I64N[,OUT:I32]][,LAX]", "ALL")
+    Case 114: r = UXBBuiltinTypeRuleMake("VALU64N", "U64", "PARSE:STRING[,OUT:U64N[,OUT:I32]][,LAX]", "ALL")
+    ' R2-D035: default ROUND mode is ties-to-even on the numeric lane.
+    Case 115: r = UXBBuiltinTypeRuleMake("ROUND", TYPE_I32, "NUMONLY:1", "ALL")
+    Case 116: r = UXBBuiltinTypeRuleMake("CHAIN", "LIST", "LIST,...", "ALL")
+    Case 117: r = UXBBuiltinTypeRuleMake("ZIP", "LIST", "LIST,...", "ALL")
+    Case 118: r = UXBBuiltinTypeRuleMake("REF", "REF", "ARRAY:1", "NATIVE_RUNTIME")
     Case Else
         Return 0
     End Select
@@ -140,6 +193,14 @@ Function UXBBuiltinTypeRegistryReturnType(ByVal callName As String, ByRef return
     returnTypeOut = ""
     argPolicyOut = ""
     targetPolicyOut = ""
+    Return 0
+End Function
+
+' S-738 / S-739: 1 when the registry policy is "exactly one argument, and it must not be text" (NOTTEXT:1 for the number
+' conversions, NUMONLY:1 for the numeric functions). The type pass and the DIM-bound gate both ask this one question.
+Function UXBBuiltinArgPolicyRefusesText(ByVal argPolicy As String) As Integer
+    If argPolicy = "NOTTEXT:1" Then Return 1
+    If argPolicy = "NUMONLY:1" Then Return 1
     Return 0
 End Function
 

@@ -16,20 +16,28 @@ End Function
 
 ' FreeBASIC, VB tarzındaki "On Error Resume Next" soz dizimini kabul etmez.
 ' Bu nedenle IO islemleri kucuk guvenli yardimci fonksiyonlara alindi.
-Private Function UXBRuntimeTryOpenFile(ByVal pathText As String, ByVal modeText As String, ByRef fileNoOut As Integer, ByRef errText As String) As Integer
+Private Function UXBRuntimeTryOpenFile(ByVal pathText As String, ByVal modeText As String, ByRef fileNoOut As Integer, ByRef errText As String, ByVal requestedChannel As Integer = 0) As Integer
     errText = ""
-    fileNoOut = FreeFile
+    If requestedChannel > 0 Then
+        If requestedChannel < 1 Or requestedChannel > 255 Then
+            errText = "bad channel"
+            Return 0
+        End If
+        fileNoOut = requestedChannel
+    Else
+        fileNoOut = FreeFile
+    End If
 
     On Error GoTo _uxb_runtime_file_open_error
     Select Case UCase(Trim(modeText))
     Case "OUTPUT"
-        Open pathText For Output As #fileNoOut
+        If Open(pathText For Output As #fileNoOut) <> 0 Then GoTo _uxb_runtime_file_open_error
     Case "APPEND"
-        Open pathText For Append As #fileNoOut
+        If Open(pathText For Append As #fileNoOut) <> 0 Then GoTo _uxb_runtime_file_open_error
     Case "BINARY"
-        Open pathText For Binary As #fileNoOut
+        If Open(pathText For Binary As #fileNoOut) <> 0 Then GoTo _uxb_runtime_file_open_error
     Case Else
-        Open pathText For Input As #fileNoOut
+        If Open(pathText For Input As #fileNoOut) <> 0 Then GoTo _uxb_runtime_file_open_error
     End Select
     On Error GoTo 0
     Return 1
@@ -43,7 +51,7 @@ End Function
 Private Function UXBRuntimeTryDeleteFile(ByVal pathText As String, ByRef errText As String) As Integer
     errText = ""
     On Error GoTo _uxb_runtime_file_delete_error
-    Kill pathText
+    If Kill(pathText) <> 0 Then GoTo _uxb_runtime_file_delete_error
     On Error GoTo 0
     Return 1
 
@@ -58,9 +66,14 @@ Function UXBRuntimeFileDispatch(ByRef rt As UXBRuntimeContext, ByVal serviceId A
     Case RT_FILE_OPEN
         Dim pathText As String = UXBRuntimeArgText(args, 0)
         Dim modeText As String = UXBRuntimeFileMode(UXBRuntimeArgText(args, 1))
+        Dim requestedChannel As Integer = 0
+        If args.count >= 3 Then requestedChannel = CInt(UXBRuntimeArgInt(args, 2))
+        If requestedChannel < 0 Or requestedChannel > 255 Then
+            Return UXBRuntimeSetError(rt, 7001, "bad channel")
+        End If
         Dim f As Integer
         Dim errText As String
-        If UXBRuntimeTryOpenFile(pathText, modeText, f, errText) = 0 Then
+        If UXBRuntimeTryOpenFile(pathText, modeText, f, errText, requestedChannel) = 0 Then
             Return UXBRuntimeSetError(rt, UXB_RT_ERR_IO, errText)
         End If
         Dim hid As Integer = UXBRuntimeAllocHandle(rt, "FILE", pathText, f)

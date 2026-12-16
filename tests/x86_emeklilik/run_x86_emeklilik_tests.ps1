@@ -34,8 +34,16 @@ function Run([string[]]$arguments) {
 }
 
 function RunPwsh([string[]]$arguments) {
-    $lines = @(& pwsh -NoProfile @arguments 2>&1)
-    return [pscustomobject]@{ Code = $LASTEXITCODE; Text = ($lines | Out-String) }
+    $saved = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $lines = @(& pwsh -NoProfile @arguments 2>&1)
+        $code = $LASTEXITCODE
+    } catch {
+        $lines = @($_ | Out-String)
+        $code = if ($null -ne $LASTEXITCODE) { $LASTEXITCODE } else { 1 }
+    } finally { $ErrorActionPreference = $saved }
+    return [pscustomobject]@{ Code = $code; Text = ($lines | Out-String) }
 }
 
 function CheckCliRetired([string]$name, [string[]]$arguments) {

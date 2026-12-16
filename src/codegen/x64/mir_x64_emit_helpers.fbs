@@ -23,29 +23,34 @@ Function MIRX64NormalizeVarName(ByRef s As String) As String
     Return UCase(Trim(s))
 End Function
 
+' S-766: local slot number for a normalized name. The name index (see
+' MIRX64NameIndex) answers while it holds exactly localCount names; otherwise
+' the plain scan runs, as before.
+Private Function MIRX64LookupLocalName(ByRef cg As MIRX64Context, ByRef target As String) As Integer
+    Dim i As Integer
+    If cg.localIndex.count = cg.localCount Then
+        If MIRX64NameIndexGet(cg.localIndex, target, i) = 0 Then Return -1
+        If i >= 0 AndAlso i < cg.localCount AndAlso cg.locals(i).nameText = target Then Return i
+    End If
+    For i = 0 To cg.localCount - 1
+        If MIRX64NormalizeVarName(cg.locals(i).nameText) = target Then Return i
+    Next i
+    Return -1
+End Function
+
 Function MIRX64FindLocalOffset(ByRef cg As MIRX64Context, ByRef nameText As String, ByRef offsetOut As Integer) As Integer
     Dim As String target = MIRX64NormalizeVarName(nameText)
-    Dim i As Integer
-    For i = 0 To cg.localCount - 1
-        If MIRX64NormalizeVarName(cg.locals(i).nameText) = target Then
-            offsetOut = cg.locals(i).offset
-            Return 1
-        End If
-    Next
-    Return 0
+    Dim i As Integer = MIRX64LookupLocalName(cg, target)
+    If i < 0 Then Return 0
+    offsetOut = cg.locals(i).offset
+    Return 1
 End Function
 
 Function MIRX64FindLocalIndex(ByRef cg As MIRX64Context, ByRef nameText As String, ByRef indexOut As Integer) As Integer
     Dim As String target = MIRX64NormalizeVarName(nameText)
-    Dim i As Integer
-    For i = 0 To cg.localCount - 1
-        If MIRX64NormalizeVarName(cg.locals(i).nameText) = target Then
-            indexOut = i
-            Return 1
-        End If
-    Next i
-    indexOut = -1
-    Return 0
+    indexOut = MIRX64LookupLocalName(cg, target)
+    If indexOut < 0 Then Return 0
+    Return 1
 End Function
 
 ' True only for a local slot that holds a BYREF parameter's incoming pointer (see
@@ -80,13 +85,13 @@ Function MIRX64OperandIsString(ByRef cg As MIRX64Context, ByRef operandText As S
     If MIRX64FindLocalIndex(cg, operandText, idx) <> 0 Then
         slotType = UCase(Trim(cg.locals(idx).typeName))
         If Left(slotType, 5) = "TYPE_" Then slotType = Mid(slotType, 6)
-        If slotType = "STRING" Then Return 1
+        If slotType = "STRING" Or slotType = "WSTRING" Then Return 1
     End If
     Dim globalIdx As Integer
     If MIRX64FindGlobalSlot(cg, operandText, globalIdx) <> 0 Then
         slotType = UCase(Trim(cg.globals(globalIdx).typeName))
         If Left(slotType, 5) = "TYPE_" Then slotType = Mid(slotType, 6)
-        If slotType = "STRING" Then Return 1
+        If slotType = "STRING" Or slotType = "WSTRING" Then Return 1
     End If
     Return 0
 End Function
@@ -191,6 +196,7 @@ Function MIRX64EnsureLocalSlot(ByRef cg As MIRX64Context, ByRef nameText As Stri
 
     cg.localCount += 1
     cg.locals(idx).nameText = norm
+    MIRX64NameIndexPut cg.localIndex, norm, idx
     cg.locals(idx).sizeBytes = 8
     cg.locals(idx).typeName = "I64"
     cg.locals(idx).isFloatWide = 0

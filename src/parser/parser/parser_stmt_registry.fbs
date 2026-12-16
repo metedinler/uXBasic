@@ -50,6 +50,9 @@ Private Const STMT_HANDLER_LIBTYPE = 470
 
 Private Const STMT_HANDLER_INPUT = 500
 Private Const STMT_HANDLER_INPUTF = 501
+Private Const STMT_HANDLER_DATA = 502
+Private Const STMT_HANDLER_READ = 503
+Private Const STMT_HANDLER_RESTORE = 504
 Private Const STMT_HANDLER_OPEN = 510
 Private Const STMT_HANDLER_CLOSE = 520
 Private Const STMT_HANDLER_GET = 530
@@ -166,6 +169,9 @@ Private Sub InitStatementDispatchRegistry()
 
     AddStatementDispatchEntry "INPUT", STMT_HANDLER_INPUT, "", 0
     AddStatementDispatchEntry "INPUTF", STMT_HANDLER_INPUTF, "", 0
+    AddStatementDispatchEntry "DATA", STMT_HANDLER_DATA, "", 0
+    AddStatementDispatchEntry "READ", STMT_HANDLER_READ, "", 0
+    AddStatementDispatchEntry "RESTORE", STMT_HANDLER_RESTORE, "", 0
     AddStatementDispatchEntry "OPEN", STMT_HANDLER_OPEN, "", 0
     AddStatementDispatchEntry "CLOSE", STMT_HANDLER_CLOSE, "", 0
     AddStatementDispatchEntry "GET", STMT_HANDLER_GET, "", 0
@@ -285,6 +291,12 @@ Private Function DispatchIoStatementById(ByRef ps As ParseState, ByRef tk As Tok
         Return ParseInputStmt(ps, tk)
     Case STMT_HANDLER_INPUTF
         Return ParseInputfStmt(ps, tk)
+    Case STMT_HANDLER_DATA
+        Return ParseDataStmt(ps, tk)
+    Case STMT_HANDLER_READ
+        Return ParseReadStmt(ps, tk)
+    Case STMT_HANDLER_RESTORE
+        Return ParseRestoreStmt(ps, tk)
     Case STMT_HANDLER_OPEN
         Return ParseOpenStmt(ps, tk)
     Case STMT_HANDLER_CLOSE
@@ -778,7 +790,7 @@ Private Function ParseExpressionStatement(ByRef ps As ParseState, ByRef tk As To
     Return stNode
 End Function
 
-Function ParseSimpleStatement(ByRef ps As ParseState) As Integer
+Private Function ParseSimpleStatementCore(ByRef ps As ParseState) As Integer
     Dim tk As Token
     tk = CurToken(ps)
     ParserDiag ps, "[PDBG] ParseSimpleStatement tk.kind=" & tk.kind & " lexeme=" & tk.lexeme & " line=" & Str(tk.lineNo) & " col=" & Str(tk.colNo)
@@ -786,6 +798,38 @@ Function ParseSimpleStatement(ByRef ps As ParseState) As Integer
     Dim labelStmt As Integer
     labelStmt = TryParseLabelStatement(ps, tk)
     If labelStmt <> -2 Then Return labelStmt
+
+    ' TIP-P1b: unquoted numeric constants cannot be assignment targets. Without
+    ' this check NAN = value silently becomes an unused equality expression.
+    If tk.kind = "KEYWORD" Then
+        Dim constantKeyword As String = UCase(tk.lexeme)
+        If constantKeyword = "NAN" Or constantKeyword = "INF" Then
+            Dim constantNext As Token = LookToken(ps, 1)
+            If constantNext.kind = "OP" AndAlso IsExtendedAssignOp(constantNext.lexeme) <> 0 Then
+                ParserSetReservedNameError ps, tk, "assignment", "variable"
+                Return -1
+            End If
+        End If
+    End If
+
+    ' R2 D30-25 (A12): body-start clauses were consumed by ParseRoutineContractClauses;
+    ' a clause anywhere else is one named error on every engine (a call such as
+    ' requires(...) keeps its ordinary meaning).
+    Dim contractWord As String = ParserContractClauseWord(ps)
+    If contractWord <> "" AndAlso LookToken(ps, 1).lexeme <> "(" Then
+        If contractWord = "INVARIANT" Then
+            ps.lastError = "UXB_CONTRACT_INVARIANT_PLACEMENT: INVARIANT belongs to a CLASS/TYPE contract section, which this release does not accept (S-761); check the state with ASSERT inside the methods instead"
+        Else
+            ps.lastError = "UXB_CONTRACT_CLAUSE_POSITION: " & contractWord & " is accepted only on the opening lines of a free SUB/FUNCTION body, before any statement; contracts on CLASS/TYPE methods are outside this release (S-761)"
+        End If
+        Return -1
+    End If
+
+    ' TIP-P5: CHECK ... END CHECK (baglamsal; ayni satirda baska belirtec yoksa)
+    If tk.kind = "IDENT" AndAlso UCase(tk.lexeme) = "CHECK" Then
+        Dim checkNext As Token = LookToken(ps, 1)
+        If checkNext.kind = "EOL" Or checkNext.kind = "EOF" Or (checkNext.kind = "OP" And checkNext.lexeme = ":") Then Return ParseCheckBlock(ps, tk)
+    End If
 
     Dim kwStmt As Integer
     kwStmt = DispatchKeywordStatement(ps, tk)
@@ -800,4 +844,26 @@ Function ParseSimpleStatement(ByRef ps As ParseState) As Integer
     If identStmt <> -2 Then Return identStmt
 
     Return ParseExpressionStatement(ps, tk)
+End Function
+
+Function ParseSimpleStatement(ByRef ps As ParseState) As Integer
+    Dim firstToken As Token = CurToken(ps)
+    Dim firstCursor As Integer = ps.cursorIndex
+    Dim nodeIdx As Integer = ParseSimpleStatementCore(ps)
+    If nodeIdx < 0 Then Return nodeIdx
+    If UXBFileTypeHasRole(firstToken.sourceFile, UXB_FILE_HEADER) = 0 Then Return nodeIdx
+
+    Select Case UCase(ps.ast.nodes(nodeIdx).kind)
+    Case "DECLARE_SUB_STMT", "DECLARE_FUNCTION_STMT", "TYPE_STMT", "ENUM_STMT", "INTERFACE_STMT"
+        Return nodeIdx
+    Case "CLASS_STMT"
+        If UCase(Trim(ps.ast.nodes(nodeIdx).role)) = "FORWARD_DECL" Then Return nodeIdx
+    Case "CONST_STMT", "USING_STMT", "ALIAS_STMT", "NAMESPACE_STMT", "INCLUDE_STMT", "IMPORT_STMT"
+        Return nodeIdx
+    End Select
+    ' The parser has consumed a real statement. Re-anchor recovery and the
+    ' first diagnostic to its original header token, rather than the next line.
+    ps.cursorIndex = firstCursor
+    ps.lastError = "UXB_HEADER_SIDE_EFFECT_NOT_ALLOWED: " & ps.ast.nodes(nodeIdx).kind & " in " & firstToken.sourceFile & " [" & LTrim(Str(firstToken.lineNo)) & ":" & LTrim(Str(firstToken.colNo)) & "]; headers contain declarations; put executable bodies in .bas/.uxb"
+    Return -1
 End Function

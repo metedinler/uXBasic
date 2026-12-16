@@ -77,6 +77,8 @@ UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_task_spawn(void* thunk, const void* arg
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_task_fail_cstr(const char* message);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_task_fail_i64(int64_t value);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_task_cancel_point(void);
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_task_cancel_defer_enter(void);
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_task_cancel_defer_restore(int64_t depth);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_task_wait(int64_t handle);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_task_join(int64_t handle);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_task_result(int64_t handle);
@@ -101,6 +103,16 @@ UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_exc_active(void);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_exc_set_active(int64_t value);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_exc_set_value(int64_t bits, int64_t isString);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_exc_uncaught(int64_t inTask);
+/* S-732: CATCH __ERR_* ayrintilari (alan numaralari src/mir/mir_exc_fields.fbs). */
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_exc_info_set(int64_t field, int64_t bits, int64_t isText);
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_exc_info_get(int64_t field);
+UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_exc_info_get_text(int64_t field);
+/* S-734(b): FINALLY girisinde bekleyen istisnanin DEGERI saklanir (tanitici doner), cikista geri yuklenir. */
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_exc_value_save(void);
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_exc_value_save_into(const void* ownerSlot);
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_exc_value_mark(void);
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_exc_value_discard_to(int64_t mark);
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_exc_value_restore(int64_t handle);
 /* S-163: RND/RANDOMIZE, AST/MIR ile ayni uretec, gorev basina durum. */
 UXB_RT_API double UXB_RT_CDECL __uxb_rt_rnd_f64(int64_t hasArg, double arg);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_randomize_seed(int64_t hasSeed, int64_t seed);
@@ -200,6 +212,11 @@ UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_pow_i64(int64_t left, int64_t right);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_assert_i64(int64_t condition);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_host_call(const char* name);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_host_call4(const char* name, int64_t a, int64_t b, int64_t c);
+// DATA/READ/RESTORE stream used by native x64 lowering.
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_data_append(const char* label, int64_t value);
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_data_read(void);
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_data_restore(const char* label);
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_iter_field(int64_t offset, int64_t width);
 
 // S-019 native LIST/DICT/SET collections. Handle: 0 = invalid, positive =
 // (slot index + 1); handles are never reused/freed (matches the language's

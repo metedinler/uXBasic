@@ -7,6 +7,23 @@ Declare Function LoadLibraryA Lib "kernel32" Alias "LoadLibraryA" (ByVal lpLibFi
 Declare Function GetProcAddress Lib "kernel32" Alias "GetProcAddress" (ByVal hModule As Any Ptr, ByVal lpProcName As ZString Ptr) As Any Ptr
 Declare Function FreeLibrary Lib "kernel32" Alias "FreeLibrary" (ByVal hLibModule As Any Ptr) As Long
 #endif
+' LoadLibraryA("bin\uxb_runtime.dll") DLL'i bulur ama BAGIMLILIKLARINI (libstdc++-6, libgcc_s_seh-1, libwinpthread-1,
+' libtbb12, libuv-1) yalniz exe dizini/sistem/calisma dizini/PATH'te arar; hepsi DLL'in yanindayken yukleme basarisiz
+' oluyor ve yorumlayici sessizce yerel olmayan yola dusuyordu. LOAD_WITH_ALTERED_SEARCH_PATH (mutlak yolla) bagimliliklari
+' DLL'in kendi dizininde de arar; ayri bir Set/AddDllDirectory surec durumu degistirmez.
+Declare Function UXBRtLoadLibraryExA Lib "kernel32" Alias "LoadLibraryExA" (ByVal lpLibFileName As ZString Ptr, ByVal hFile As Any Ptr, ByVal dwFlags As ULong) As Any Ptr
+Const UXB_LOAD_WITH_ALTERED_SEARCH_PATH As ULong = &h8
+
+Private Function UXBNativeRuntimeAbsPath(ByRef p As String) As String
+    Dim t As String = Trim(p)
+    If t = "" Then Return t
+    If Mid(t, 2, 1) = ":" Or Left(t, 2) = "\\" Or Left(t, 1) = "\" Or Left(t, 1) = "/" Then Return t
+    If InStr(t, "\") = 0 And InStr(t, "/") = 0 Then Return t   ' ciplak ad: standart arama sirasi
+    If Left(t, 2) = ".\" Or Left(t, 2) = "./" Then t = Mid(t, 3)
+    Dim d As String = CurDir
+    If Right(d, 1) = "\" Then Return d & t
+    Return d & "\" & t
+End Function
 
 Private Function UXBNativeRuntimeResolve(ByVal hModule As Any Ptr, ByVal symbolName As String) As Any Ptr
     If hModule = 0 Then Return 0
@@ -56,8 +73,14 @@ Function UXBNativeRuntimeLoad(ByRef rt As UXBNativeRuntime, ByVal dllPath As Str
     UXBNativeRuntimeReset rt
     rt.dllPath=Trim(dllPath)
     If rt.dllPath="" Then Return 0
-    rt.hModule=LoadLibraryA(StrPtr(rt.dllPath))
-    If rt.hModule=0 Then rt.lastError="LoadLibraryA failed: " & rt.dllPath: Return 0
+    Dim absPath As String = UXBNativeRuntimeAbsPath(rt.dllPath)
+    If absPath <> rt.dllPath Or InStr(absPath, ":") > 0 Then
+        If Dir(absPath) = "" Then rt.lastError="uxb_runtime.dll not found: " & absPath: Return 0
+        rt.hModule=UXBRtLoadLibraryExA(StrPtr(absPath), 0, UXB_LOAD_WITH_ALTERED_SEARCH_PATH)
+    Else
+        rt.hModule=LoadLibraryA(StrPtr(rt.dllPath))
+    End If
+    If rt.hModule=0 Then rt.lastError="LoadLibraryExA failed (DLL or one of its dependencies): " & absPath: Return 0
     If UXBNativeRuntimeResolveAll(rt)=0 Then
         rt.lastError="uxb_runtime.dll mandatory C ABI export missing"
         FreeLibrary rt.hModule: rt.hModule=0: UXBNativeRuntimeResetSymbols rt: Return 0

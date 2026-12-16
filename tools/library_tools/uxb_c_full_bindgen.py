@@ -1057,7 +1057,7 @@ def emit_module(
     lines = [
         f"' Generated complete raw C API for {manifest['name']}.",
         "' Do not edit manually; regenerate from installed public headers.",
-        'INCLUDE "include/modules/uxcapi.uxmh"',
+        'INCLUDE "include/modules/uxcapi.uxbh"',
         "",
         f"NAMESPACE {namespace}",
         "",
@@ -1184,7 +1184,7 @@ def main() -> int:
     module_path.parent.mkdir(parents=True, exist_ok=True)
     module_path.write_text(module_text, encoding="utf-8")
 
-    include_path = root / "include" / "modules" / f"{manifest['name']}.uxmh"
+    include_path = root / "include" / "modules" / f"{manifest['name']}.uxbh"
     include_path.parent.mkdir(parents=True, exist_ok=True)
     include_lines = [
         f'INCLUDE "libsx/{manifest["name"]}/{manifest["name"]}.bas"',

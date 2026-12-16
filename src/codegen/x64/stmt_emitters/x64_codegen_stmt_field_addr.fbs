@@ -47,6 +47,29 @@ Private Function X64BuildFieldPath(ByRef ps As ParseState, ByVal nodeIdx As Inte
     Return IIf(rootNameOut <> "" And pathOut <> "", 1, 0)
 End Function
 
+Declare Function X64FindClassMemberNode(ByRef ps As ParseState, ByVal classNode As Integer, ByRef memberNameRaw As String, ByRef memberNodeOut As Integer) As Integer
+Declare Function X64FieldNodeTypeName(ByRef ps As ParseState, ByVal fieldNode As Integer, ByRef typeOut As String) As Integer
+
+' S-231: STATIC sinif uyesi nesne bellegi icinde degil; sinif basina tek bir global hucrededir. TypeLayout STATIC
+' uyeleri yerlesime koymaz (dogru), bu yuzden `Sinif.uye` / `nesne.uye` yolu burada ayrilir. Yalniz tek parcali yol.
+Private Function X64ClassStaticFieldNode(ByRef ps As ParseState, ByRef classNameRaw As String, ByRef fieldNameRaw As String) As Integer
+    Dim classNode As Integer = X64FindClassDeclNode(ps, classNameRaw)
+    If classNode = -1 Then Return -1
+    Dim fieldNode As Integer
+    If X64FindClassMemberNode(ps, classNode, fieldNameRaw, fieldNode) = 0 Then Return -1
+    If X64Upper(ps.ast.nodes(fieldNode).kind) <> "CLASS_FIELD" Then Return -1
+    Dim ch As Integer = ps.ast.nodes(fieldNode).firstChild
+    Do While ch <> -1
+        If X64Upper(Trim(ps.ast.nodes(ch).kind)) = "CLASS_FIELD_FLAG" AndAlso X64Upper(Trim(ps.ast.nodes(ch).value)) = "STATIC" Then Return fieldNode
+        ch = ps.ast.nodes(ch).nextSibling
+    Loop
+    Return -1
+End Function
+
+Private Function X64ClassStaticFieldLabel(ByRef cg As X64CodegenContext, ByRef classNameRaw As String, ByRef fieldNameRaw As String, ByVal byteSize As Integer) As String
+    Return X64EnsureGlobalSymbol(cg, "__STATIC_" & X64Upper(Trim(classNameRaw)) & "_" & X64Upper(Trim(fieldNameRaw)), 1, IIf(byteSize > 8, byteSize, 8))
+End Function
+
 Private Function X64ResolveFieldInfo(ByRef ps As ParseState, ByVal fieldNode As Integer, ByRef cg As X64CodegenContext, ByRef rootNameOut As String, ByRef pathTextOut As String, ByRef rootNodeOut As Integer, ByRef rootTypeOut As String, ByRef fieldOffsetOut As Integer, ByRef fieldTypeOut As String, ByRef fieldSizeOut As Integer, ByRef errText As String) As Integer
     rootNameOut = ""
     pathTextOut = ""
@@ -118,6 +141,27 @@ Private Function X64ResolveFieldInfo(ByRef ps As ParseState, ByVal fieldNode As 
         If X64BuildFieldPath(ps, fieldNode, rootNameOut, pathTextOut, rootNodeOut) = 0 Then
             errText = "x64-codegen: invalid field expression"
             Return 0
+        End If
+    End If
+
+    ' S-231: `Sinif.uye` (kok SINIF adi, degisken degil) -> STATIC hucre. rootNodeOut = -2 isaretidir.
+    If rootNodeOut <> -1 AndAlso InStr(pathTextOut, ".") = 0 AndAlso InStr(pathTextOut, "(") = 0 Then
+        Dim staticRootType As String = ""
+        If X64FindDeclaredTypeName(ps, rootNameOut, staticRootType) = 0 AndAlso X64TryGetVarType(cg, rootNameOut, staticRootType) = 0 Then staticRootType = rootNameOut
+        If Right(staticRootType, 2) <> "[]" Then
+            Dim staticFieldNode As Integer = X64ClassStaticFieldNode(ps, staticRootType, pathTextOut)
+            If staticFieldNode <> -1 Then
+                If X64FieldNodeTypeName(ps, staticFieldNode, fieldTypeOut) = 0 Then
+                    errText = "x64-codegen: static field type missing " & staticRootType & "." & pathTextOut
+                    Return 0
+                End If
+                rootTypeOut = X64Upper(Trim(staticRootType))
+                fieldSizeOut = X64GetElemBytesForType(ps, fieldTypeOut)
+                If fieldSizeOut <= 0 Then fieldSizeOut = 8
+                fieldOffsetOut = 0
+                rootNodeOut = -2
+                Return 1
+            End If
         End If
     End If
 
@@ -574,6 +618,11 @@ Private Function X64EmitAddrOfFieldExpr(ByRef ps As ParseState, ByVal fieldNode 
 
     If X64ResolveFieldInfo(ps, fieldNode, cg, rootName, pathText, rootNode, rootType, fieldOffset, fieldTypeOut, fieldSizeOut, errText) = 0 Then
         Return 0
+    End If
+
+    If rootNode = -2 Then
+        X64EmitText cg, "    lea rax, [rel " & X64ClassStaticFieldLabel(cg, rootType, pathText, fieldSizeOut) & "]"
+        Return 1
     End If
 
     Dim indexedRootName As String

@@ -67,7 +67,7 @@ Private Sub UXBSemanticToCanonicalMIRAddFunction(ByRef r As UXBSemanticToCanonic
         ReDim Preserve r.functions(idx)
     End If
     r.functions(idx).name = fn.name
-    r.functions(idx).returnType = "TYPE_INFERRED"
+    r.functions(idx).returnType = fn.returnType
     r.functions(idx).blockCount = fn.blockCount
     r.functions(idx).paramCount = fn.paramVarCount
     r.functions(idx).localCount = fn.localVarCount
@@ -111,6 +111,27 @@ Private Function UXBSemanticMIROperandTypeGuess(ByRef operandText As String) As 
     Next i
     If numericOk <> 0 Then Return UXB_MIR_TYPE_I64
     Return UXB_MIR_TYPE_INFERRED
+End Function
+
+' Preserve the semantic declaration for operands whose canonical carrier is
+' intentionally lossy (PTR TO T -> TYPE_PTR, REF TO T -> TYPE_RUNTIME).
+Private Function UXBSemanticMIRDeclaredOperandType(ByRef src As MIRModule, ByVal fnIdx As Integer, ByRef operandText As String) As String
+    Dim key As String = UCase(Trim(operandText))
+    If key = "" Then Return ""
+    If Left(key, 7) = "@BYREF@" Then key = Mid(key, 8)
+    Dim i As Integer
+    For i = 0 To src.globalVarCount - 1
+        If UCase(Trim(src.globalVars(i))) = key Then Return UCase(Trim(src.globalVarTypes(i)))
+    Next i
+    If fnIdx >= 0 And fnIdx < src.functionCount Then
+        For i = 0 To src.functions(fnIdx).localVarCount - 1
+            If UCase(Trim(src.functions(fnIdx).localVars(i))) = key Then Return UCase(Trim(src.functions(fnIdx).localVarTypes(i)))
+        Next i
+        For i = 0 To src.functions(fnIdx).paramVarCount - 1
+            If UCase(Trim(src.functions(fnIdx).paramVars(i))) = key Then Return UCase(Trim(src.functions(fnIdx).paramVarTypes(i)))
+        Next i
+    End If
+    Return ""
 End Function
 
 Private Function UXBSemanticMIRInstructionMetaOk(ByRef inst As MIRIRInstruction) As Integer
@@ -316,7 +337,7 @@ Private Function UXBSemanticCanonicalMIRObjectContractOk(ByRef outInst As UXBMIR
     Return 1
 End Function
 
-Private Function UXBSemanticMIRInstructionToCanonical(ByRef src As MIRModule, ByRef inst As MIRIRInstruction, ByRef outInst As UXBMIRInstructionRecord, ByRef errText As String) As Integer
+Private Function UXBSemanticMIRInstructionToCanonical(ByRef src As MIRModule, ByVal fnIdx As Integer, ByRef inst As MIRIRInstruction, ByRef outInst As UXBMIRInstructionRecord, ByRef errText As String) As Integer
     errText = ""
     Dim op As String
     op = UXBMIRStep4CanonicalOpcode(inst.opcode)
@@ -327,16 +348,26 @@ Private Function UXBSemanticMIRInstructionToCanonical(ByRef src As MIRModule, By
         End If
     End If
 
+    Dim declaredResultType As String
+    declaredResultType = Trim(inst.resultType)
+    If declaredResultType = "" Then declaredResultType = UXBMIRStep4OpcodeResultType(op)
     Dim canonicalResultType As String
-    canonicalResultType = Trim(inst.resultType)
-    If canonicalResultType = "" Then canonicalResultType = UXBMIRStep4OpcodeResultType(op)
+    canonicalResultType = declaredResultType
     canonicalResultType = UXBSemanticMIRExecutionType(src, canonicalResultType)
     outInst = UXBMIRInstructionMake(op, inst.result, canonicalResultType, inst.operandCount)
+    ' Keep the declared semantic type beside the execution carrier. Some
+    ' prefixed named tags (for example TYPE_Point) map to TYPE_OBJECT, while
+    ' bare tags (Point/TPoint) can retain their extension-name carrier. Erasing
+    ' the source spelling would prevent later layout/hidden-slot lowering from
+    ' recovering the exact aggregate contract. resultType remains the existing
+    ' execution carrier; this metadata does not change CLASS runtime behavior.
+    outInst.declaredResultType = declaredResultType
     Dim i As Integer
     For i = 0 To inst.operandCount - 1
         If i >= 0 And i <= 15 Then
             outInst.operands(i) = inst.operands(i)
             outInst.operandTypes(i) = UXBSemanticMIROperandTypeGuess(inst.operands(i))
+            outInst.declaredOperandTypes(i) = UXBSemanticMIRDeclaredOperandType(src, fnIdx, inst.operands(i))
         End If
     Next i
     outInst.blockId = inst.blockId
@@ -702,7 +733,7 @@ Function UXBSemanticMIRToCanonicalMIR(ByRef src As MIRModule, ByRef r As UXBSema
                 Dim canonical As UXBMIRInstructionRecord
                 Dim instErr As String
                 canonical.mirInstructionId = ii
-                If UXBSemanticMIRInstructionToCanonical(src, src.functions(fi).blocks(bi).instructions(ii), canonical, instErr) = 0 Then
+                If UXBSemanticMIRInstructionToCanonical(src, fi, src.functions(fi).blocks(bi).instructions(ii), canonical, instErr) = 0 Then
                     r.invalidInstructionCount += 1
                     r.diagnosticsText &= "fn=" & src.functions(fi).name & " block=" & LTrim(Str(src.functions(fi).blocks(bi).id)) & " inst=" & LTrim(Str(ii)) & ": " & instErr & Chr(10)
                     If strictVerify <> 0 Then
@@ -758,6 +789,18 @@ Function UXBSemanticCanonicalMIRBridgeToJson(ByRef r As UXBSemanticToCanonicalMI
     j &= "  " & q & "module" & q & ": " & q & UXBMIRStep4JsonEscape(r.moduleRecord.name) & q & "," & Chr(10)
     j &= "  " & q & "verify_status" & q & ": " & q & UXBMIRStep4JsonEscape(r.verifyStatus) & q & "," & Chr(10)
     j &= "  " & q & "function_count" & q & ": " & LTrim(Str(r.functionCount)) & "," & Chr(10)
+    j &= "  " & q & "functions" & q & ": [" & Chr(10)
+    Dim fi As Integer
+    For fi = 0 To r.functionCount - 1
+        If fi > 0 Then j &= "," & Chr(10)
+        j &= "    {" & q & "name" & q & ": " & q & UXBMIRStep4JsonEscape(r.functions(fi).name) & q
+        j &= ", " & q & "return_type" & q & ": " & q & UXBMIRStep4JsonEscape(r.functions(fi).returnType) & q
+        j &= ", " & q & "block_count" & q & ": " & LTrim(Str(r.functions(fi).blockCount))
+        j &= ", " & q & "parameter_count" & q & ": " & LTrim(Str(r.functions(fi).paramCount))
+        j &= ", " & q & "local_count" & q & ": " & LTrim(Str(r.functions(fi).localCount)) & "}"
+    Next fi
+    If r.functionCount > 0 Then j &= Chr(10)
+    j &= "  ]," & Chr(10)
     j &= "  " & q & "block_count" & q & ": " & LTrim(Str(r.blockCount)) & "," & Chr(10)
     j &= "  " & q & "instruction_count" & q & ": " & LTrim(Str(r.instructionCount)) & "," & Chr(10)
     j &= "  " & q & "invalid_instruction_count" & q & ": " & LTrim(Str(r.invalidInstructionCount)) & "," & Chr(10)

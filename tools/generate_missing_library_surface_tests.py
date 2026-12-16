@@ -58,7 +58,7 @@ def main() -> int:
             continue
         source = ROOT / coverage["source"]
         decls = declarations(source)
-        include = ROOT / "include/modules" / f"{library}.uxmh"
+        include = ROOT / "include/modules" / f"{library}.uxbh"
         if not include.exists():
             # Some wrappers are distributed directly under libsx.
             include_text = source.relative_to(ROOT).as_posix()
@@ -67,7 +67,7 @@ def main() -> int:
 
         include_lines: list[str] = []
         if library == "uxaimath":
-            include_lines.append('INCLUDE "include/modules/uxtensor.uxmh"')
+            include_lines.append('INCLUDE "include/modules/uxtensor.uxbh"')
         include_lines.append(f'INCLUDE "{include_text}"')
         lines = [
             *include_lines,

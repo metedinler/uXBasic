@@ -11,6 +11,7 @@
 ' before any program statement (including an in-program VIRTUAL) runs.
 #include once "../common/step_budget.fbs"
 Dim Shared gUxbCliVirtualArg As String
+Dim Shared gExecCurrentParseState As ParseState Ptr
 
 Type ExecResolvedField
     address As UInteger
@@ -22,8 +23,10 @@ Type ExecResolvedField
 End Type
 Declare Function ExecReadResolvedFieldValue(ByRef ps As ParseState, ByRef es As ExecState, ByRef fieldRef As ExecResolvedField, ByRef valueOut As ExecValue, ByRef errText As String) As Integer
 Declare Function ExecWriteResolvedFieldValue(ByRef ps As ParseState, ByRef es As ExecState, ByRef fieldRef As ExecResolvedField, ByRef valueIn As ExecValue, ByRef errText As String) As Integer
+Declare Function ExecTryResolveInlineFieldArray(ByRef ps As ParseState, ByRef es As ExecState, ByVal nodeIdx As Integer, ByRef fieldRefOut As ExecResolvedField, ByRef errText As String) As Integer
 
 Declare Function ExecEvalExpression(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef es As ExecState, ByRef result As ExecValue, ByRef errText As String) As Integer
+Declare Function ExecCrtPow Cdecl Alias "pow" (ByVal baseValue As Double, ByVal exponentValue As Double) As Double
 Declare Function ExecPrepareExpressionCalls(ByRef ps As ParseState, ByRef es As ExecState, ByVal nodeIdx As Integer, ByRef firstSnapshot As Integer, ByRef errText As String) As Integer
 Declare Sub ExecReleaseArgumentSnapshots(ByRef es As ExecState, ByVal first As Integer)
 Declare Function ExecEvalCall(ByRef ps As ParseState, ByRef es As ExecState, ByVal callNameRaw As String, ByVal callNodeIdx As Integer, ByVal expectValue As Integer, ByRef valueOut As Integer, ByRef errText As String) As Integer
@@ -57,6 +60,10 @@ Declare Function ExecRunLockStmt(ByRef ps As ParseState, ByRef es As ExecState, 
 Declare Function ExecRunUnsafeStmt(ByRef ps As ParseState, ByRef es As ExecState, ByVal stmtIdx As Integer, ByRef errText As String) As Integer
 #include once "../common/uxb_rng.fbs"
 #include once "../common/uxb_clock.fbs"
+#include once "../common/uxb_val_text.fbs"
+#include once "../common/uxb_text_instr.fbs"
+#include once "../common/uxb_parse_num.fbs"
+#include once "../common/uxb_parse_family.fbs"
 Declare Function ExecCurrentTaskKey() As Integer
 Declare Function ExecInvokeAtomicMember(ByRef ps As ParseState, ByRef es As ExecState, ByVal recvIdx As Integer, ByRef methodName As String, ByVal callNodeIdx As Integer, ByRef valueOut As ExecValue, ByRef errText As String) As Integer
 Declare Function ExecLockCheckStmtAccess(ByRef ps As ParseState, ByRef es As ExecState, ByVal stmtIdx As Integer, ByRef errText As String) As Integer
@@ -331,7 +338,7 @@ Private Function MIRExecute(ByRef mir As MIREvaluator, ByRef es As ExecState, By
 End Function
 
 Private Sub ExecInitZeroValue(ByRef outValue As ExecValue)
-    outValue.valueType = "INTEGER"
+    outValue.valueType = EXEC_VT_INTEGER
     outValue.intValue = 0
     outValue.floatValue = 0
     outValue.stringValue = ""
@@ -344,10 +351,10 @@ Private Function ExecFieldZeroValue(ByRef fieldTypeRaw As String) As ExecValue
     Dim fieldType As String
     fieldType = UCase(Trim(fieldTypeRaw))
     If fieldType = "STRING" Or fieldType = "STRPTR" Then
-        result.valueType = "STRING"
+        result.valueType = EXEC_VT_STRING
         result.stringValue = ""
     ElseIf fieldType = "F32" Or fieldType = "F64" Or fieldType = "F80" Or fieldType = "SINGLE" Or fieldType = "DOUBLE" Then
-        result.valueType = "FLOAT"
+        result.valueType = EXEC_VT_FLOAT
         result.floatValue = 0
     End If
 
@@ -442,7 +449,7 @@ Function ExecEvalCONST(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef e
     For declPos = 0 To declCount - 1
         Dim declNode As Integer
         declNode = ExecChildAt(ps, nodeIdx, declPos)
-        If declNode = -1 Or UCase(ps.ast.nodes(declNode).kind) <> "CONST_DECL" Then
+        If declNode = -1 OrElse UCase(ps.ast.nodes(declNode).kind) <> "CONST_DECL" Then
             errText = "CONST: Geçersiz sabit bildirimi"
             Return 0
         End If
@@ -587,7 +594,7 @@ Function ExecEvalDIM(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef es 
                     errText = "DIM: empty array bounds"
                     Return 0
                 End If
-                varValue.valueType = "ARRAY"
+                varValue.valueType = EXEC_VT_ARRAY
                 ExecSetVarValue es, varName, varValue
                 If es.variableStorageError <> "" Then errText = es.variableStorageError: Return 0
                 ExecSetVarDeclMeta es, varName, declType, 1, 1, 0, -1, 0
@@ -655,7 +662,7 @@ Function ExecEvalDIM(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef es 
                 Return 0
             End If
 
-            varValue.valueType = "ARRAY"
+            varValue.valueType = EXEC_VT_ARRAY
             ExecSetVarValue es, varName, varValue
             If es.variableStorageError <> "" Then
                 errText = es.variableStorageError
@@ -879,7 +886,7 @@ Function ExecEvalREDIM(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef e
             Return 0
         End If
 
-        If ExecVarAt(es, varIdx).isArray = 0 Or ExecVarAt(es, varIdx).value.valueType <> "ARRAY" Then
+        If ExecVarAt(es, varIdx).isArray = 0 Or ExecVarAt(es, varIdx).value.valueType <> EXEC_VT_ARRAY Then
             errText = "REDIM: target is not array " & varName
             Return 0
         End If
@@ -985,7 +992,7 @@ Function ExecEvalREDIM(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef e
 
         Dim newValue As ExecValue
         ExecValueInit newValue
-        newValue.valueType = "ARRAY"
+        newValue.valueType = EXEC_VT_ARRAY
 
         ExecVarAt(es, varIdx).value = newValue
         If ExecArrayResizeVar(es, varName, firstLower, firstUpper, preserveMode) = 0 Then
@@ -995,6 +1002,23 @@ Function ExecEvalREDIM(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef e
         ExecSetVarDeclMeta es, varName, redimType, 1, dimCount, firstLower, firstUpper, totalBytes
     Next declPos
 
+    Return 1
+End Function
+
+' ERASE(array) releases backing storage but keeps the declaration/array slot
+' so any REF created before the release becomes a stale generation.
+Private Function ExecEvalERASE(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef es As ExecState, ByRef errText As String) As Integer
+    Dim argNode As Integer = ExecChildAt(ps, nodeIdx, 0)
+    If argNode < 0 Or argNode >= ps.ast.count Then errText = "ERASE: array identifier required": Return 0
+    Dim k As String = UCase(Trim(ps.ast.nodes(argNode).kind))
+    If k <> "IDENT" And k <> "KEYWORD_REF" Then errText = "ERASE: array identifier required": Return 0
+    Dim varName As String = Trim(ps.ast.nodes(argNode).value)
+    Dim varIdx As Integer = ExecFindVar(es, varName)
+    If varIdx < 0 Then errText = "ERASE: variable not declared " & varName: Return 0
+    If ExecVarAt(es, varIdx).isArray = 0 Then errText = "ERASE: target is not array " & varName: Return 0
+    If ExecArrayEraseVar(es, varName) = 0 Then errText = "ERASE: array storage release failed": Return 0
+    ExecValueSetInteger gExecLastCallValueEx, 0
+    gExecLastCallValueExValid = 1
     Return 1
 End Function
 
@@ -1453,14 +1477,127 @@ Private Function ExecResolveOperatorRoutineInHierarchy(ByRef ps As ParseState, B
     Return 0
 End Function
 
+' Dugum-basi statik olgu bellegi (AST yurutme boyunca degismez; ExecRunMemoryProgram basinda ExecNodeMemoReset ile
+' ps.ast.count boyutunda bir kez ayrilir ve sifirlanir -- calisma sirasinda ayirma yok).
+' gExecFieldKindMemo: 0 = bilinmiyor, 1 = siradan alan (ad-alani sabiti/enum uyesi DEGIL), 2 = ad-alani sabiti, 3 = enum uyesi.
+' Eskiden her `a(i).x` okumasi ad-alani sabiti aramasi + BUTUN AST uzerinde ENUM_STMT taramasi (dugum sayisi kadar
+' UCase/Trim metin karsilastirmasi) yapiyordu; profilde AST suresinin baskin payi.
+Dim Shared gExecFieldKindMemo(Any) As Byte
+' gExecFieldRes*: TYPE kokunun alan yolu cozumu (ofset/tur/boyut) ve dizi ogesi boyutu. Anahtar = (kok turu, yol)
+' metni; dugum basina tek giris, eslesmezse yeniden cozulur (sinif/calisma-zamani turu degisebilen kokler dogal olarak
+' dogrulanir). TypeLayoutResolvePath/TypeLayoutSizeOf'un ad tabanli taramalari her erisimde yinelenmiyor.
+Dim Shared gExecFieldResRoot(Any) As String
+Dim Shared gExecFieldResPath(Any) As String
+Dim Shared gExecFieldResType(Any) As String
+Dim Shared gExecFieldResOff(Any) As Integer
+Dim Shared gExecFieldResSize(Any) As Integer
+Dim Shared gExecFieldResElemRoot(Any) As String
+Dim Shared gExecFieldResElemSize(Any) As Integer
+Dim Shared gExecNodeMemoSize As Integer = -1
+' Boru (`x |> F`) hedefinin sentetik CALL_EXPR(F, IDENT __UXB_PIPE_TMP) dugumu. Eskiden HER boru cagrisinda iki yeni AST
+' dugumu ayriliyordu: dongude sinirsiz havuz buyumesi ve havuz yeniden ayrilinca (ReDim Preserve) ust cercevelerdeki dugum
+' isaretcilerinin gecersizlesmesi. Artik program basinda (yurutme oncesi) her boru hedefi icin bir kez kurulur; yurutme
+' sirasinda AST havuzu degismez -> calisma zamani dugum isaretcileri (@ps.ast.nodes(i)) guvenlidir.
+Dim Shared gExecPipeCallMemo(Any) As Integer
+' gExecBinWideMemo: dar (host Integer) degerlendiricideki BINARY dugumunun genis degerlendiriciye devri statik bir
+' karardir (U32/I64/U64/float/string/ROL-ROR; hepsi typeName/tur cikarimi/dugum turu). 0 = bilinmiyor, 1 = dar, 2 = genis.
+' Eskiden her degerlendirmede UXBStep3InferExprType (AST yurumesi) iki kez + bir dizi metin turu yuklemi calisiyordu.
+Dim Shared gExecBinWideMemo(Any) As Byte
+' gExecStmtRouteMemo: deyimi isleyen alt dagitici (1 decl, 2 tail, 3 flow, 4 io, 5 memcore, 6 slot). Alt dagiticilar
+' -2'yi yalniz dugum TURUNE gore dondurur; eskiden her deyim 6 dagiticinin UCase(kind) + metin Select zincirinden geciyordu.
+Dim Shared gExecStmtRouteMemo(Any) As Byte
+' gExecBinNoOvlMemo: 1 = bu BINARY icin islec asiri yuklemesi olanaksiz (islec kurallari yok ya da sol isleneninin statik
+' turu yerlesik olcekli tur: sinif alicisi olamaz). Eskiden her ikili islemde soneki metinle kurup alici turunu cozuyordu.
+Dim Shared gExecBinNoOvlMemo(Any) As Byte
+' gExecInferMemo*: calisma zamanindaki statik tur sorgusu (UXBStep3InferExprType) dugum basina bir kez.
+' Durum: 0 = bilinmiyor, 1 = basarili (tur), 2 = basarisiz (hata metni).
+Dim Shared gExecInferMemoState(Any) As Byte
+Dim Shared gExecInferMemoText(Any) As String
+
+Private Sub ExecNodeMemoReset(ByRef ps As ParseState)
+    ' 1) Boru hedefleri: sentetik cagri dugumleri havuz boyutu sabitlenmeden ONCE kurulur.
+    Dim baseCount As Integer = ps.ast.count
+    Dim pipeTargets(Any) As Integer, pipeCalls(Any) As Integer
+    Dim pipeCount As Integer = 0
+    Dim pi As Integer
+    For pi = 0 To baseCount - 1
+        If ps.ast.nodes(pi).op <> "|>" Then Continue For
+        Dim tgt As Integer = ps.ast.nodes(pi).right
+        If tgt < 0 Or tgt >= baseCount Then Continue For
+        Dim tk As String = UCase(ps.ast.nodes(tgt).kind)
+        If tk <> "IDENT" And tk <> "KEYWORD_REF" Then Continue For
+        If pipeCount > UBound(pipeTargets) Then ReDim Preserve pipeTargets(pipeCount * 2 + 3): ReDim Preserve pipeCalls(pipeCount * 2 + 3)
+        Dim identNode As Integer = ASTNewNode(ps.ast, "IDENT", "__UXB_PIPE_TMP", "", ps.ast.nodes(tgt).lineNo, ps.ast.nodes(tgt).colNo)
+        Dim callNode As Integer = ASTNewNode(ps.ast, "CALL_EXPR", ps.ast.nodes(tgt).value, "", ps.ast.nodes(tgt).lineNo, ps.ast.nodes(tgt).colNo)
+        ASTAddChild ps.ast, callNode, identNode
+        pipeTargets(pipeCount) = tgt: pipeCalls(pipeCount) = callNode
+        pipeCount += 1
+    Next pi
+    gExecNodeMemoSize = ps.ast.count
+    If gExecNodeMemoSize > 0 Then
+        ReDim gExecFieldKindMemo(gExecNodeMemoSize - 1)
+        ReDim gExecPipeCallMemo(gExecNodeMemoSize - 1)
+        ReDim gExecBinWideMemo(gExecNodeMemoSize - 1)
+        ReDim gExecStmtRouteMemo(gExecNodeMemoSize - 1)
+        ReDim gExecBinNoOvlMemo(gExecNodeMemoSize - 1)
+        ReDim gExecInferMemoState(gExecNodeMemoSize - 1): ReDim gExecInferMemoText(gExecNodeMemoSize - 1)
+        For pi = 0 To pipeCount - 1
+            gExecPipeCallMemo(pipeTargets(pi)) = pipeCalls(pi) + 1
+        Next pi
+        ReDim gExecFieldResRoot(gExecNodeMemoSize - 1): ReDim gExecFieldResPath(gExecNodeMemoSize - 1)
+        ReDim gExecFieldResType(gExecNodeMemoSize - 1): ReDim gExecFieldResOff(gExecNodeMemoSize - 1)
+        ReDim gExecFieldResSize(gExecNodeMemoSize - 1)
+        ReDim gExecFieldResElemRoot(gExecNodeMemoSize - 1): ReDim gExecFieldResElemSize(gExecNodeMemoSize - 1)
+    Else
+        Erase gExecFieldKindMemo, gExecPipeCallMemo, gExecBinWideMemo, gExecStmtRouteMemo, gExecBinNoOvlMemo, gExecInferMemoState, gExecInferMemoText, gExecFieldResRoot, gExecFieldResPath, gExecFieldResType, gExecFieldResOff, gExecFieldResSize, gExecFieldResElemRoot, gExecFieldResElemSize
+    End If
+End Sub
+
+' UXBStep3InferExprType'in yurutme-zamani bellekli bicimi (AST ve anlamsal tablolar yurutme boyunca sabit).
+Private Function ExecStaticExprType(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef typeOut As String, ByRef errOut As String) As Integer
+    If nodeIdx < 0 Or nodeIdx >= gExecNodeMemoSize Then Return UXBStep3InferExprType(ps, nodeIdx, typeOut, errOut)
+    Select Case gExecInferMemoState(nodeIdx)
+    Case 1: typeOut = gExecInferMemoText(nodeIdx): Return 1
+    Case 2: errOut = gExecInferMemoText(nodeIdx): Return 0
+    End Select
+    If UXBStep3InferExprType(ps, nodeIdx, typeOut, errOut) <> 0 Then
+        gExecInferMemoState(nodeIdx) = 1: gExecInferMemoText(nodeIdx) = typeOut
+        Return 1
+    End If
+    gExecInferMemoState(nodeIdx) = 2: gExecInferMemoText(nodeIdx) = errOut
+    Return 0
+End Function
+
+Private Function ExecExprIsWide64(ByRef ps As ParseState, ByVal nodeIdx As Integer) As Integer
+    If nodeIdx < 0 Or nodeIdx >= ps.ast.count Then Return 0
+    Dim exprType As String, exprErr As String
+    If ExecStaticExprType(ps, nodeIdx, exprType, exprErr) = 0 Then Return 0
+    Return UXBStep3TypeIsWide64(exprType)
+End Function
+
 Private Function ExecTryEvalOverloadedBinary(ByRef ps As ParseState, ByRef es As ExecState, ByVal nodeIdx As Integer, ByRef leftVal As ExecValue, ByRef rightVal As ExecValue, ByRef opText As String, ByRef result As ExecValue, ByRef errText As String) As Integer
+    Dim memoOk As Integer = IIf(nodeIdx >= 0 AndAlso nodeIdx < gExecNodeMemoSize, 1, 0)
+    If memoOk AndAlso gExecBinNoOvlMemo(nodeIdx) <> 0 Then Return -1
     Dim opSuffix As String
-    If ExecBinaryOperatorTokenToRoutineSuffix(opText, opSuffix) = 0 Then Return -1
+    If ExecBinaryOperatorTokenToRoutineSuffix(opText, opSuffix) = 0 Then
+        If memoOk Then gExecBinNoOvlMemo(nodeIdx) = 1
+        Return -1
+    End If
 
     Dim lhsNode As Integer
     lhsNode = ps.ast.nodes(nodeIdx).left
     If lhsNode = -1 Then lhsNode = ExecChildAt(ps, nodeIdx, 0)
     If lhsNode = -1 Then Return -1
+    If memoOk Then
+        Dim lhsStatic As String, lhsErr As String
+        Dim lhsU As String
+        If ExecStaticExprType(ps, lhsNode, lhsStatic, lhsErr) <> 0 Then lhsU = UCase(Trim(lhsStatic))
+        ' VARIANT/ANY/PTR nesne tasiyabilir: bellege alinmaz
+        If lhsU <> "" AndAlso lhsU <> "VARIANT" AndAlso lhsU <> "ANY" AndAlso lhsU <> "PTR" AndAlso lhsU <> "POINTER" AndAlso ExecIsBuiltinScalarTypeName(lhsU) <> 0 Then
+            gExecBinNoOvlMemo(nodeIdx) = 1
+            Return -1
+        End If
+    End If
 
     Dim receiverType As String
     Dim receiverAddr As Integer
@@ -1484,7 +1621,7 @@ End Function
 ' and U64_PTR (unsigned 64-bit pattern in u64Value).
 Private Function ExecIsIntegerClass(ByRef ev As ExecValue) As Integer
     Select Case ev.valueType
-    Case "INTEGER", "I64_VALUE", "U64_PTR"
+    Case EXEC_VT_INTEGER, EXEC_VT_I64, EXEC_VT_U64_PTR
         Return 1
     End Select
     Return 0
@@ -1588,14 +1725,14 @@ Private Function ExecEvalBinaryInt64(ByRef leftVal As ExecValue, ByRef rightVal 
     If isShift <> 0 Then
         If leftIsU64 <> 0 Then
             ExecValueSetU64 result, outBits
-        ElseIf leftVal.valueType = "I64_VALUE" Then
+        ElseIf leftVal.valueType = EXEC_VT_I64 Then
             ExecValueSetI64 result, CLngInt(outBits)
         Else
             ExecValueSetInteger result, CLngInt(outBits)
         End If
     ElseIf unsignedOp <> 0 Then
         ExecValueSetU64 result, outBits
-    ElseIf leftVal.valueType = "I64_VALUE" Or rightVal.valueType = "I64_VALUE" Then
+    ElseIf leftVal.valueType = EXEC_VT_I64 Or rightVal.valueType = EXEC_VT_I64 Then
         ExecValueSetI64 result, CLngInt(outBits)
     Else
         ExecValueSetInteger result, CLngInt(outBits)
@@ -1646,6 +1783,34 @@ Private Function ExecEvalRotateByDeclaredType(ByRef leftVal As ExecValue, ByRef 
 End Function
 
 Private Function ExecEvalBinaryValues(ByRef leftVal As ExecValue, ByRef rightVal As ExecValue, ByRef opText As String, ByRef result As ExecValue, ByRef errText As String, ByVal u64Flags As Integer = 0, ByVal declaredTypeRaw As String = "") As Integer
+    ' R2 A-11/S-113: typed-pointer offsets are element counts. ExecValue
+    ' retains the declaration spelling so AST arithmetic scales before the
+    ' existing 64-bit pointer path. Clear the temporary spelling during the
+    ' recursive byte-address operation to avoid double scaling.
+    Dim leftTypedName As String = UCase(Trim(leftVal.typeName))
+    If UCase(Trim(opText)) = "-" And Left(leftTypedName, 7) = "PTR TO " And Left(UCase(Trim(rightVal.typeName)), 7) = "PTR TO " Then
+        Dim leftStride As Integer = UXBStep3TypedPointerStrideBytes(leftTypedName)
+        If leftStride <= 0 Then errText = "Expression: typed pointer pointee has no concrete stride": Return 0
+        Dim byteLeftDiff As ExecValue = leftVal
+        Dim byteRightDiff As ExecValue = rightVal
+        byteLeftDiff.typeName = ""
+        byteRightDiff.typeName = ""
+        Dim byteDifference As ExecValue
+        If ExecEvalBinaryValues(byteLeftDiff, byteRightDiff, opText, byteDifference, errText, u64Flags, declaredTypeRaw) = 0 Then Return 0
+        ExecValueSetI64 result, CLngInt(ExecValueToU64(byteDifference)) \ CLngInt(leftStride)
+        Return 1
+    End If
+    If (UCase(Trim(opText)) = "+" Or UCase(Trim(opText)) = "-") And Left(leftTypedName, 7) = "PTR TO " And ExecIsIntegerClass(rightVal) <> 0 Then
+        Dim typedStride As Integer = UXBStep3TypedPointerStrideBytes(leftTypedName)
+        If typedStride <= 0 Then errText = "Expression: typed pointer pointee has no concrete stride": Return 0
+        Dim byteLeft As ExecValue = leftVal
+        byteLeft.typeName = ""
+        Dim scaledOffset As ExecValue
+        ExecValueSetI64 scaledOffset, CLngInt(ExecValueToU64(rightVal)) * CLngInt(typedStride)
+        If ExecEvalBinaryValues(byteLeft, scaledOffset, opText, result, errText, u64Flags, declaredTypeRaw) = 0 Then Return 0
+        result.typeName = leftTypedName
+        Return 1
+    End If
     Dim bigResult As Integer
     bigResult = ExecBigEvalBinaryValues(leftVal, rightVal, opText, result, errText)
     If bigResult >= 0 Then Return bigResult
@@ -1666,31 +1831,35 @@ Private Function ExecEvalBinaryValues(ByRef leftVal As ExecValue, ByRef rightVal
 
     Select Case opText
     Case "+"
-        If leftVal.valueType = "STRING" Or rightVal.valueType = "STRING" Then
+        If leftVal.valueType = EXEC_VT_STRING Or rightVal.valueType = EXEC_VT_STRING Then
             Dim concatText As String
             concatText = ExecValueToString(leftVal) & ExecValueToString(rightVal)
             ExecValueSetString result, concatText
-        ElseIf leftVal.valueType = "INTEGER" And rightVal.valueType = "INTEGER" Then
+        ElseIf leftVal.valueType = EXEC_VT_INTEGER And rightVal.valueType = EXEC_VT_INTEGER Then
             ExecValueSetInteger result, leftVal.intValue + rightVal.intValue
-        ElseIf leftVal.valueType = "FLOAT" Or rightVal.valueType = "FLOAT" Then
+        ElseIf leftVal.valueType = EXEC_VT_FLOAT Or rightVal.valueType = EXEC_VT_FLOAT Then
             ExecValueSetFloat result, ExecValueToFloat(leftVal) + ExecValueToFloat(rightVal)
         Else
             errText = "Expression: + işlemi bu tipler için desteklenmiyor"
             Return 0
         End If
     Case "-"
-        If leftVal.valueType = "INTEGER" And rightVal.valueType = "INTEGER" Then
+        If leftVal.valueType = EXEC_VT_INTEGER And rightVal.valueType = EXEC_VT_INTEGER Then
             ExecValueSetInteger result, leftVal.intValue - rightVal.intValue
         Else
             ExecValueSetFloat result, ExecValueToFloat(leftVal) - ExecValueToFloat(rightVal)
         End If
     Case "*"
-        If leftVal.valueType = "INTEGER" And rightVal.valueType = "INTEGER" Then
+        If leftVal.valueType = EXEC_VT_INTEGER And rightVal.valueType = EXEC_VT_INTEGER Then
             ExecValueSetInteger result, leftVal.intValue * rightVal.intValue
         Else
             ExecValueSetFloat result, ExecValueToFloat(leftVal) * ExecValueToFloat(rightVal)
         End If
     Case "**"
+        If leftVal.valueType = EXEC_VT_FLOAT Or rightVal.valueType = EXEC_VT_FLOAT Then
+            ExecValueSetFloat result, ExecCrtPow(ExecValueToFloat(leftVal), ExecValueToFloat(rightVal))
+            Return 1
+        End If
         Dim powBase As Integer
         Dim powExp As Integer
         powBase = ExecValueToInteger(leftVal)
@@ -1771,9 +1940,9 @@ Private Function ExecEvalBinaryValues(ByRef leftVal As ExecValue, ByRef rightVal
         ExecValueSetInteger result, CInt(ExecRor32(CUInt(ExecValueToInteger(leftVal)), ExecValueToInteger(rightVal)))
     Case "="
         Dim cmp As Integer
-        If leftVal.valueType = "INTEGER" And rightVal.valueType = "INTEGER" Then
+        If leftVal.valueType = EXEC_VT_INTEGER And rightVal.valueType = EXEC_VT_INTEGER Then
             cmp = (leftVal.intValue = rightVal.intValue)
-        ElseIf leftVal.valueType = "FLOAT" Or rightVal.valueType = "FLOAT" Then
+        ElseIf leftVal.valueType = EXEC_VT_FLOAT Or rightVal.valueType = EXEC_VT_FLOAT Then
             cmp = (ExecValueToFloat(leftVal) = ExecValueToFloat(rightVal))
         Else
             cmp = (leftVal.stringValue = rightVal.stringValue)
@@ -1781,9 +1950,9 @@ Private Function ExecEvalBinaryValues(ByRef leftVal As ExecValue, ByRef rightVal
         ExecValueSetInteger result, cmp
     Case "<>"
         Dim cmpNe As Integer
-        If leftVal.valueType = "INTEGER" And rightVal.valueType = "INTEGER" Then
+        If leftVal.valueType = EXEC_VT_INTEGER And rightVal.valueType = EXEC_VT_INTEGER Then
             cmpNe = (leftVal.intValue <> rightVal.intValue)
-        ElseIf leftVal.valueType = "FLOAT" Or rightVal.valueType = "FLOAT" Then
+        ElseIf leftVal.valueType = EXEC_VT_FLOAT Or rightVal.valueType = EXEC_VT_FLOAT Then
             cmpNe = (ExecValueToFloat(leftVal) <> ExecValueToFloat(rightVal))
         Else
             cmpNe = (ExecValueToString(leftVal) <> ExecValueToString(rightVal))
@@ -1794,25 +1963,25 @@ Private Function ExecEvalBinaryValues(ByRef leftVal As ExecValue, ByRef rightVal
     ' is Val()'s 0, so e.g. "abc" < "abd" compared 0 < 0 and was always false. Lexicographic (ordinal)
     ' comparison, matching FreeBASIC's own String `<`/`>` and every other engine's STR_COMPARE.
     Case "<"
-        If leftVal.valueType = "STRING" Or rightVal.valueType = "STRING" Then
+        If leftVal.valueType = EXEC_VT_STRING Or rightVal.valueType = EXEC_VT_STRING Then
             ExecValueSetInteger result, IIf(ExecValueToString(leftVal) < ExecValueToString(rightVal), -1, 0)
         Else
             ExecValueSetInteger result, IIf(ExecValueToFloat(leftVal) < ExecValueToFloat(rightVal), -1, 0)
         End If
     Case ">"
-        If leftVal.valueType = "STRING" Or rightVal.valueType = "STRING" Then
+        If leftVal.valueType = EXEC_VT_STRING Or rightVal.valueType = EXEC_VT_STRING Then
             ExecValueSetInteger result, IIf(ExecValueToString(leftVal) > ExecValueToString(rightVal), -1, 0)
         Else
             ExecValueSetInteger result, IIf(ExecValueToFloat(leftVal) > ExecValueToFloat(rightVal), -1, 0)
         End If
     Case "<="
-        If leftVal.valueType = "STRING" Or rightVal.valueType = "STRING" Then
+        If leftVal.valueType = EXEC_VT_STRING Or rightVal.valueType = EXEC_VT_STRING Then
             ExecValueSetInteger result, IIf(ExecValueToString(leftVal) <= ExecValueToString(rightVal), -1, 0)
         Else
             ExecValueSetInteger result, IIf(ExecValueToFloat(leftVal) <= ExecValueToFloat(rightVal), -1, 0)
         End If
     Case ">="
-        If leftVal.valueType = "STRING" Or rightVal.valueType = "STRING" Then
+        If leftVal.valueType = EXEC_VT_STRING Or rightVal.valueType = EXEC_VT_STRING Then
             ExecValueSetInteger result, IIf(ExecValueToString(leftVal) >= ExecValueToString(rightVal), -1, 0)
         Else
             ExecValueSetInteger result, IIf(ExecValueToFloat(leftVal) >= ExecValueToFloat(rightVal), -1, 0)
@@ -1857,6 +2026,21 @@ Private Function ExecApplyNumericBuiltin(ByVal builtinName As String, ByRef argV
         Else
             ExecValueSetInteger result, 0
         End If
+    Case "ISNAN", "ISINF", "ISFINITE"
+        ' TIP-P1b: an integer-class value is never NaN/Inf; a float is classified by IEEE bits. BOOLEAN = -1/0.
+        ' Shl 1 drops the sign: > 0xFFE0... NaN, = Inf, < finite (bit test, no NaN-compare reliance).
+        Dim ieeeHit As Integer
+        If isIntArg <> 0 Then
+            ieeeHit = IIf(builtinName = "ISFINITE", 1, 0)
+        Else
+            Dim ieeeBits As ULongInt = (*CPtr(ULongInt Ptr, @argFloat)) Shl 1
+            Select Case builtinName
+            Case "ISNAN": ieeeHit = IIf(ieeeBits > &hFFE0000000000000ull, 1, 0)
+            Case "ISINF": ieeeHit = IIf(ieeeBits = &hFFE0000000000000ull, 1, 0)
+            Case Else: ieeeHit = IIf(ieeeBits < &hFFE0000000000000ull, 1, 0)
+            End Select
+        End If
+        ExecValueSetInteger result, IIf(ieeeHit <> 0, -1, 0)
     Case "SQR"
         If argFloat < 0 Then
             errText = "exec: SQR domain error"
@@ -1955,6 +2139,7 @@ Private Sub ExecReleaseArgumentSnapshots(ByRef es As ExecState, ByVal first As I
     es.runtime.argumentSnapshotCount = first
 End Sub
 
+
 Private Function ExecEvalExpressionRaw(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef es As ExecState, ByRef result As ExecValue, ByRef errText As String) As Integer
     If nodeIdx = -1 Then
         errText = "Expression: Geçersiz düğüm"
@@ -1962,25 +2147,25 @@ Private Function ExecEvalExpressionRaw(ByRef ps As ParseState, ByVal nodeIdx As 
     End If
 
     If ExecFindArgumentSnapshot(es, nodeIdx, result) <> 0 Then Return 1
-    Dim n As ASTNode
-    n = ps.ast.nodes(nodeIdx)
+    Dim n As ASTNode Ptr   ' AST yurutme sirasinda degismez (bkz. ExecNodeMemoReset): kopya yerine isaretci
+    n = @ps.ast.nodes(nodeIdx)
 
-    Select Case UCase(n.kind)
+    Select Case UCase(n->kind)
     Case "NUMBER"
         ' S-078: an integer literal is parsed EXACTLY (Val() goes through a Double:
         ' 53-bit mantissa, and an overflow at 2^63). A literal above I64 max is an
         ' unsigned 64-bit quantity. "&H/&O/&B" literals are integers even when
         ' their digits contain an 'E' (&HFE is not an exponent).
-        If UXBNumberLiteralIsFloat(n.value) <> 0 Then
-            ExecValueSetFloat result, Val(n.value)
+        If UXBNumberLiteralIsFloat(n->value) <> 0 Then
+            ExecValueSetFloat result, UXBFloatLiteralValue(n->value)
         Else
             ' (The semantic constant folder writes a folded negative result back as
             ' "-1"-style literal text, so a leading '-' must stay a signed value.)
-            If Left(Trim(n.value), 1) = "-" Then
-                ExecValueSetInteger result, ValLng(n.value)
+            If Left(Trim(n->value), 1) = "-" Then
+                ExecValueSetInteger result, ValLng(n->value)
             Else
                 Dim numberBits As ULongInt
-                numberBits = ValULng(n.value)
+                numberBits = ValULng(n->value)
                 If numberBits > 9223372036854775807ULL Then
                     ExecValueSetU64 result, numberBits
                 Else
@@ -1991,17 +2176,17 @@ Private Function ExecEvalExpressionRaw(ByRef ps As ParseState, ByVal nodeIdx As 
         Return 1
 
     Case "STRING"
-        ExecValueSetString result, n.value
+        ExecValueSetString result, n->value
         Return 1
 
     Case "BOOLEAN"
-        ExecValueSetInteger result, IIf(UCase(Trim(n.value)) = "TRUE" Or Trim(n.value) = "-1", -1, 0)
+        ExecValueSetInteger result, IIf(UCase(Trim(n->value)) = "TRUE" Or Trim(n->value) = "-1", -1, 0)
         Return 1
 
     Case "IDENT", "KEYWORD_REF"
         Dim varName As String
-        varName = UCase(n.value)
-        If varName = "" Then varName = UCase(n.symbolName)
+        varName = UCase(n->value)
+        If varName = "" Then varName = UCase(n->symbolName)
         If varName = "RND" Then
             ExecValueSetFloat result, UXBRngRnd(ExecCurrentTaskKey(), 0, 0)   ' S-163: ortak uretec, gorev basina
             Return 1
@@ -2035,23 +2220,31 @@ Private Function ExecEvalExpressionRaw(ByRef ps As ParseState, ByVal nodeIdx As 
 
     Case "UNARY"
         Dim unaryNode As Integer
-        unaryNode = n.left
-        If unaryNode = -1 Then unaryNode = n.right
+        unaryNode = n->left
+        If unaryNode = -1 Then unaryNode = n->right
         If unaryNode = -1 Then
             errText = "Expression: unary operand missing"
             Return 0
         End If
 
         Dim rightVal As ExecValue
-        If n.op <> "@" Then
+        If n->op <> "@" Then
             If ExecEvalExpression(ps, unaryNode, es, rightVal, errText) = 0 Then Return 0
         End If
 
-        Select Case UCase(n.op)
+        Select Case UCase(n->op)
         Case "+"
             result = rightVal
         Case "-"
-            If rightVal.valueType = "FLOAT" Then
+            If rightVal.valueType = EXEC_VT_EXTERNAL_BIG Then
+                ' S-760: -x of a big number is 0 - x in the external-number runtime (it read 0 before).
+                Dim bigZero As ExecValue
+                ExecValueSetInteger bigZero, 0
+                If ExecBigEvalBinaryValues(bigZero, rightVal, "-", result, errText) <> 1 Then
+                    If errText = "" Then errText = "exec: external-number negation failed"
+                    Return 0
+                End If
+            ElseIf rightVal.valueType = EXEC_VT_FLOAT Then
                 ExecValueSetFloat result, -ExecValueToFloat(rightVal)
             ElseIf ExecIsIntegerClass(rightVal) <> 0 Then
                 ' S-077: full 64-bit negation (ExecValueToInteger saturates at 32
@@ -2059,9 +2252,9 @@ Private Function ExecEvalExpressionRaw(ByRef ps As ParseState, ByVal nodeIdx As 
                 ' whether the result is the unsigned 64-bit magnitude.
                 Dim negBits As ULongInt
                 negBits = 0ULL - ExecValueToU64(rightVal)
-                If rightVal.valueType = "U64_PTR" And UXBExprIsU64(ps, unaryNode) <> 0 Then
+                If rightVal.valueType = EXEC_VT_U64_PTR And UXBExprIsU64(ps, unaryNode) <> 0 Then
                     ExecValueSetU64 result, negBits
-                ElseIf rightVal.valueType = "I64_VALUE" Then
+                ElseIf rightVal.valueType = EXEC_VT_I64 Then
                     ExecValueSetI64 result, CLngInt(negBits)
                 Else
                     ExecValueSetInteger result, CLngInt(negBits)
@@ -2075,9 +2268,9 @@ Private Function ExecEvalExpressionRaw(ByRef ps As ParseState, ByVal nodeIdx As 
             If ExecIsIntegerClass(rightVal) <> 0 Then
                 Dim notBits As ULongInt
                 notBits = Not ExecValueToU64(rightVal)
-                If rightVal.valueType = "U64_PTR" And UXBExprIsU64(ps, unaryNode) <> 0 Then
+                If rightVal.valueType = EXEC_VT_U64_PTR And UXBExprIsU64(ps, unaryNode) <> 0 Then
                     ExecValueSetU64 result, notBits
-                ElseIf rightVal.valueType = "I64_VALUE" Then
+                ElseIf rightVal.valueType = EXEC_VT_I64 Then
                     ExecValueSetI64 result, CLngInt(notBits)
                 Else
                     ExecValueSetInteger result, CLngInt(notBits)
@@ -2098,19 +2291,19 @@ Private Function ExecEvalExpressionRaw(ByRef ps As ParseState, ByVal nodeIdx As 
             If errText <> "" Then Return 0
             ExecValueSetInteger result, (&h10000000 Or (addrInt And &h00FFFFFF))
         Case Else
-            errText = "Expression: Desteklenmeyen tekli işlem: " & n.op
+            errText = "Expression: Desteklenmeyen tekli işlem: " & n->op
             Return 0
         End Select
 
         ' S-088: -u / NOT u on a U32 wrap modulo 2^32
-        If UXBStep3TypeIsU32(n.typeName) <> 0 Then
+        If UXBStep3TypeIsU32(n->typeName) <> 0 Then
             If ExecIsIntegerClass(result) <> 0 Then ExecValueSetU64 result, (ExecValueToU64(result) And &hFFFFFFFFULL)
         End If
         Return 1
 
     Case "INCDEC_EXPR", "INCDEC_STMT"
         Dim targetNode As Integer
-        targetNode = n.left
+        targetNode = n->left
         If targetNode = -1 Then
             errText = "Expression: inc/dec target missing"
             Return 0
@@ -2151,14 +2344,14 @@ Private Function ExecEvalExpressionRaw(ByRef ps As ParseState, ByVal nodeIdx As 
             Return 0
         End If
 
-        If curVal.valueType = "FLOAT" Then
-            ExecValueSetFloat nextVal, ExecValueToFloat(curVal) + IIf(Trim(n.op) = "--", -1.0, 1.0)
+        If curVal.valueType = EXEC_VT_FLOAT Then
+            ExecValueSetFloat nextVal, ExecValueToFloat(curVal) + IIf(Trim(n->op) = "--", -1.0, 1.0)
         ElseIf ExecIsIntegerClass(curVal) <> 0 Then
             Dim incOne As ExecValue, incFlags As Integer
             ExecValueSetInteger incOne, 1
-            If curVal.valueType = "U64_PTR" AndAlso UXBExprIsU64(ps, targetNode) <> 0 Then incFlags = 3
-            If ExecEvalBinaryInt64(curVal, incOne, IIf(Trim(n.op) = "--", "-", "+"), incFlags, nextVal, errText) = 0 Then Return 0
-        ElseIf Trim(n.op) = "--" Then
+            If curVal.valueType = EXEC_VT_U64_PTR AndAlso UXBExprIsU64(ps, targetNode) <> 0 Then incFlags = 3
+            If ExecEvalBinaryInt64(curVal, incOne, IIf(Trim(n->op) = "--", "-", "+"), incFlags, nextVal, errText) = 0 Then Return 0
+        ElseIf Trim(n->op) = "--" Then
             ExecValueSetInteger nextVal, ExecValueToInteger(curVal) - 1
         Else
             ExecValueSetInteger nextVal, ExecValueToInteger(curVal) + 1
@@ -2169,7 +2362,7 @@ Private Function ExecEvalExpressionRaw(ByRef ps As ParseState, ByVal nodeIdx As 
         ' lvalue again (an indexed/field expression may have side effects).
         Dim incType As String = ps.ast.nodes(targetNode).typeName
         If incType = "" Then
-            If UXBStep3InferExprType(ps, targetNode, incType, errText) = 0 Then Return 0
+            If ExecStaticExprType(ps, targetNode, incType, errText) = 0 Then Return 0
         End If
         Dim storedValue As ExecValue
         If ExecApplyDeclaredType(nextVal, incType, storedValue, errText) = 0 Then Return 0
@@ -2190,7 +2383,7 @@ Private Function ExecEvalExpressionRaw(ByRef ps As ParseState, ByVal nodeIdx As 
             ExecSetVarValue es, targetName, nextVal
         End If
 
-        If UCase(Trim(n.value)) = "POST" Then
+        If UCase(Trim(n->value)) = "POST" Then
             result = curVal
         Else
             result = nextVal
@@ -2199,75 +2392,105 @@ Private Function ExecEvalExpressionRaw(ByRef ps As ParseState, ByVal nodeIdx As 
 
     Case "BINARY"
         Dim leftVal As ExecValue, rightVal As ExecValue
-        If ExecEvalExpression(ps, n.left, es, leftVal, errText) = 0 Then Return 0
+        If ExecEvalExpression(ps, n->left, es, leftVal, errText) = 0 Then Return 0
 
-        If n.op = "|>" Then
-            If n.right = -1 Then
+        If n->op = "|>" Then
+            If n->right = -1 Then
                 errText = "Expression: pipe target missing"
                 Return 0
             End If
 
             Dim pipeOutput As ExecValue
-            If ExecEvalPipeInvoke(ps, es, n.right, leftVal, pipeOutput, errText) = 0 Then Return 0
+            If ExecEvalPipeInvoke(ps, es, n->right, leftVal, pipeOutput, errText) = 0 Then Return 0
             result = pipeOutput
             Return 1
         End If
 
-        If n.op = "&&" Or UCase(Trim(n.op)) = "ANDALSO" Then
+        If n->op = "&&" Or UCase(Trim(n->op)) = "ANDALSO" Then
             If ExecValueToInteger(leftVal) = 0 Then
                 ExecValueSetInteger result, 0
                 Return 1
             End If
-        ElseIf n.op = "||" Or UCase(Trim(n.op)) = "ORELSE" Then
+        ElseIf n->op = "||" Or UCase(Trim(n->op)) = "ORELSE" Then
             If ExecValueToInteger(leftVal) <> 0 Then
                 ExecValueSetInteger result, -1
                 Return 1
             End If
         End If
 
-        If ExecEvalExpression(ps, n.right, es, rightVal, errText) = 0 Then Return 0
+        If ExecEvalExpression(ps, n->right, es, rightVal, errText) = 0 Then Return 0
 
         Dim overloadRv As Integer
-        overloadRv = ExecTryEvalOverloadedBinary(ps, es, nodeIdx, leftVal, rightVal, n.op, result, errText)
+        overloadRv = ExecTryEvalOverloadedBinary(ps, es, nodeIdx, leftVal, rightVal, n->op, result, errText)
         If overloadRv = 0 Then Return 0
         If overloadRv > 0 Then Return 1
+
+        If ExecValueIsRational(leftVal) <> 0 Or ExecValueIsRational(rightVal) <> 0 Then
+            Dim rationalLeftNum As LongInt, rationalLeftDen As LongInt
+            Dim rationalRightNum As LongInt, rationalRightDen As LongInt
+            If ExecValueRationalParts(leftVal, rationalLeftNum, rationalLeftDen) = 0 Or ExecValueRationalParts(rightVal, rationalRightNum, rationalRightDen) = 0 Then
+                errText = "exec: RATIONAL operation requires two valid rational operands"
+                Return 0
+            End If
+            Dim rationalOp As String = UCase(Trim(n->op))
+            Dim rationalCmpLeft As LongInt = rationalLeftNum * rationalRightDen
+            Dim rationalCmpRight As LongInt = rationalRightNum * rationalLeftDen
+            Select Case rationalOp
+            Case "+": ExecValueSetRational result, rationalLeftNum * rationalRightDen + rationalRightNum * rationalLeftDen, rationalLeftDen * rationalRightDen
+            Case "-": ExecValueSetRational result, rationalLeftNum * rationalRightDen - rationalRightNum * rationalLeftDen, rationalLeftDen * rationalRightDen
+            Case "*": ExecValueSetRational result, rationalLeftNum * rationalRightNum, rationalLeftDen * rationalRightDen
+            Case "/"
+                If rationalRightNum = 0 Then errText = "exec: RATIONAL.DIV divide by zero": Return 0
+                ExecValueSetRational result, rationalLeftNum * rationalRightDen, rationalLeftDen * rationalRightNum
+            Case "=", "==": ExecValueSetInteger result, IIf(rationalCmpLeft = rationalCmpRight, -1, 0)
+            Case "<>", "!=": ExecValueSetInteger result, IIf(rationalCmpLeft <> rationalCmpRight, -1, 0)
+            Case "<": ExecValueSetInteger result, IIf(rationalCmpLeft < rationalCmpRight, -1, 0)
+            Case "<=": ExecValueSetInteger result, IIf(rationalCmpLeft <= rationalCmpRight, -1, 0)
+            Case ">": ExecValueSetInteger result, IIf(rationalCmpLeft > rationalCmpRight, -1, 0)
+            Case ">=": ExecValueSetInteger result, IIf(rationalCmpLeft >= rationalCmpRight, -1, 0)
+            Case Else
+                errText = "exec: unsupported RATIONAL operator " & n->op
+                Return 0
+            End Select
+            Return 1
+        End If
 
         ' S-077: the static type (not the runtime tag, which a U32 shares with a
         ' U64) decides unsigned 64-bit semantics. Only consulted when a runtime
         ' operand is a U64_PTR-tagged value, so ordinary INTEGER math pays nothing.
         Dim binaryU64Flags As Integer
         binaryU64Flags = 0
-        If leftVal.valueType = "U64_PTR" Or rightVal.valueType = "U64_PTR" Then
-            If UXBExprIsU64(ps, n.left) <> 0 Then binaryU64Flags = 3
-            If UXBExprIsU64(ps, n.right) <> 0 Then binaryU64Flags = binaryU64Flags Or 1
+        If leftVal.valueType = EXEC_VT_U64_PTR Or rightVal.valueType = EXEC_VT_U64_PTR Then
+            If UXBExprIsU64(ps, n->left) <> 0 Then binaryU64Flags = 3
+            If UXBExprIsU64(ps, n->right) <> 0 Then binaryU64Flags = binaryU64Flags Or 1
         End If
 
         ' S-142b: text concatenation of an F32 operand uses single-precision (7 digit) text; the value
         ' itself has no width, the stamped static type of the operand decides.
-        If n.op = "+" Or n.op = "&" Then
-            If leftVal.valueType = "STRING" Or rightVal.valueType = "STRING" Or n.op = "&" Then
-                If leftVal.valueType = "FLOAT" And ExecNodeIsSingleFloat(ps, n.left) <> 0 Then ExecValueSetString leftVal, UXBFloatToText(leftVal.floatValue, 1)
-                If rightVal.valueType = "FLOAT" And ExecNodeIsSingleFloat(ps, n.right) <> 0 Then ExecValueSetString rightVal, UXBFloatToText(rightVal.floatValue, 1)
+        If n->op = "+" Or n->op = "&" Then
+            If leftVal.valueType = EXEC_VT_STRING Or rightVal.valueType = EXEC_VT_STRING Or n->op = "&" Then
+                If leftVal.valueType = EXEC_VT_FLOAT And ExecNodeIsSingleFloat(ps, n->left) <> 0 Then ExecValueSetString leftVal, UXBFloatToText(leftVal.floatValue, 1)
+                If rightVal.valueType = EXEC_VT_FLOAT And ExecNodeIsSingleFloat(ps, n->right) <> 0 Then ExecValueSetString rightVal, UXBFloatToText(rightVal.floatValue, 1)
             End If
         End If
 
-        If ExecEvalBinaryValues(leftVal, rightVal, n.op, result, errText, binaryU64Flags, n.typeName) = 0 Then Return 0
+        If ExecEvalBinaryValues(leftVal, rightVal, n->op, result, errText, binaryU64Flags, n->typeName) = 0 Then Return 0
         ' S-519: an arithmetic result whose static type is F32 is single precision at EVERY step
         ' (MIR, native and JS already round per operation); without this, (u + 1) - 16777216 for
         ' an F32 u = 16777216 kept 1 in AST instead of 0 because the intermediate stayed a double.
-        If result.valueType = "FLOAT" Then
+        If result.valueType = EXEC_VT_FLOAT Then
             If ExecNodeIsSingleFloat(ps, nodeIdx) <> 0 Then result.floatValue = CDbl(CSng(result.floatValue))
         End If
         ' S-088: an expression whose static type is U32 wraps modulo 2^32 (the type pass stamps
         ' n.typeName; comparisons are BOOL and unaffected).
-        If UXBStep3TypeIsU32(n.typeName) <> 0 Then
+        If UXBStep3TypeIsU32(n->typeName) <> 0 Then
             If ExecIsIntegerClass(result) <> 0 Then ExecValueSetU64 result, (ExecValueToU64(result) And &hFFFFFFFFULL)
         End If
         Return 1
 
     Case "TERNARY_EXPR"
         Dim condVal As ExecValue
-        If ExecEvalExpression(ps, n.left, es, condVal, errText) = 0 Then Return 0
+        If ExecEvalExpression(ps, n->left, es, condVal, errText) = 0 Then Return 0
 
         Dim thenNode As Integer
         thenNode = ExecChildAt(ps, nodeIdx, 0)
@@ -2276,21 +2499,26 @@ Private Function ExecEvalExpressionRaw(ByRef ps As ParseState, ByVal nodeIdx As 
             Return 0
         End If
 
-        Dim selectedNode As Integer = n.right
-        If condVal.valueType = "FLOAT" Then
+        Dim selectedNode As Integer = n->right
+        If condVal.valueType = EXEC_VT_FLOAT Then
             If condVal.floatValue <> 0 Then selectedNode = thenNode
         ElseIf ExecValueToInteger(condVal) <> 0 Then
             selectedNode = thenNode
         End If
         If ExecEvalExpression(ps, selectedNode, es, result, errText) = 0 Then Return 0
-        If Trim(n.typeName) <> "" Then
+        If Trim(n->typeName) <> "" Then
             Dim conditionalResult As ExecValue
-            If ExecApplyDeclaredType(result, n.typeName, conditionalResult, errText) = 0 Then Return 0
+            If ExecApplyDeclaredType(result, n->typeName, conditionalResult, errText) = 0 Then Return 0
             result = conditionalResult
         End If
         Return 1
 
     Case "CALL_EXPR"
+        Dim inlineArrayFieldRef As ExecResolvedField
+        Dim inlineArrayFieldRv As Integer
+        inlineArrayFieldRv = ExecTryResolveInlineFieldArray(ps, es, nodeIdx, inlineArrayFieldRef, errText)
+        If inlineArrayFieldRv < 0 Then Return 0
+        If inlineArrayFieldRv > 0 Then Return ExecReadResolvedFieldValue(ps, es, inlineArrayFieldRef, result, errText)
         Dim arrayVarIdx As Integer
         Dim arrayElemIdx As Integer
         Dim arrayTry As Integer
@@ -2305,11 +2533,46 @@ Private Function ExecEvalExpressionRaw(ByRef ps As ParseState, ByVal nodeIdx As 
         If errText <> "" Then Return 0
 
         Dim bigExprName As String
-        bigExprName = ExecFix8BNodeName(n)
+        bigExprName = ExecFix8BNodeName(*n)
         Select Case bigExprName
         Case "BIGINIT", "BIGF", "BIGD", "BALL", "BIGI", "BIGINT", "EXTFP", "FP80", "FP128"
             Return ExecBigCreateValue(ps, es, nodeIdx, result, errText)
         End Select
+
+        If UCase(Trim(bigExprName)) = "RATIONAL" Then
+            Dim rationalCount As Integer = ExecChildCount(ps, nodeIdx)
+            If rationalCount <> 1 And rationalCount <> 2 Then
+                errText = "exec: RATIONAL expects one or two numeric arguments"
+                Return 0
+            End If
+            Dim rationalNumerator As ExecValue
+            If ExecEvalExpression(ps, ExecChildAt(ps, nodeIdx, 0), es, rationalNumerator, errText) = 0 Then Return 0
+            Dim rationalDenominator As LongInt = 1
+            If rationalCount = 2 Then
+                Dim rationalDenominatorValue As ExecValue
+                If ExecEvalExpression(ps, ExecChildAt(ps, nodeIdx, 1), es, rationalDenominatorValue, errText) = 0 Then Return 0
+                rationalDenominator = CLngInt(ExecValueToU64(rationalDenominatorValue))
+                If rationalDenominator = 0 Then
+                    errText = "exec: RATIONAL.FROM_PAIR divide by zero"
+                    Return 0
+                End If
+            End If
+            ExecValueSetRational result, CLngInt(ExecValueToU64(rationalNumerator)), rationalDenominator
+            Return 1
+        End If
+
+        ' AST textual composition guard: ASC(MID(...)) must evaluate the
+        ' nested MID as text before the scalar carrier path can coerce it.
+        If UCase(Trim(bigExprName)) = "ASC" Then
+            Dim ascNestedNode As Integer = ExecChildAt(ps, nodeIdx, 0)
+            If ascNestedNode <> -1 AndAlso UCase(Trim(ps.ast.nodes(ascNestedNode).kind)) = "CALL_EXPR" AndAlso UCase(Trim(ps.ast.nodes(ascNestedNode).value)) = "MID" Then
+                Dim ascNestedText As String
+                If ExecBuiltinTextMidCall(ps, es, ascNestedNode, ascNestedText, errText) = 0 Then Return 0
+                If Len(ascNestedText) = 0 Then errText = "exec: ASC empty string": Return 0
+                ExecValueSetInteger result, Asc(Left(ascNestedText, 1))
+                Return 1
+            End If
+        End If
 
         Dim scalarCastName As String
         scalarCastName = UCase(Trim(UXBStep3StorageType(bigExprName)))
@@ -2339,7 +2602,7 @@ Private Function ExecEvalExpressionRaw(ByRef ps As ParseState, ByVal nodeIdx As 
         If ExecTryEvalCallExprAsText(ps, es, nodeIdx, callTextValueFix6, errText, callTextHandledFix6) = 0 Then Return 0
         If callTextHandledFix6 <> 0 Then
             ' S-220: INSTR metin yardimcisindan gecer ama TAMSAYI dondurur; metin olarak saklanirsa `k + 6` "26" olurdu.
-            If UCase(Trim(ExecFix8BNodeName(n))) = "INSTR" Then
+            If UCase(Trim(ExecFix8BNodeName(*n))) = "INSTR" Then
                 ExecValueSetInteger result, ValLng(callTextValueFix6)
             Else
                 ExecValueSetString result, callTextValueFix6
@@ -2354,7 +2617,7 @@ Private Function ExecEvalExpressionRaw(ByRef ps As ParseState, ByVal nodeIdx As 
         ' Without this path ABS evaluates its argument through ExecEvalNode,
         ' losing FLOAT state from ABI10 F64 returns.
         Dim typedScalarName As String
-        typedScalarName = ExecFix8BNodeName(n)
+        typedScalarName = ExecFix8BNodeName(*n)
         If Right(typedScalarName, 1) = "$" Then typedScalarName = Left(typedScalarName, Len(typedScalarName) - 1)
         Select Case UCase(Trim(typedScalarName))
         Case "ABS"
@@ -2366,7 +2629,7 @@ Private Function ExecEvalExpressionRaw(ByRef ps As ParseState, ByVal nodeIdx As 
             End If
             Dim absArgValue As ExecValue
             If ExecEvalExpression(ps, absArgNode, es, absArgValue, errText) = 0 Then Return 0
-            If UCase(Trim(absArgValue.valueType)) = "FLOAT" Then
+            If absArgValue.valueType = EXEC_VT_FLOAT Then
                 ExecValueSetFloat result, Abs(ExecValueToFloat(absArgValue))
             Else
                 ExecValueSetInteger result, Abs(ExecValueToInteger(absArgValue))
@@ -2384,6 +2647,52 @@ Private Function ExecEvalExpressionRaw(ByRef ps As ParseState, ByVal nodeIdx As 
             ' CLNG rounds a numeric input.  Do not use ExecEvalNode here: that
             ' legacy integer-only path would turn 2.9 into 2 before rounding.
             ExecValueSetInteger result, CInt(CLngInt(ExecValueToFloat(clngArgValue)))
+            Return 1
+        Case "ROUND", "ROUND_EVEN", "ROUND_AWAY", "ROUND_TRUNC", "ROUND_FLOOR", "ROUND_CEIL"
+            Dim roundArgNode As Integer
+            roundArgNode = ExecChildAt(ps, nodeIdx, 0)
+            If roundArgNode = -1 Or ExecChildCount(ps, nodeIdx) < 1 Or ExecChildCount(ps, nodeIdx) > 2 Then
+                errText = "exec: ROUND expects one numeric argument and an optional mode"
+                Return 0
+            End If
+            Dim roundArgValue As ExecValue
+            If ExecEvalExpression(ps, roundArgNode, es, roundArgValue, errText) = 0 Then Return 0
+            Dim roundArgNumber As Double = ExecValueToFloat(roundArgValue)
+            Dim roundArgResult As Double
+            Dim roundMode As Integer = IIf(UCase(Trim(typedScalarName)) = "ROUND_AWAY", 1, IIf(UCase(Trim(typedScalarName)) = "ROUND_TRUNC", 2, IIf(UCase(Trim(typedScalarName)) = "ROUND_FLOOR", 3, IIf(UCase(Trim(typedScalarName)) = "ROUND_CEIL", 4, 0))))
+            If ExecChildCount(ps, nodeIdx) = 2 Then
+                Dim roundModeValue As ExecValue
+                If ExecEvalExpression(ps, ExecChildAt(ps, nodeIdx, 1), es, roundModeValue, errText) = 0 Then Return 0
+                roundMode = ExecValueToInteger(roundModeValue)
+                If roundMode < 0 Or roundMode > 4 Then errText = "exec: ROUND mode out of range": Return 0
+            End If
+            If roundMode = 2 Then
+                roundArgResult = Fix(roundArgNumber)
+            ElseIf roundMode = 3 Then
+                roundArgResult = Int(roundArgNumber)
+            ElseIf roundMode = 4 Then
+                roundArgResult = -Int(-roundArgNumber)
+            Else
+                Dim roundArgLower As Double = Int(roundArgNumber)
+                If roundArgNumber < roundArgLower Then roundArgLower -= 1
+                Dim roundArgFraction As Double = roundArgNumber - roundArgLower
+                If roundArgFraction < 0.5 Then
+                    roundArgResult = roundArgLower
+                ElseIf roundArgFraction > 0.5 Then
+                    roundArgResult = roundArgLower + 1
+                ElseIf roundMode = 1 Then
+                    roundArgResult = IIf(roundArgNumber < 0, roundArgLower, roundArgLower + 1)
+                ElseIf (CLngInt(roundArgLower) Mod 2) = 0 Then
+                    roundArgResult = roundArgLower
+                Else
+                    roundArgResult = roundArgLower + 1
+                End If
+            End If
+            If roundArgValue.valueType = EXEC_VT_FLOAT Then
+                ExecValueSetFloat result, roundArgResult
+            Else
+                ExecValueSetInteger result, ExecClampI32(roundArgResult)
+            End If
             Return 1
         Case "CDBL", "CSNG"
             ' S-077: these conversions must see the full value. They used to fall
@@ -2416,6 +2725,45 @@ Private Function ExecEvalExpressionRaw(ByRef ps As ParseState, ByVal nodeIdx As 
             ' rounding rule, including for negative fractional values.
             ExecValueSetInteger result, CInt(Fix(ExecValueToFloat(fixArgValue)))
             Return 1
+        Case "_UXB_VAL_STATUS"
+            ' TIP-P2b: tipli parse cekirdegi durum kodu (0 / 6101 / 6102 / 6103), uxb_parse_num.fbs.
+            If ExecChildCount(ps, nodeIdx) <> 3 Then
+                errText = "exec: _UXB_VAL_STATUS expects (text, kind, flags)"
+                Return 0
+            End If
+            Dim pnStatusText As String
+            If ExecEvalNodeAsText(ps, es, ExecChildAt(ps, nodeIdx, 0), pnStatusText, errText) = 0 Then Return 0
+            Dim pnStatusKind As ExecValue, pnStatusFlags As ExecValue
+            If ExecEvalExpression(ps, ExecChildAt(ps, nodeIdx, 1), es, pnStatusKind, errText) = 0 Then Return 0
+            If ExecEvalExpression(ps, ExecChildAt(ps, nodeIdx, 2), es, pnStatusFlags, errText) = 0 Then Return 0
+            Dim pnStatusBits As ULongInt
+            ExecValueSetInteger result, UXBParseNum(pnStatusText, CLng(ExecValueToInteger(pnStatusKind)), CLng(ExecValueToInteger(pnStatusFlags)), pnStatusBits)
+            Return 1
+        Case "_UXB_VALI8_VALUE", "_UXB_VALU8_VALUE", "_UXB_VALI16_VALUE", "_UXB_VALU16_VALUE", "_UXB_VALI32_VALUE", "_UXB_VALU32_VALUE", "_UXB_VALI64_VALUE", "_UXB_VALU64_VALUE", "_UXB_VALF32_VALUE", "_UXB_VALF64_VALUE"
+            ' TIP-P2b: cekirdek degeri hedef tipte (yalniz durum 0 iken cagrilir; aksi halde 0).
+            If ExecChildCount(ps, nodeIdx) <> 2 Then
+                errText = "exec: " & UCase(Trim(typedScalarName)) & " expects (text, flags)"
+                Return 0
+            End If
+            Dim pnValueKind As Long = UXBParseFamilyValueBuiltinKind(typedScalarName)
+            Dim pnValueText As String
+            If ExecEvalNodeAsText(ps, es, ExecChildAt(ps, nodeIdx, 0), pnValueText, errText) = 0 Then Return 0
+            Dim pnValueFlags As ExecValue
+            If ExecEvalExpression(ps, ExecChildAt(ps, nodeIdx, 1), es, pnValueFlags, errText) = 0 Then Return 0
+            Dim pnValueBits As ULongInt
+            UXBParseNum(pnValueText, pnValueKind, CLng(ExecValueToInteger(pnValueFlags)), pnValueBits)
+            Select Case pnValueKind
+            Case 8
+                ExecValueSetU64 result, pnValueBits
+            Case 9
+                Dim pnSingleBits As ULong = CULng(pnValueBits And &hFFFFFFFFull)
+                ExecValueSetFloat result, CDbl(*CPtr(Single Ptr, @pnSingleBits))
+            Case 10
+                ExecValueSetFloat result, *CPtr(Double Ptr, @pnValueBits)
+            Case Else
+                ExecValueSetInteger result, CInt(CLngInt(pnValueBits))
+            End Select
+            Return 1
         Case "VAL"
             ' S-137: VAL returns a Double ("2.75" -> 2.75); the integer-only path gave 2.
             Dim valArgNode As Integer
@@ -2427,7 +2775,7 @@ Private Function ExecEvalExpressionRaw(ByRef ps As ParseState, ByVal nodeIdx As 
             Dim valArgText As String
             If ExecEvalNodeAsText(ps, es, valArgNode, valArgText, errText) = 0 Then Return 0
             Dim valNumber As Double
-            valNumber = Val(valArgText)
+            valNumber = UXBValText(valArgText)
             If valNumber = Int(valNumber) And Abs(valNumber) < 9.0E18 Then
                 ExecValueSetInteger result, CLngInt(valNumber)
             Else
@@ -2450,7 +2798,7 @@ Private Function ExecEvalExpressionRaw(ByRef ps As ParseState, ByVal nodeIdx As 
                 ExecValueSetFloat result, UXBClockTimerSeconds()
                 Return 1
             End If
-        Case "INT", "CINT", "SGN", "SQR", "SIN", "COS", "TAN", "ATN", "EXP", "LOG"
+        Case "INT", "CINT", "SGN", "SQR", "SIN", "COS", "TAN", "ATN", "EXP", "LOG", "ISNAN", "ISINF", "ISFINITE"
             ' S-137: see ExecApplyNumericBuiltin (these used to fall into the integer-only path below).
             Dim numArgNode As Integer
             numArgNode = ExecChildAt(ps, nodeIdx, 0)
@@ -2489,7 +2837,7 @@ Private Function ExecEvalExpressionRaw(ByRef ps As ParseState, ByVal nodeIdx As 
         Return ExecRunSpawnExpr(ps, es, nodeIdx, result, errText)
 
     Case Else
-        errText = "Expression: Desteklenmeyen ifade türü: " & n.kind
+        errText = "Expression: Desteklenmeyen ifade türü: " & n->kind
         Return 0
     End Select
 End Function
@@ -2575,6 +2923,7 @@ Function ExecDebugGetDefTypeCount() As Integer
     Return gExecDebugLastDefTypeCount
 End Function
 
+
 Private Function ExecEvalPipeInvoke(ByRef ps As ParseState, ByRef es As ExecState, ByVal targetNodeIdx As Integer, ByRef pipeInput As ExecValue, ByRef result As ExecValue, ByRef errText As String) As Integer
     If targetNodeIdx < 0 Or targetNodeIdx >= ps.ast.count Then
         errText = "Expression: pipe target missing"
@@ -2597,12 +2946,12 @@ Private Function ExecEvalPipeInvoke(ByRef ps As ParseState, ByRef es As ExecStat
         ExecEnsureVar es, tmpName
         ExecSetVarValue es, tmpName, pipeInput
 
-        Dim identNode As Integer
-        identNode = ASTNewNode(ps.ast, "IDENT", tmpName, "", ps.ast.nodes(targetNodeIdx).lineNo, ps.ast.nodes(targetNodeIdx).colNo)
-
-        Dim callNode As Integer
-        callNode = ASTNewNode(ps.ast, "CALL_EXPR", ps.ast.nodes(targetNodeIdx).value, "", ps.ast.nodes(targetNodeIdx).lineNo, ps.ast.nodes(targetNodeIdx).colNo)
-        ASTAddChild ps.ast, callNode, identNode
+        Dim callNode As Integer = -1
+        If targetNodeIdx < gExecNodeMemoSize Then callNode = gExecPipeCallMemo(targetNodeIdx) - 1
+        If callNode < 0 Then
+            errText = "exec: pipe target call node was not prepared (ExecNodeMemoReset)"
+            Return 0
+        End If
 
         Dim callValue As Integer
         If ExecEvalCall(ps, es, pipeTargetName, callNode, 1, callValue, errText) = 0 Then Return 0
@@ -2625,11 +2974,12 @@ End Function
 
 Private Function ExecIsBuiltinCallName(ByRef callName As String) As Integer
     If UXBStep3EnumBaseType(callName) <> "" Then Return 1
+    If UXBParseFamilyIsStatusBuiltin(callName) <> 0 OrElse UXBParseFamilyValueBuiltinKind(callName) <> 0 Then Return 1   ' TIP-P2b
     If UCase(callName) = "CSRLIN" Or UCase(callName) = "POS" Then Return 1
     Select Case UCase(callName)
-    Case "DLL", "API", "CALL", "SIZEOF", "OFFSETOF", "INSTANCEOF", "BOOLEAN", "BOOL", "I8", "U8", "I16", "U16", "I32", "U32", "I64", "U64", "F32", "F64", "PTR", "LEN", "ABS", "INT", "SGN", "VAL", "ASC", "CINT", "CLNG", "CDBL", "CSNG", "FIX", "SQR", "SIN", "COS", "TAN", "ATN", "EXP", "LOG", "UCASE", "LCASE", "LTRIM", "RTRIM", "TRIM", "LEFT", "RIGHT", "MID", "INSTR", "SPACE", "STRING", "CHR", "STR", "RND", "TIMER", "LOF", "EOF", "INKEY", "GETKEY", "PEEK", "PEEKB", "PEEKW", "PEEKD", "PEEKQ", "VARPTR", "SADD", "LPTR", "CODEPTR", "LBOUND", "UBOUND", _
+    Case "DLL", "API", "CALL", "SIZEOF", "OFFSETOF", "INSTANCEOF", "BOOLEAN", "BOOL", "I8", "U8", "I16", "U16", "I32", "U32", "I64", "U64", "F32", "F64", "PTR", "REF", "ERASE", "LEN", "ABS", "INT", "SGN", "ISNAN", "ISINF", "ISFINITE", "VAL", "ASC", "CINT", "CLNG", "CDBL", "CSNG", "FIX", "ROUND", "SQR", "SIN", "COS", "TAN", "ATN", "EXP", "LOG", "UCASE", "LCASE", "LTRIM", "RTRIM", "TRIM", "LEFT", "RIGHT", "MID", "INSTR", "SPACE", "STRING", "CHR", "STR", "RND", "TIMER", "LOF", "EOF", "INKEY", "GETKEY", "PEEK", "PEEKB", "PEEKW", "PEEKD", "PEEKQ", "VARPTR", "SADD", "LPTR", "CODEPTR", "LBOUND", "UBOUND", _
          "HEX", "OCT", "BIN", "BIGINIT", "BIGF", "BIGD", "BALL", "BIGI", "BIGINT", "EXTFP", "FP80", "FP128", _
-         "LIST_NEW", "DICT_NEW", "SET_NEW", "LISTLEN", "LISTGET", "LISTSET", "LISTADD", "LISTREMOVE", "LISTCLEAR", "DICTLEN", "DICTHAS", "DICTGET", "DICTSET", "DICTCLEAR", "SETLEN", "SETHAS", "SETADD", "SETREMOVE", "SETCLEAR"
+         "CHAIN", "ZIP", "LIST_NEW", "DICT_NEW", "SET_NEW", "LISTLEN", "LISTGET", "LISTSET", "LISTADD", "LISTREMOVE", "LISTCLEAR", "DICTLEN", "DICTHAS", "DICTGET", "DICTSET", "DICTCLEAR", "SETLEN", "SETHAS", "SETADD", "SETREMOVE", "SETCLEAR"
         Return 1
     End Select
 
@@ -2656,6 +3006,7 @@ End Sub
 Private Sub ExecRestoreVars(ByRef es As ExecState, snapshotVars() As ExecVar, ByVal snapshotCount As Integer, ByVal snapshotNextAddr As UInteger)
     es.count = snapshotCount
     es.nextVarAddr = snapshotNextAddr
+    gExecVarLayoutGen += 1   ' ExecFindVarRaw bellegi
 
     If snapshotCount <= 0 Then
         ' Keep allocated pages for later frames in this run.
@@ -2735,13 +3086,13 @@ Private Function ExecBuildFieldPath(ByRef ps As ParseState, ByRef es As ExecStat
         Return 0
     End If
 
-    Dim n As ASTNode
-    n = ps.ast.nodes(nodeIdx)
+    Dim n As ASTNode Ptr   ' AST yurutme sirasinda degismez (bkz. ExecNodeMemoReset): kopya yerine isaretci
+    n = @ps.ast.nodes(nodeIdx)
     Dim k As String
-    k = UCase(n.kind)
+    k = UCase(n->kind)
 
     If k = "IDENT" Or k = "KEYWORD_REF" Then
-        rootNameOut = UCase(Trim(n.value))
+        rootNameOut = UCase(Trim(n->value))
         rootNodeOut = nodeIdx
         Return IIf(rootNameOut <> "", 1, 0)
     End If
@@ -2749,13 +3100,30 @@ Private Function ExecBuildFieldPath(ByRef ps As ParseState, ByRef es As ExecStat
     If k = "CALL_EXPR" Then
         ' Path construction is structural. The field resolver evaluates the
         ' actual index once; probing here used to run a side-effecting index twice.
-        Dim idxVar As Integer = ExecFindVar(es, n.value)
-        If idxVar < 0 OrElse ExecVarAt(es, idxVar).isArray = 0 Then
+        ' R2/S-227: inline TYPE-array fields use CALL_EXPR.value such as
+        ' `p.vals` while the receiver is the plain record variable `p`.
+        ' Preserve that root and encode the constant index into the complete
+        ' layout path so `p.vals(0).x` resolves without materializing an
+        ' intermediate record ExecValue.
+        If n->left >= 0 AndAlso UCase(Trim(ps.ast.nodes(n->left).kind)) = "IDENT" AndAlso InStr(n->value, ".") > 0 AndAlso ExecChildCount(ps, nodeIdx) = 1 Then
+            Dim inlineIndexNode As Integer = ExecChildAt(ps, nodeIdx, 0)
+            If inlineIndexNode >= 0 AndAlso UCase(Trim(ps.ast.nodes(inlineIndexNode).kind)) = "NUMBER" Then
+                Dim inlineFieldPath As String = Mid(Trim(n->value), InStr(Trim(n->value), ".") + 1)
+                rootNameOut = UCase(Trim(ps.ast.nodes(n->left).value))
+                rootNodeOut = n->left
+                pathOut = UCase(inlineFieldPath) & "(" & Trim(ps.ast.nodes(inlineIndexNode).value) & ")"
+                Return IIf(rootNameOut <> "" And pathOut <> "", 1, 0)
+            End If
+        End If
+        Dim idxVar As Integer = ExecFindVar(es, n->value)
+        Dim isRefAggregate As Integer = 0
+        If idxVar >= 0 AndAlso Left(UCase(Trim(ExecVarAt(es, idxVar).declType)), 7) = "REF TO " Then isRefAggregate = 1
+        If idxVar < 0 OrElse (ExecVarAt(es, idxVar).isArray = 0 AndAlso isRefAggregate = 0) Then
             errText = "exec: field access base must be identifier, array access or field"
             Return 0
         End If
 
-        rootNameOut = UCase(Trim(n.value))
+        rootNameOut = UCase(Trim(n->value))
         rootNodeOut = nodeIdx
         Return IIf(rootNameOut <> "", 1, 0)
     End If
@@ -2768,14 +3136,14 @@ Private Function ExecBuildFieldPath(ByRef ps As ParseState, ByRef es As ExecStat
     Dim parentRoot As String
     Dim parentPath As String
     Dim parentRootNode As Integer
-    If ExecBuildFieldPath(ps, es, n.left, parentRoot, parentPath, parentRootNode, errText) = 0 Then Return 0
+    If ExecBuildFieldPath(ps, es, n->left, parentRoot, parentPath, parentRootNode, errText) = 0 Then Return 0
 
     rootNameOut = parentRoot
     rootNodeOut = parentRootNode
     If parentPath = "" Then
-        pathOut = UCase(Trim(n.value))
+        pathOut = UCase(Trim(n->value))
     Else
-        pathOut = parentPath & "." & UCase(Trim(n.value))
+        pathOut = parentPath & "." & UCase(Trim(n->value))
     End If
 
     Return IIf(rootNameOut <> "" And pathOut <> "", 1, 0)
@@ -3302,6 +3670,38 @@ Private Function ExecResolveFieldPolicy(ByRef ps As ParseState, ByRef rootTypeRa
     Return 1
 End Function
 
+Function ExecTryResolveInlineFieldArray(ByRef ps As ParseState, ByRef es As ExecState, ByVal nodeIdx As Integer, ByRef fieldRefOut As ExecResolvedField, ByRef errText As String) As Integer
+    If nodeIdx < 0 Or nodeIdx >= ps.ast.count Then Return 0
+    If UCase(Trim(ps.ast.nodes(nodeIdx).kind)) <> "CALL_EXPR" Then Return 0
+    Dim fieldPath As String = Trim(ps.ast.nodes(nodeIdx).value)
+    Dim dotPos As Integer = InStr(fieldPath, ".")
+    If dotPos <= 0 Or dotPos >= Len(fieldPath) Then Return 0
+    Dim baseIdx As Integer = ps.ast.nodes(nodeIdx).left
+    If baseIdx < 0 OrElse baseIdx >= ps.ast.count OrElse UCase(Trim(ps.ast.nodes(baseIdx).kind)) <> "IDENT" Then Return 0
+    Dim rootName As String = UCase(Trim(ps.ast.nodes(baseIdx).value))
+    Dim rootIdx As Integer = ExecFindVar(es, rootName)
+    If rootIdx < 0 Then Return 0
+    Dim rootType As String = UCase(Trim(ExecVarAt(es, rootIdx).declType))
+    If Left(rootType, 5) = "TYPE_" Then rootType = Mid(rootType, 6)
+    Dim fieldName As String = UCase(Trim(Mid(fieldPath, dotPos + 1)))
+    If rootType = "" Or fieldName = "" Or ExecChildCount(ps, nodeIdx) <> 1 Then Return 0
+    Dim indexValue As Integer = ExecEvalNode(ps, es, ExecChildAt(ps, nodeIdx, 0), errText)
+    If errText <> "" Then Return -1
+    Dim elemOffset As Integer, elemSize As Integer, elemType As String, layoutErr As String
+    If TypeLayoutResolvePath(ps, rootType, fieldName & "(" & LTrim(Str(indexValue)) & ")", elemOffset, elemType, elemSize, layoutErr) = 0 Then
+        errText = "exec: inline field array resolve failed " & layoutErr
+        Return -1
+    End If
+    If ExecVarAt(es, rootIdx).addr = 0 Then errText = "exec: inline field root has no storage": Return -1
+    fieldRefOut.address = ExecVarAt(es, rootIdx).addr + CUInt(elemOffset)
+    fieldRefOut.typeText = UCase(Trim(elemType))
+    fieldRefOut.byteSize = elemSize
+    fieldRefOut.rootType = rootType
+    fieldRefOut.rootAddress = ExecVarAt(es, rootIdx).addr
+    fieldRefOut.pathText = fieldName & "(" & LTrim(Str(indexValue)) & ")"
+    Return 1
+End Function
+
 Private Function ExecResolveFieldAccess(ByRef ps As ParseState, ByRef es As ExecState, ByVal nodeIdx As Integer, ByRef baseAddrOut As UInteger, ByRef targetTypeOut As String, ByRef targetSizeOut As Integer, ByRef rootTypeOut As String, ByRef rootAddrOut As UInteger, ByRef pathOut As String, ByRef errText As String) As Integer
     Dim rootName As String
     Dim pathText As String
@@ -3359,6 +3759,29 @@ Private Function ExecResolveFieldAccess(ByRef ps As ParseState, ByRef es As Exec
     Dim rootIdx As Integer
     rootIdx = ExecFindVar(es, rootName)
     If rootIdx = -1 Then
+        ' S-231: `Sinif.uye` -- kok bir degisken degil SINIF adi. Yalniz tek parcali bir STATIC uye yolu
+        ' kabul edilir; deger nesne belleginde degil gExecStaticFieldSlots'ta yasar (adres 0, Read/Write
+        ' ResolvedFieldValue statik dalda adrese dokunmadan doner).
+        Dim staticClassName As String = UCase(Trim(rootName))
+        If ExecFindClassDeclNode(ps, staticClassName) <> -1 AndAlso InStr(pathText, ".") = 0 AndAlso InStr(pathText, "(") = 0 Then
+            Dim sIsStatic As Integer, sIsRo As Integer, sKey As String, sAllowR As Integer, sAllowW As Integer, sFieldNode As Integer
+            If ExecResolveFieldPolicy(ps, staticClassName, pathText, sIsStatic, sIsRo, sKey, sAllowR, sAllowW, sFieldNode) <> 0 AndAlso sIsStatic <> 0 Then
+                Dim sType As String
+                If ExecFieldNodeTypeName(ps, sFieldNode, sType) = 0 Then
+                    errText = "exec: static field type missing " & staticClassName & "." & pathText
+                    Return 0
+                End If
+                targetTypeOut = UCase(Trim(sType))
+                targetSizeOut = ExecTypeElemSizeBytes(targetTypeOut)
+                rootTypeOut = staticClassName
+                rootAddrOut = 0
+                baseAddrOut = 0
+                pathOut = pathText
+                Return 1
+            End If
+            errText = "exec: class name used as value; only STATIC members are reachable through " & staticClassName
+            Return 0
+        End If
         errText = "exec: field root variable missing " & rootName
         Return 0
     End If
@@ -3396,9 +3819,30 @@ Private Function ExecResolveFieldAccess(ByRef ps As ParseState, ByRef es As Exec
             Return 0
         End If
 
+        ' S-113: REF TO TYPE indexes an inline aggregate in its backing array.
+        ' The descriptor carries the stable array id; recover the source
+        ' variable's inline base address for ordinary field layout access.
+        If Left(rootDeclType, 7) = "REF TO " Then
+            rootType = Mid(rootDeclType, 8)
+            Dim refSourceIdx As Integer = -1
+            Dim refArrayId As Integer = ExecVarAt(es, rootIdx).value.refArrayId
+            For refScan As Integer = 0 To es.count - 1
+                If es.vars(refScan).arrayId = refArrayId And es.vars(refScan).isArray <> 0 Then refSourceIdx = refScan: Exit For
+            Next refScan
+            If refSourceIdx < 0 Then
+                errText = "exec: REF backing array missing"
+                Return 0
+            End If
+            Dim refElemSize As Integer
+            Dim refElemErr As String
+            If TypeLayoutSizeOf(ps, rootType, refElemSize, refElemErr) = 0 Then
+                errText = "exec: REF aggregate element layout missing " & refElemErr
+                Return 0
+            End If
+            baseAddr = ExecVarAt(es, refSourceIdx).addr + CUInt(elemIndex * refElemSize)
         ' S-617: a class array element contains the object reference, not
         ' the object's inline bytes. Use the same value as arr(i) and aliases.
-        If ExecFindClassDeclNode(ps, rootType) <> -1 Then
+        ElseIf ExecFindClassDeclNode(ps, rootType) <> -1 Then
             Dim elementRef As ExecValue
             If ExecGetArrayElement(es, arrayVarIdx, elemIndex, elementRef) = 0 Then
                 errText = "exec: array element read failed"
@@ -3411,6 +3855,10 @@ Private Function ExecResolveFieldAccess(ByRef ps As ParseState, ByRef es As Exec
             End If
         Else
         Dim elemSize As Integer
+        Dim elemMemo As Integer = IIf(nodeIdx >= 0 AndAlso nodeIdx < gExecNodeMemoSize, 1, 0)
+        If elemMemo <> 0 AndAlso gExecFieldResElemSize(nodeIdx) > 0 AndAlso gExecFieldResElemRoot(nodeIdx) = rootType Then
+            elemSize = gExecFieldResElemSize(nodeIdx)
+        Else
         elemSize = ExecTypeElemSizeBytes(rootType)
         If elemSize <= 0 Then
             Dim elemLayoutErr As String
@@ -3418,6 +3866,8 @@ Private Function ExecResolveFieldAccess(ByRef ps As ParseState, ByRef es As Exec
                 errText = "exec: indexed field element layout missing " & elemLayoutErr
                 Return 0
             End If
+        End If
+            If elemMemo <> 0 AndAlso elemSize > 0 Then gExecFieldResElemRoot(nodeIdx) = rootType: gExecFieldResElemSize(nodeIdx) = elemSize
         End If
 
         If elemSize <= 0 Then
@@ -3456,16 +3906,27 @@ Private Function ExecResolveFieldAccess(ByRef ps As ParseState, ByRef es As Exec
 
     Dim fieldErr As String
     Dim fieldOffset As Integer
-    If TypeLayoutResolvePath(ps, rootType, pathText, fieldOffset, targetTypeOut, targetSizeOut, fieldErr) = 0 Then
-        errText = "exec: field resolve failed " & fieldErr
-        Return 0
+    Dim resMemo As Integer = IIf(nodeIdx >= 0 AndAlso nodeIdx < gExecNodeMemoSize, 1, 0)
+    If resMemo <> 0 AndAlso gExecFieldResSize(nodeIdx) > 0 AndAlso gExecFieldResRoot(nodeIdx) = rootType AndAlso gExecFieldResPath(nodeIdx) = pathText Then
+        fieldOffset = gExecFieldResOff(nodeIdx)
+        targetTypeOut = gExecFieldResType(nodeIdx)
+        targetSizeOut = gExecFieldResSize(nodeIdx)
+    Else
+        If TypeLayoutResolvePath(ps, rootType, pathText, fieldOffset, targetTypeOut, targetSizeOut, fieldErr) = 0 Then
+            errText = "exec: field resolve failed " & fieldErr
+            Return 0
+        End If
+        targetTypeOut = UCase(Trim(targetTypeOut))
+        If resMemo <> 0 AndAlso targetSizeOut > 0 Then
+            gExecFieldResRoot(nodeIdx) = rootType: gExecFieldResPath(nodeIdx) = pathText
+            gExecFieldResOff(nodeIdx) = fieldOffset: gExecFieldResType(nodeIdx) = targetTypeOut: gExecFieldResSize(nodeIdx) = targetSizeOut
+        End If
     End If
 
     rootAddrOut = baseAddr
     baseAddrOut = baseAddr + CUInt(fieldOffset)
     rootTypeOut = rootType
     pathOut = pathText
-    targetTypeOut = UCase(Trim(targetTypeOut))
     Return 1
 End Function
 
@@ -3640,15 +4101,24 @@ Private Function ExecWriteScalarField(ByRef kindText As String, ByVal widthBytes
 End Function
 
 Private Function ExecReadFieldValue(ByRef ps As ParseState, ByRef es As ExecState, ByVal nodeIdx As Integer, ByRef valueOut As ExecValue, ByRef errText As String) As Integer
-    Dim namespaceConstDecl As Integer
-    Dim namespaceConstInit As Integer
-    If UXBAstResolveNamespaceConstField(ps.ast, nodeIdx, namespaceConstDecl, namespaceConstInit) <> 0 Then
-        Return ExecEvalExpression(ps, namespaceConstInit, es, valueOut, errText)
-    End If
+    Dim fieldKind As Integer = 0
+    If nodeIdx >= 0 AndAlso nodeIdx < gExecNodeMemoSize Then fieldKind = gExecFieldKindMemo(nodeIdx)
+    If fieldKind <> 1 Then
+        Dim namespaceConstDecl As Integer
+        Dim namespaceConstInit As Integer
+        If UXBAstResolveNamespaceConstField(ps.ast, nodeIdx, namespaceConstDecl, namespaceConstInit) <> 0 Then
+            If nodeIdx >= 0 AndAlso nodeIdx < gExecNodeMemoSize Then gExecFieldKindMemo(nodeIdx) = 2
+            Return ExecEvalExpression(ps, namespaceConstInit, es, valueOut, errText)
+        End If
 
-    Dim enumHandled As Integer
-    If ExecTryReadEnumMember(ps, es, nodeIdx, enumHandled, valueOut, errText) = 0 Then Return 0
-    If enumHandled <> 0 Then Return 1
+        Dim enumHandled As Integer
+        If ExecTryReadEnumMember(ps, es, nodeIdx, enumHandled, valueOut, errText) = 0 Then Return 0
+        If enumHandled <> 0 Then
+            If nodeIdx >= 0 AndAlso nodeIdx < gExecNodeMemoSize Then gExecFieldKindMemo(nodeIdx) = 3
+            Return 1
+        End If
+        If nodeIdx >= 0 AndAlso nodeIdx < gExecNodeMemoSize Then gExecFieldKindMemo(nodeIdx) = 1
+    End If
 
     ' S-030: TASK/TASKGROUP tutamaci .STATUS/.RESULT/.ERRORTEXT alanlari --
     ' gercek bir CLASS degildir, bu yuzden asagidaki alan cozumleyicisinden
@@ -3705,7 +4175,7 @@ Private Function ExecReadResolvedFieldValue(ByRef ps As ParseState, ByRef es As 
             errText = "exec: property GET accessor denied " & fieldRef.pathText
             Return 0
         End If
-        If fieldNode <> -1 And UCase(ps.ast.nodes(fieldNode).kind) = "CLASS_PROPERTY_DECL" Then
+        If fieldNode <> -1 AndAlso UCase(ps.ast.nodes(fieldNode).kind) = "CLASS_PROPERTY_DECL" Then
             If ExecRunClassPropertyGetBody(ps, es, fieldNode, fieldRef.rootType, fieldRef.rootAddress, valueOut, errText) <> 0 Then Return 1
         End If
         If isStaticField <> 0 Then
@@ -3718,7 +4188,7 @@ Private Function ExecReadResolvedFieldValue(ByRef ps As ParseState, ByRef es As 
 
     If ExecFieldIsString(fieldRef.typeText) <> 0 Then
         ExecValueInit valueOut
-        valueOut.valueType = "STRING"
+        valueOut.valueType = EXEC_VT_STRING
         If fieldRef.byteSize >= 8 Then
             valueOut.stringValue = ExecFieldStringLookup(VMemPeekQ(fieldRef.address))
         Else
@@ -3736,6 +4206,10 @@ Private Function ExecReadResolvedFieldValue(ByRef ps As ParseState, ByRef es As 
     End If
 
     Select Case fieldRef.typeText
+    Case "BOOLEAN", "TYPE_BOOLEAN"
+        ' BOOLEAN alan bir baytta saklanir (yazim TRUE -> 255); okuma dilin TRUE degeri -1'dir (diger bes motor ve
+        ' duz BOOLEAN degisken gibi). Eskiden bayt isaretsiz okunup 255 yaziliyordu.
+        ExecValueSetInteger valueOut, IIf(VMemPeekB(fieldRef.address) <> 0, -1, 0)
     Case "I8", "U8"
         ExecValueSetInteger valueOut, VMemPeekB(fieldRef.address)
     Case "I16", "U16", "SHORT"
@@ -3791,7 +4265,7 @@ Private Function ExecWriteResolvedFieldValue(ByRef ps As ParseState, ByRef es As
             errText = "exec: property SET accessor denied " & fieldRef.pathText
             Return 0
         End If
-        If fieldNode <> -1 And UCase(ps.ast.nodes(fieldNode).kind) = "CLASS_PROPERTY_DECL" Then
+        If fieldNode <> -1 AndAlso UCase(ps.ast.nodes(fieldNode).kind) = "CLASS_PROPERTY_DECL" Then
             If ExecRunClassPropertySetBody(ps, es, fieldNode, fieldRef.rootType, fieldRef.rootAddress, valueIn, errText) <> 0 Then Return 1
         End If
         If isReadonlyField <> 0 Then
@@ -4098,7 +4572,7 @@ Private Function ExecEvalBuiltinCall(ByRef ps As ParseState, ByRef es As ExecSta
     Case "SIZEOF", "OFFSETOF", "INSTANCEOF"
         Return ExecEvalBuiltinLayoutCategory(ps, es, callName, callNodeIdx, errText)
 
-    Case "ABS", "INT", "SGN", "VAL", "CINT", "CLNG", "CDBL", "CSNG", "FIX", "SQR", "SIN", "COS", "TAN", "ATN", "EXP", "LOG"
+    Case "ABS", "INT", "SGN", "VAL", "CINT", "CLNG", "CDBL", "CSNG", "FIX", "ROUND", "SQR", "SIN", "COS", "TAN", "ATN", "EXP", "LOG", "ISNAN", "ISINF", "ISFINITE", "_UXB_VAL_STATUS", "_UXB_VALI8_VALUE", "_UXB_VALU8_VALUE", "_UXB_VALI16_VALUE", "_UXB_VALU16_VALUE", "_UXB_VALI32_VALUE", "_UXB_VALU32_VALUE", "_UXB_VALI64_VALUE", "_UXB_VALU64_VALUE", "_UXB_VALF32_VALUE", "_UXB_VALF64_VALUE"
         ' S-137: the integer-only ExecEvalBuiltinScalarCategory path rounded the argument to an Integer
         ' first (`IF SQR(x) > 1.5`, `a(INT(2.7))`, `FOR i = 1 TO SQR(n)`, `VAL("2.75")` all computed on
         ' the rounded value). These builtins are evaluated by the value evaluator, which sees the whole
@@ -4135,13 +4609,16 @@ Private Function ExecEvalBuiltinCall(ByRef ps As ParseState, ByRef es As ExecSta
     Case "PEEK", "PEEKB", "PEEKW", "PEEKD", "PEEKQ"
         Return ExecEvalBuiltinPeekCategory(ps, es, callName, callNodeIdx, errText)
 
-    Case "VARPTR", "SADD", "LPTR", "CODEPTR"
+    Case "REF", "VARPTR", "SADD", "LPTR", "CODEPTR"
         Return ExecEvalBuiltinPointerCategory(ps, es, callName, callNodeIdx, errText)
+
+    Case "ERASE"
+        Return ExecEvalERASE(ps, callNodeIdx, es, errText)
 
     Case "LBOUND", "UBOUND"
         Return ExecEvalBuiltinArrayBoundsCategory(ps, es, callName, callNodeIdx, errText)
 
-    Case "LIST_NEW", "DICT_NEW", "SET_NEW", "LISTLEN", "LISTGET", "LISTSET", "LISTADD", "LISTREMOVE", "LISTCLEAR", "DICTLEN", "DICTHAS", "DICTGET", "DICTSET", "DICTCLEAR", "SETLEN", "SETHAS", "SETADD", "SETREMOVE", "SETCLEAR"
+    Case "CHAIN", "ZIP", "LIST_NEW", "DICT_NEW", "SET_NEW", "LISTLEN", "LISTGET", "LISTSET", "LISTADD", "LISTREMOVE", "LISTCLEAR", "DICTLEN", "DICTHAS", "DICTGET", "DICTSET", "DICTCLEAR", "SETLEN", "SETHAS", "SETADD", "SETREMOVE", "SETCLEAR"
         Return ExecEvalBuiltinCollectionCategory(ps, es, callName, callNodeIdx, errText)
 
     Case Else
@@ -4276,15 +4753,15 @@ Private Function ExecFindAliasTargetText(ByRef ps As ParseState, ByRef aliasUppe
     Dim i As Integer
     i = ExecAliasIndexFindHead(ps, aliasUpper)
     Do While i <> -1
-        Dim n As ASTNode
-        n = ps.ast.nodes(i)
+        Dim n As ASTNode Ptr   ' AST yurutme sirasinda degismez (bkz. ExecNodeMemoReset): kopya yerine isaretci
+        n = @ps.ast.nodes(i)
         If callLineNo <= 0 Then
             bestAliasNode = i
             Exit Do
         End If
-        If n.lineNo <= callLineNo And n.lineNo >= bestLineNo Then
+        If n->lineNo <= callLineNo And n->lineNo >= bestLineNo Then
             bestAliasNode = i
-            bestLineNo = n.lineNo
+            bestLineNo = n->lineNo
         End If
         i = ps.aliasChainNext(i)
     Loop
@@ -4293,7 +4770,7 @@ Private Function ExecFindAliasTargetText(ByRef ps As ParseState, ByRef aliasUppe
 
     Dim targetNode As Integer
     targetNode = ps.ast.nodes(bestAliasNode).firstChild
-    If targetNode = -1 Or UCase(ps.ast.nodes(targetNode).kind) <> "ALIAS_TARGET" Then
+    If targetNode = -1 OrElse UCase(ps.ast.nodes(targetNode).kind) <> "ALIAS_TARGET" Then
         errText = "exec: ALIAS target missing for " & aliasUpper
         Return 0
     End If
@@ -4355,6 +4832,26 @@ Private Function ExecEvalCall(ByRef ps As ParseState, ByRef es As ExecState, ByV
 
         ' Geri uyumluluk: Class.method(), SUPER.method() ve eski parser ciktisi.
         Return ExecEvalMethodCall(ps, es, callName, callNodeIdx, expectValue, valueOut, errText)
+    End If
+
+    ' S-715: AST execution must honor lexical namespace ownership before the
+    ' program-wide USING table.  MIR already lowers this path as
+    ' <namespace>_<routine>; the AST interpreter previously looked only at the
+    ' unqualified routine map, so a USING import could hijack a sibling call.
+    ' Resolve the routine that encloses the currently executing routine first.
+    Dim enclosingNamespace As String
+    enclosingNamespace = ""
+    If es.runtime.currentRoutineNodeIdx >= 0 Then
+        If ExecFindNodeNamespace(ps, es.runtime.currentRoutineNodeIdx, enclosingNamespace) <> 0 Then
+            enclosingNamespace = UCase(Trim(enclosingNamespace))
+            If enclosingNamespace <> "" Then
+                Dim lexicalRoutineName As String
+                lexicalRoutineName = enclosingNamespace & "_" & callName
+                If ExecRoutineIndexOf(es, lexicalRoutineName) <> -1 Then
+                    Return ExecEvalUserCall(ps, es, lexicalRoutineName, callNodeIdx, expectValue, valueOut, errText)
+                End If
+            End If
+        End If
     End If
 
     ' A declared routine wins over the implicit same-named function result
@@ -4427,10 +4924,10 @@ Private Function ExecEvalNode(ByRef ps As ParseState, ByRef es As ExecState, ByV
         gExecLastCallValueExValid = 1
         Return ExecValueToInteger(snapshotValue)
     End If
-    Dim n As ASTNode
-    n = ps.ast.nodes(nodeIdx)
+    Dim n As ASTNode Ptr   ' AST yurutme sirasinda degismez (bkz. ExecNodeMemoReset): kopya yerine isaretci
+    n = @ps.ast.nodes(nodeIdx)
 
-    Select Case UCase(n.kind)
+    Select Case UCase(n->kind)
     Case "NUMBER"
         ' S-055 follow-up: FreeBASIC's ValInt() silently misbehaves outside
         ' signed-32-bit range -- it correctly returns the bit pattern for
@@ -4445,47 +4942,47 @@ Private Function ExecEvalNode(ByRef ps As ParseState, ByRef es As ExecState, ByV
         ' ValInt() for every value that already worked, so this is a pure
         ' widening with no behavior change in the previously-correct range.
         ' S-078: exact for every 64-bit pattern (a literal above I64 max keeps its
-        ' bits); floating literals still go through Val.
-        If UXBNumberLiteralIsFloat(n.value) <> 0 Then Return CLngInt(Val(n.value))
-        If Left(Trim(n.value), 1) = "-" Then Return ValLng(n.value)
-        Return CLngInt(ValULng(n.value))
+        ' bits); floating literals use the shared correctly-rounded reader.
+        If UXBNumberLiteralIsFloat(n->value) <> 0 Then Return CLngInt(UXBFloatLiteralValue(n->value))
+        If Left(Trim(n->value), 1) = "-" Then Return ValLng(n->value)
+        Return CLngInt(ValULng(n->value))
 
     Case "STRING"
-        Return ValInt(n.value)
+        Return ValInt(n->value)
 
     Case "BOOLEAN"
-        Return IIf(UCase(Trim(n.value)) = "TRUE" Or Trim(n.value) = "-1", -1, 0)
+        Return IIf(UCase(Trim(n->value)) = "TRUE" Or Trim(n->value) = "-1", -1, 0)
 
     Case "IDENT"
         Dim identValue As Integer
         Dim identResolve As Integer
-        identResolve = ExecResolveThisMeIdentValue(es, n.value, identValue, errText)
+        identResolve = ExecResolveThisMeIdentValue(es, n->value, identValue, errText)
         If identResolve = 0 Then Return 0
         If identResolve = 2 Then
             ' S-140: not a variable/constant -> a constant of the running routine's namespace?
             Dim identNsValue As ExecValue
             Dim identNsFound As Integer
-            If ExecTryReadEnclosingNamespaceConst(ps, es, UCase(Trim(n.value)), identNsFound, identNsValue, errText) = 0 Then Return 0
+            If ExecTryReadEnclosingNamespaceConst(ps, es, UCase(Trim(n->value)), identNsFound, identNsValue, errText) = 0 Then Return 0
             If identNsFound <> 0 Then Return ExecValueToInteger(identNsValue)
         End If
         Return identValue
 
     Case "KEYWORD_REF"
         Dim keywordValue As Integer
-        If ExecResolveThisMeIdentValue(es, n.value, keywordValue, errText) = 0 Then Return 0
+        If ExecResolveThisMeIdentValue(es, n->value, keywordValue, errText) = 0 Then Return 0
         Return keywordValue
 
     Case "UNARY"
         Dim unaryExprNode As Integer
-        unaryExprNode = n.left
-        If unaryExprNode = -1 Then unaryExprNode = n.right
+        unaryExprNode = n->left
+        If unaryExprNode = -1 Then unaryExprNode = n->right
         If unaryExprNode = -1 Then
             errText = "exec: unary operand missing"
             Return 0
         End If
 
         Dim rv As Integer
-        Select Case n.op
+        Select Case n->op
         Case "+"
             rv = ExecEvalNode(ps, es, unaryExprNode, errText)
             If errText <> "" Then Return 0
@@ -4519,7 +5016,7 @@ Private Function ExecEvalNode(ByRef ps As ParseState, ByRef es As ExecState, ByV
             If errText <> "" Then Return 0
             Return &h10000000 Or (rv And &h00FFFFFF)
         Case Else
-            errText = "exec: unsupported unary op " & n.op
+            errText = "exec: unsupported unary op " & n->op
             Return 0
         End Select
 
@@ -4534,22 +5031,29 @@ Private Function ExecEvalNode(ByRef ps As ParseState, ByRef es As ExecState, ByV
         ' `IF bigI64 > 3000000000` and every U64 ordering were wrong here. When an
         ' operand's static type is I64/U64, hand the whole expression to the value
         ' evaluator (full 64-bit patterns, static-type-driven signedness).
+        Dim binWide As Integer = 0
+        If nodeIdx < gExecNodeMemoSize Then binWide = gExecBinWideMemo(nodeIdx)
+        If binWide = 2 Then
+            Dim memoWideValue As ExecValue
+            If ExecEvalExpression(ps, nodeIdx, es, memoWideValue, errText) = 0 Then Return 0
+            Return ExecValueToInteger(memoWideValue)
+        End If
         Dim wideOpNorm As String
-        wideOpNorm = UCase(Trim(n.op))
-        If wideOpNorm <> "|>" And wideOpNorm <> "&&" And wideOpNorm <> "||" And wideOpNorm <> "ANDALSO" And wideOpNorm <> "ORELSE" Then
+        If binWide = 0 Then wideOpNorm = UCase(Trim(n->op))
+        If binWide = 0 AndAlso wideOpNorm <> "|>" And wideOpNorm <> "&&" And wideOpNorm <> "||" And wideOpNorm <> "ANDALSO" And wideOpNorm <> "ORELSE" Then
             ' S-088: a U32 operand/result also needs the value evaluator (the 32-bit
             ' evaluator saw `1 - 2` on U32 as -1 and `(a - b) > 5` as false). The type pass
             ' stamps every expression node's canonical type in typeName.
             Dim u32Involved As Integer
             u32Involved = 0
-            If UXBStep3TypeIsU32(n.typeName) <> 0 Then u32Involved = 1
+            If UXBStep3TypeIsU32(n->typeName) <> 0 Then u32Involved = 1
             Dim rotateInvolved As Integer
             rotateInvolved = IIf(wideOpNorm = "ROL" Or wideOpNorm = "ROR", 1, 0)
-            If n.left >= 0 Then
-                If UXBStep3TypeIsU32(ps.ast.nodes(n.left).typeName) <> 0 Then u32Involved = 1
+            If n->left >= 0 Then
+                If UXBStep3TypeIsU32(ps.ast.nodes(n->left).typeName) <> 0 Then u32Involved = 1
             End If
-            If n.right >= 0 Then
-                If UXBStep3TypeIsU32(ps.ast.nodes(n.right).typeName) <> 0 Then u32Involved = 1
+            If n->right >= 0 Then
+                If UXBStep3TypeIsU32(ps.ast.nodes(n->right).typeName) <> 0 Then u32Involved = 1
             End If
             ' S-133: a STRING/WSTRING operand also needs the value evaluator. This evaluator's own
             ' "=","<>","<",">","<=",">=" cases below compare the two sides as plain Integer -- for a
@@ -4561,13 +5065,13 @@ Private Function ExecEvalNode(ByRef ps As ParseState, ByRef es As ExecState, ByV
             ' affected, which is why only conditions/loops built on this integer evaluator were wrong.
             Dim stringInvolved As Integer
             stringInvolved = 0
-            If n.left >= 0 Then
-                If UCase(Trim(ps.ast.nodes(n.left).kind)) = "STRING" Then stringInvolved = 1
-                If UXBStep3TypeIsString(ps.ast.nodes(n.left).typeName) <> 0 Then stringInvolved = 1
+            If n->left >= 0 Then
+                If UCase(Trim(ps.ast.nodes(n->left).kind)) = "STRING" Then stringInvolved = 1
+                If UXBStep3TypeIsString(ps.ast.nodes(n->left).typeName) <> 0 Then stringInvolved = 1
             End If
-            If n.right >= 0 Then
-                If UCase(Trim(ps.ast.nodes(n.right).kind)) = "STRING" Then stringInvolved = 1
-                If UXBStep3TypeIsString(ps.ast.nodes(n.right).typeName) <> 0 Then stringInvolved = 1
+            If n->right >= 0 Then
+                If UCase(Trim(ps.ast.nodes(n->right).kind)) = "STRING" Then stringInvolved = 1
+                If UXBStep3TypeIsString(ps.ast.nodes(n->right).typeName) <> 0 Then stringInvolved = 1
             End If
             ' S-137: a float operand (F32/F64 static type, or a float literal) also needs the value
             ' evaluator: this one computes in the host Integer, so `IF x < 2.65` (x = 2.6) compared the
@@ -4575,40 +5079,58 @@ Private Function ExecEvalNode(ByRef ps As ParseState, ByRef es As ExecState, ByV
             ' its fraction.
             Dim floatInvolved As Integer
             floatInvolved = 0
-            If n.left >= 0 Then
-                If UXBStep3TypeIsFloat(ps.ast.nodes(n.left).typeName) <> 0 Then floatInvolved = 1
-                If UCase(Trim(ps.ast.nodes(n.left).kind)) = "NUMBER" Then
-                    If UXBNumberLiteralIsFloat(ps.ast.nodes(n.left).value) <> 0 Then floatInvolved = 1
+            If n->left >= 0 Then
+                If UXBStep3TypeIsFloat(ps.ast.nodes(n->left).typeName) <> 0 Then floatInvolved = 1
+                If UCase(Trim(ps.ast.nodes(n->left).kind)) = "NUMBER" Then
+                    If UXBNumberLiteralIsFloat(ps.ast.nodes(n->left).value) <> 0 Then floatInvolved = 1
                 End If
             End If
-            If n.right >= 0 Then
-                If UXBStep3TypeIsFloat(ps.ast.nodes(n.right).typeName) <> 0 Then floatInvolved = 1
-                If UCase(Trim(ps.ast.nodes(n.right).kind)) = "NUMBER" Then
-                    If UXBNumberLiteralIsFloat(ps.ast.nodes(n.right).value) <> 0 Then floatInvolved = 1
+            If n->right >= 0 Then
+                If UXBStep3TypeIsFloat(ps.ast.nodes(n->right).typeName) <> 0 Then floatInvolved = 1
+                If UCase(Trim(ps.ast.nodes(n->right).kind)) = "NUMBER" Then
+                    If UXBNumberLiteralIsFloat(ps.ast.nodes(n->right).value) <> 0 Then floatInvolved = 1
                 End If
             End If
-            If u32Involved <> 0 Or rotateInvolved <> 0 Or stringInvolved <> 0 Or floatInvolved <> 0 Or UXBExprIsWide64(ps, n.left) <> 0 Or UXBExprIsWide64(ps, n.right) <> 0 Then
+            If UXBStep3TypeIsFloat(ps.ast.nodes(nodeIdx).typeName) <> 0 Then floatInvolved = 1
+            ' Parser/runtime callers do not all carry semantic typeName stamps.
+            ' Ask the same type binder so a typed F64 variable does not fall
+            ' through this legacy Integer-only evaluator (notably for **).
+            If floatInvolved = 0 Then
+                Dim leftStaticType As String, leftStaticErr As String
+                If ExecStaticExprType(ps, n->left, leftStaticType, leftStaticErr) <> 0 Then
+                    If UXBStep3TypeIsFloat(leftStaticType) <> 0 Then floatInvolved = 1
+                End If
+            End If
+            If floatInvolved = 0 Then
+                Dim rightStaticType As String, rightStaticErr As String
+                If ExecStaticExprType(ps, n->right, rightStaticType, rightStaticErr) <> 0 Then
+                    If UXBStep3TypeIsFloat(rightStaticType) <> 0 Then floatInvolved = 1
+                End If
+            End If
+            If u32Involved <> 0 Or rotateInvolved <> 0 Or stringInvolved <> 0 Or floatInvolved <> 0 Or ExecExprIsWide64(ps, n->left) <> 0 Or ExecExprIsWide64(ps, n->right) <> 0 Then
+                If nodeIdx < gExecNodeMemoSize Then gExecBinWideMemo(nodeIdx) = 2
                 Dim wideValue As ExecValue
                 If ExecEvalExpression(ps, nodeIdx, es, wideValue, errText) = 0 Then Return 0
                 Return ExecValueToInteger(wideValue)
             End If
         End If
 
+        If binWide = 0 AndAlso nodeIdx < gExecNodeMemoSize Then gExecBinWideMemo(nodeIdx) = 1
         Dim lv As Integer
         Dim rv2 As Integer
-        lv = ExecEvalNode(ps, es, n.left, errText)
+        lv = ExecEvalNode(ps, es, n->left, errText)
         If errText <> "" Then Return 0
 
-        If n.op = "|>" Then
+        If n->op = "|>" Then
             Dim pipeInput As ExecValue
             Dim pipeOutput As ExecValue
             ExecValueSetInteger pipeInput, lv
-            If ExecEvalPipeInvoke(ps, es, n.right, pipeInput, pipeOutput, errText) = 0 Then Return 0
+            If ExecEvalPipeInvoke(ps, es, n->right, pipeInput, pipeOutput, errText) = 0 Then Return 0
             Return ExecValueToInteger(pipeOutput)
         End If
 
         Dim opNorm As String
-        opNorm = UCase(Trim(n.op))
+        opNorm = UCase(Trim(n->op))
 
         If opNorm = "&&" Or opNorm = "ANDALSO" Then
             If lv = 0 Then Return 0
@@ -4616,7 +5138,7 @@ Private Function ExecEvalNode(ByRef ps As ParseState, ByRef es As ExecState, ByV
             If lv <> 0 Then Return -1
         End If
 
-        rv2 = ExecEvalNode(ps, es, n.right, errText)
+        rv2 = ExecEvalNode(ps, es, n->right, errText)
         If errText <> "" Then Return 0
 
         Dim overloadedRight As ExecValue
@@ -4625,11 +5147,11 @@ Private Function ExecEvalNode(ByRef ps As ParseState, ByRef es As ExecState, ByV
         Dim overloadNodeRv As Integer
         ExecValueSetInteger overloadedLeft, lv
         ExecValueSetInteger overloadedRight, rv2
-        overloadNodeRv = ExecTryEvalOverloadedBinary(ps, es, nodeIdx, overloadedLeft, overloadedRight, n.op, overloadedResult, errText)
+        overloadNodeRv = ExecTryEvalOverloadedBinary(ps, es, nodeIdx, overloadedLeft, overloadedRight, n->op, overloadedResult, errText)
         If overloadNodeRv = 0 Then Return 0
         If overloadNodeRv > 0 Then Return ExecValueToInteger(overloadedResult)
 
-        Select Case n.op
+        Select Case n->op
         Case "+"
             Return lv + rv2
         Case "-"
@@ -4683,7 +5205,7 @@ Private Function ExecEvalNode(ByRef ps As ParseState, ByRef es As ExecState, ByV
             Dim logicLeft As ExecValue, logicRight As ExecValue, logicResult As ExecValue
             ExecValueSetInteger logicLeft, lv
             ExecValueSetInteger logicRight, rv2
-            If ExecEvalBinaryValues(logicLeft, logicRight, n.op, logicResult, errText) = 0 Then Return 0
+            If ExecEvalBinaryValues(logicLeft, logicRight, n->op, logicResult, errText) = 0 Then Return 0
             Return ExecValueToInteger(logicResult)
         Case "BAND", "BITAND"
             Return lv And rv2
@@ -4716,7 +5238,7 @@ Private Function ExecEvalNode(ByRef ps As ParseState, ByRef es As ExecState, ByV
         Case ">="
             If lv >= rv2 Then Return -1 Else Return 0
         Case Else
-            errText = "exec: unsupported binary op " & n.op
+            errText = "exec: unsupported binary op " & n->op
             Return 0
         End Select
 
@@ -4741,11 +5263,11 @@ Private Function ExecEvalNode(ByRef ps As ParseState, ByRef es As ExecState, ByV
         If errText <> "" Then Return 0
 
         Dim callExprValue As Integer
-        If ExecEvalCall(ps, es, ExecFix8BNodeName(n), nodeIdx, 1, callExprValue, errText) = 0 Then Return 0
+        If ExecEvalCall(ps, es, ExecFix8BNodeName(*n), nodeIdx, 1, callExprValue, errText) = 0 Then Return 0
         Return callExprValue
 
     Case "NEW_EXPR"
-        Return ExecAllocClassInstance(ps, es, n.value, nodeIdx, errText)
+        Return ExecAllocClassInstance(ps, es, n->value, nodeIdx, errText)
 
     Case "SPAWN_EXPR"
         Dim spawnValue As ExecValue
@@ -4760,9 +5282,9 @@ Private Function ExecEvalNode(ByRef ps As ParseState, ByRef es As ExecState, ByV
     ' 2026-05-26 19:10 - Copilot: Step2 AST contract kirik dugumleri icin runtime ifade case'leri eklendi.
     Case "CAST_EXPR"
         Dim castExpr As Integer
-        castExpr = n.left
-        If castExpr = -1 Then castExpr = n.firstChild
-        If castExpr = -1 Then castExpr = n.right
+        castExpr = n->left
+        If castExpr = -1 Then castExpr = n->firstChild
+        If castExpr = -1 Then castExpr = n->right
         If castExpr = -1 Then
             errText = "exec: CAST expression missing"
             Return 0
@@ -4771,11 +5293,11 @@ Private Function ExecEvalNode(ByRef ps As ParseState, ByRef es As ExecState, ByV
 
     Case "SIZEOF_EXPR"
         Dim szType As String
-        szType = UCase(Trim(n.value))
+        szType = UCase(Trim(n->value))
         If szType = "" Then
             Dim szNode As Integer
-            szNode = n.left
-            If szNode = -1 Then szNode = n.firstChild
+            szNode = n->left
+            If szNode = -1 Then szNode = n->firstChild
             If szNode <> -1 Then
                 Dim szKind As String
                 szKind = UCase(Trim(ps.ast.nodes(szNode).kind))
@@ -4798,7 +5320,7 @@ Private Function ExecEvalNode(ByRef ps As ParseState, ByRef es As ExecState, ByV
 
     Case "MEMBER_EXPR"
         Dim memberBase As Integer
-        memberBase = n.left
+        memberBase = n->left
         If memberBase = -1 Then
             errText = "exec: MEMBER expression missing base"
             Return 0
@@ -4807,9 +5329,9 @@ Private Function ExecEvalNode(ByRef ps As ParseState, ByRef es As ExecState, ByV
 
     Case "PAREN_EXPR", "GROUP_EXPR", "EXPR_GROUP"
         Dim innerExpr As Integer
-        innerExpr = n.left
-        If innerExpr = -1 Then innerExpr = n.firstChild
-        If innerExpr = -1 Then innerExpr = n.right
+        innerExpr = n->left
+        If innerExpr = -1 Then innerExpr = n->firstChild
+        If innerExpr = -1 Then innerExpr = n->right
         If innerExpr = -1 Then
             errText = "exec: grouped expression missing inner node"
             Return 0
@@ -4817,7 +5339,7 @@ Private Function ExecEvalNode(ByRef ps As ParseState, ByRef es As ExecState, ByV
         Return ExecEvalNode(ps, es, innerExpr, errText)
 
     Case Else
-        errText = "exec: unsupported node kind " & n.kind
+        errText = "exec: unsupported node kind " & n->kind
         Return 0
     End Select
 End Function
@@ -4986,7 +5508,7 @@ Private Function ExecRunTailStmt(ByRef ps As ParseState, ByRef es As ExecState, 
                 es.runtime.callReturnHasValue = 1
             Else
                 es.runtime.callReturnValue = 0
-                es.runtime.callReturnValueEx.valueType = "INTEGER"
+                es.runtime.callReturnValueEx.valueType = EXEC_VT_INTEGER
                 es.runtime.callReturnValueEx.intValue = 0
                 es.runtime.callReturnValueEx.floatValue = 0.0
                 es.runtime.callReturnValueEx.stringValue = ""
@@ -5014,6 +5536,7 @@ Private Function ExecRunTailStmt(ByRef ps As ParseState, ByRef es As ExecState, 
         Return 1
 
     Case "LABEL_STMT"
+        es.pendingDataLabel = st.value
         Return 1
 
     Case "EXPR_STMT"
@@ -5071,10 +5594,25 @@ End Function
 Private Function ExecRunStmtCore(ByRef ps As ParseState, ByRef es As ExecState, ByVal stmtIdx As Integer, ByRef errText As String) As Integer
     If UXBStepBudgetTick(errText) = 0 Then Return 0
     If ExecLockCheckStmtAccess(ps, es, stmtIdx, errText) = 0 Then Return 0
-    Dim st As ASTNode
-    st = ps.ast.nodes(stmtIdx)
+    Dim st As ASTNode Ptr   ' AST yurutme sirasinda degismez (bkz. ExecNodeMemoReset): kopya yerine isaretci
+    st = @ps.ast.nodes(stmtIdx)
 
-    Select Case UCase(st.kind)
+    Dim route As Integer = 0
+    If stmtIdx < gExecNodeMemoSize Then route = gExecStmtRouteMemo(stmtIdx)
+    If route <> 0 Then
+        Dim routed As Integer
+        Select Case route
+        Case 1: routed = ExecRunDeclDirectiveStmt(ps, es, stmtIdx, *st, errText)
+        Case 2: routed = ExecRunTailStmt(ps, es, stmtIdx, *st, errText)
+        Case 3: routed = ExecRunFlowStmt(ps, es, stmtIdx, *st, errText)
+        Case 4: routed = ExecRunIoFileStmt(ps, es, stmtIdx, *st, errText)
+        Case 5: routed = ExecRunMemoryCoreStmt(ps, es, stmtIdx, *st, errText)
+        Case Else: routed = ExecSlotRunStmt(ps, es, stmtIdx, *st, errText)
+        End Select
+        If routed <> -2 Then Return routed
+    End If
+
+    Select Case UCase(st->kind)
     Case "NAMESPACE_STMT", "MODULE_STMT"
         ' Namespace/module bodies declare scoped symbols. They are registered by
         ' the declaration passes and must not execute as part of the main program.
@@ -5094,9 +5632,9 @@ Private Function ExecRunStmtCore(ByRef ps As ParseState, ByRef es As ExecState, 
     Case "CALL_DLL_STMT", "CALL_API_STMT"
         Dim ffiStmtValue As Integer
         Dim ffiStmtName As String
-        ffiStmtName = UCase(Trim(st.op))
-        If ffiStmtName = "" Then ffiStmtName = UCase(Trim(st.symbolName))
-        If ffiStmtName = "" Then ffiStmtName = UCase(Trim(st.value))
+        ffiStmtName = UCase(Trim(st->op))
+        If ffiStmtName = "" Then ffiStmtName = UCase(Trim(st->symbolName))
+        If ffiStmtName = "" Then ffiStmtName = UCase(Trim(st->value))
         If ffiStmtName <> "DLL" And ffiStmtName <> "API" Then
             errText = "exec: invalid interop statement route " & ffiStmtName
             Return 0
@@ -5110,31 +5648,50 @@ Private Function ExecRunStmtCore(ByRef ps As ParseState, ByRef es As ExecState, 
         Return 1
     End Select
 
+    Dim memoOk As Integer = IIf(stmtIdx < gExecNodeMemoSize, 1, 0)
     Dim declDirectiveResult As Integer
-    declDirectiveResult = ExecRunDeclDirectiveStmt(ps, es, stmtIdx, st, errText)
-    If declDirectiveResult <> -2 Then Return declDirectiveResult
+    declDirectiveResult = ExecRunDeclDirectiveStmt(ps, es, stmtIdx, *st, errText)
+    If declDirectiveResult <> -2 Then
+        If memoOk Then gExecStmtRouteMemo(stmtIdx) = 1
+        Return declDirectiveResult
+    End If
 
     Dim tailResult As Integer
-    tailResult = ExecRunTailStmt(ps, es, stmtIdx, st, errText)
-    If tailResult <> -2 Then Return tailResult
+    tailResult = ExecRunTailStmt(ps, es, stmtIdx, *st, errText)
+    If tailResult <> -2 Then
+        If memoOk Then gExecStmtRouteMemo(stmtIdx) = 2
+        Return tailResult
+    End If
 
     Dim flowResult As Integer
-    flowResult = ExecRunFlowStmt(ps, es, stmtIdx, st, errText)
-    If flowResult <> -2 Then Return flowResult
+    flowResult = ExecRunFlowStmt(ps, es, stmtIdx, *st, errText)
+    If flowResult <> -2 Then
+        If memoOk Then gExecStmtRouteMemo(stmtIdx) = 3
+        Return flowResult
+    End If
 
     Dim ioResult As Integer
-    ioResult = ExecRunIoFileStmt(ps, es, stmtIdx, st, errText)
-    If ioResult <> -2 Then Return ioResult
+    ioResult = ExecRunIoFileStmt(ps, es, stmtIdx, *st, errText)
+    If ioResult <> -2 Then
+        If memoOk Then gExecStmtRouteMemo(stmtIdx) = 4
+        Return ioResult
+    End If
 
     Dim memoryCoreResult As Integer
-    memoryCoreResult = ExecRunMemoryCoreStmt(ps, es, stmtIdx, st, errText)
-    If memoryCoreResult <> -2 Then Return memoryCoreResult
+    memoryCoreResult = ExecRunMemoryCoreStmt(ps, es, stmtIdx, *st, errText)
+    If memoryCoreResult <> -2 Then
+        If memoOk Then gExecStmtRouteMemo(stmtIdx) = 5
+        Return memoryCoreResult
+    End If
 
     Dim slotResult As Integer
-    slotResult = ExecSlotRunStmt(ps, es, stmtIdx, st, errText)
-    If slotResult <> -2 Then Return slotResult
+    slotResult = ExecSlotRunStmt(ps, es, stmtIdx, *st, errText)
+    If slotResult <> -2 Then
+        If memoOk Then gExecStmtRouteMemo(stmtIdx) = 6
+        Return slotResult
+    End If
 
-    errText = "exec: unsupported statement kind " & st.kind
+    errText = "exec: unsupported statement kind " & st->kind
     Return 0
 End Function
 
@@ -5217,6 +5774,7 @@ End Function
 
 Function ExecRunMemoryProgram(ByRef ps As ParseState, ByRef errText As String) As Integer
     Static es As ExecState
+    gExecCurrentParseState = @ps
     gUxbExecSteps = 0
     ExecBigRuntimeReleaseAll
     ExecStateInit es
@@ -5228,6 +5786,8 @@ Function ExecRunMemoryProgram(ByRef ps As ParseState, ByRef errText As String) A
     ExecCollectionsReset
     ExecFieldStringsReset
     ExecSyncReset
+    ExecNodeMemoReset ps
+    gExecTaskRecvKindMemoSize = -1   ' ayni dugum sayili baska program eski bellegi kullanmasin
     UXBRngResetAll
     ExecSlotsReset es
     ExecDebugConsoleReset

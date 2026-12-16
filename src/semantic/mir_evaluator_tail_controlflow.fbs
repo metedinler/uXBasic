@@ -1,4 +1,5 @@
 ' Extracted control-flow evaluator block
+#include once "../common/uxb_val_text.fbs"
 
 Private Function MIREvaluateCallDictSet(ByRef state As MIREvaluatorState, ByRef fnName As String, ByRef ret As MIRValue, ByRef errMsg As String) As Integer
     If fnName = "DICTLEN" Or fnName = "DICTHAS" Or fnName = "DICTGET" Or fnName = "DICTSET" Or fnName = "DICTCLEAR" Then
@@ -827,6 +828,23 @@ Private Function MIREvaluateCallBuiltinCore(ByRef state As MIREvaluatorState, By
         If hasArg1 = 0 Then errMsg = "MIR: CALL FIX için argüman gerekli": Return 0
         If MIRAsDouble(arg1, d) = 0 Then errMsg = "MIR: CALL FIX sayisal arguman ister": Return 0
         ret.valueType = "INTEGER": ret.intValue = Fix(d): Return 1
+    Case "ROUND"
+        If hasArg1 = 0 Then errMsg = "MIR: CALL ROUND için argüman gerekli": Return 0
+        If MIRAsDouble(arg1, d) = 0 Then errMsg = "MIR: CALL ROUND sayisal arguman ister": Return 0
+        Dim roundLower As Double = Int(d)
+        If d < roundLower Then roundLower -= 1
+        Dim roundFraction As Double = d - roundLower
+        Dim roundResult As Double
+        If roundFraction < 0.5 Then
+            roundResult = roundLower
+        ElseIf roundFraction > 0.5 Then
+            roundResult = roundLower + 1
+        ElseIf (CLngInt(roundLower) Mod 2) = 0 Then
+            roundResult = roundLower
+        Else
+            roundResult = roundLower + 1
+        End If
+        ret.valueType = "FLOAT": ret.floatValue = roundResult: Return 1
     Case "CINT", "CLNG"
         If hasArg1 = 0 Then errMsg = "MIR: CALL " & fnName & " için argüman gerekli": Return 0
         If MIRAsInteger(arg1, li) = 0 Then errMsg = "MIR: CALL " & fnName & " sayisal arguman ister": Return 0
@@ -855,7 +873,7 @@ Private Function MIREvaluateCallBuiltinCore(ByRef state As MIREvaluatorState, By
         ret.valueType = "STRING": ret.stringValue = MIRValueToText(arg1): Return 1
     Case "VAL"
         If hasArg1 = 0 Then errMsg = "MIR: CALL VAL için argüman gerekli": Return 0
-        ret.valueType = "FLOAT": ret.floatValue = Val(MIRValueToText(arg1)): Return 1
+        ret.valueType = "FLOAT": ret.floatValue = UXBValText(MIRValueToText(arg1)): Return 1
     Case "ASC"
         If hasArg1 = 0 Then errMsg = "MIR: CALL ASC için argüman gerekli": Return 0
         ret.valueType = "INTEGER"

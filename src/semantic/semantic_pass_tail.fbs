@@ -256,212 +256,317 @@ Private Function SemValidateOverloadResolution(ByRef ps As ParseState, ByRef err
     Return 1
 End Function
 
-Private Function SemTryEvalConstNumber(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef valueOut As Double, ByRef isIntOut As Integer) As Integer
-    If nodeIdx < 0 Or nodeIdx >= ps.ast.count Then Return 0
+' S-078 kalan madde (Claude, 17 Kasim 2026): constant folding keeps the static type and the exact value of
+' the expression it replaces. Integers fold as exact 64-bit values (never through a Double, which
+' rounded 9007199254740993 + 0 to ...992 in every engine); a comparison folds to a BOOLEAN literal
+' (it used to become the I32 literal -1, so `b = 2 > 1` failed the BOOLEAN assignment gate while
+' `b = x > 1` passed); an F64 result keeps a float literal (`1.5 * 2` used to become the I32 literal 3,
+' so `i = 1.5 * 2` passed where `i = 3.0` is rejected). When an exact, type-preserving fold is not
+' possible the expression is left untouched for the ordinary type gate and the engines.
+Const SEM_CK_INT = 1
+Const SEM_CK_FLOAT = 2
+Const SEM_CK_BOOL = 3
+Const SEM_CK_IMIN As LongInt = -9223372036854775807LL - 1LL
+Const SEM_CK_IMAX As LongInt = 9223372036854775807LL
 
-    Dim n As ASTNode
-    n = ps.ast.nodes(nodeIdx)
-    Dim k As String
-    k = UCase(n.kind)
+Type SemConstValue
+    kind As Integer
+    iv As LongInt
+    fv As Double
+End Type
+
+Private Function SemConstParseInt(ByRef textIn As String, ByRef valueOut As LongInt) As Integer
+    Dim t As String = UCase(Trim(textIn))
+    Dim negative As Integer = 0
+    If Left(t, 1) = "-" Then
+        negative = 1
+        t = Mid(t, 2)
+    ElseIf Left(t, 1) = "+" Then
+        t = Mid(t, 2)
+    End If
+    Dim radix As ULongInt = 10
+    Select Case Left(t, 2)
+    Case "&H", "0X": radix = 16: t = Mid(t, 3)
+    Case "&O", "0O": radix = 8: t = Mid(t, 3)
+    Case "&B", "%B", "0B": radix = 2: t = Mid(t, 3)
+    End Select
+    Dim limit As ULongInt = IIf(negative <> 0, &h8000000000000000ULL, &h7FFFFFFFFFFFFFFFULL)
+    Dim magnitude As ULongInt = 0
+    Dim digits As Integer = 0
+    For p As Integer = 1 To Len(t)
+        Dim c As Integer = Asc(t, p)
+        If c = 95 Then Continue For
+        Dim d As Integer
+        Select Case c
+        Case 48 To 57: d = c - 48
+        Case 65 To 70: d = c - 55
+        Case Else: Return 0
+        End Select
+        If CULngInt(d) >= radix Then Return 0
+        If magnitude > (limit - CULngInt(d)) \ radix Then Return 0
+        magnitude = magnitude * radix + CULngInt(d)
+        digits += 1
+    Next p
+    If digits = 0 Then Return 0
+    If negative = 0 Then
+        valueOut = CLngInt(magnitude)
+    ElseIf magnitude = &h8000000000000000ULL Then
+        valueOut = SEM_CK_IMIN
+    Else
+        valueOut = -CLngInt(magnitude)
+    End If
+    Return 1
+End Function
+
+Private Function SemConstIsFinite(ByVal v As Double) As Integer
+    Return IIf(v = v AndAlso v <= 1.7976931348623157e308 AndAlso v >= -1.7976931348623157e308, 1, 0)
+End Function
+
+Private Function SemConstToDouble(ByRef v As SemConstValue) As Double
+    If v.kind = SEM_CK_INT Then Return CDbl(v.iv)
+    Return v.fv
+End Function
+
+Private Function SemConstTruth(ByRef v As SemConstValue) As Integer
+    If v.kind = SEM_CK_FLOAT Then Return IIf(v.fv <> 0, 1, 0)
+    Return IIf(v.iv <> 0, 1, 0)
+End Function
+
+Private Sub SemConstSetBool(ByRef r As SemConstValue, ByVal truth As Integer)
+    r.kind = SEM_CK_BOOL
+    r.iv = IIf(truth <> 0, -1LL, 0LL)
+    r.fv = 0
+End Sub
+
+Private Function SemConstSetFloat(ByRef r As SemConstValue, ByVal v As Double) As Integer
+    If SemConstIsFinite(v) = 0 Then Return 0
+    r.kind = SEM_CK_FLOAT
+    r.fv = v
+    r.iv = 0
+    Return 1
+End Function
+
+Private Sub SemConstSetInt(ByRef r As SemConstValue, ByVal v As LongInt)
+    r.kind = SEM_CK_INT
+    r.iv = v
+    r.fv = 0
+End Sub
+
+' Exact LongInt + - * ; 0 on overflow (the expression then stays unfolded).
+Private Function SemConstIntArith(ByVal opText As String, ByVal a As LongInt, ByVal b As LongInt, ByRef r As LongInt) As Integer
+    Select Case opText
+    Case "+"
+        If (b > 0 AndAlso a > SEM_CK_IMAX - b) OrElse (b < 0 AndAlso a < SEM_CK_IMIN - b) Then Return 0
+        r = a + b
+    Case "-"
+        If (b < 0 AndAlso a > SEM_CK_IMAX + b) OrElse (b > 0 AndAlso a < SEM_CK_IMIN + b) Then Return 0
+        r = a - b
+    Case "*"
+        If a = 0 OrElse b = 0 Then r = 0: Return 1
+        If (a = -1 AndAlso b = SEM_CK_IMIN) OrElse (b = -1 AndAlso a = SEM_CK_IMIN) Then Return 0
+        r = a * b
+        If r \ b <> a Then Return 0
+    Case Else
+        Return 0
+    End Select
+    Return 1
+End Function
+
+Private Function SemConstEval(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef r As SemConstValue) As Integer
+    If nodeIdx < 0 Or nodeIdx >= ps.ast.count Then Return 0
+    Dim k As String = UCase(ps.ast.nodes(nodeIdx).kind)
+    Dim t As String = Trim(ps.ast.nodes(nodeIdx).value)
 
     If k = "NUMBER" Then
-        Dim t As String
-        t = Trim(n.value)
         If t = "" Then Return 0
-
-        valueOut = Val(t)
-        ' Default numeric literal kind: treat as floating point (F64) by default.
-        ' This makes plain literals (e.g. 123) be considered floats unless context forces integer.
-        isIntOut = 0
+        If UXBNumberLiteralIsFloat(t) <> 0 Then
+            ' Preserve the S-078 conservative underscore policy. Use the
+            ' shared source-literal reader so D/d syntax and UCRT rounding
+            ' match the other literal consumers without adopting VAL grammar.
+            If InStr(t, "_") > 0 Then Return 0
+            Return SemConstSetFloat(r, UXBFloatLiteralValue(t))
+        End If
+        Dim iv As LongInt
+        If SemConstParseInt(t, iv) = 0 Then Return 0
+        SemConstSetInt r, iv
         Return 1
     End If
 
+    If k = "BOOLEAN" Then
+        Select Case UCase(t)
+        Case "TRUE": SemConstSetBool r, 1: Return 1
+        Case "FALSE": SemConstSetBool r, 0: Return 1
+        End Select
+        Return 0
+    End If
+
+    Dim opText As String = UCase(Trim(ps.ast.nodes(nodeIdx).op))
+
     If k = "UNARY" Then
-        Dim rv As Double
-        Dim ri As Integer
-        Dim unaryNode As Integer
-        unaryNode = n.left
-        If unaryNode = -1 Then unaryNode = n.right
-        If SemTryEvalConstNumber(ps, unaryNode, rv, ri) = 0 Then Return 0
-
-        Dim opText As String
-        opText = UCase(Trim(n.op))
+        Dim ua As SemConstValue
+        Dim child As Integer = ps.ast.nodes(nodeIdx).left
+        If child = -1 Then child = ps.ast.nodes(nodeIdx).right
+        If SemConstEval(ps, child, ua) = 0 Then Return 0
         Select Case opText
         Case "+"
-            valueOut = rv
-            isIntOut = ri
-            Return 1
+            If ua.kind = SEM_CK_BOOL Then Return 0
+            r = ua: Return 1
         Case "-"
-            valueOut = -rv
-            isIntOut = ri
-            Return 1
+            If ua.kind = SEM_CK_FLOAT Then Return SemConstSetFloat(r, -ua.fv)
+            If ua.kind = SEM_CK_BOOL Then SemConstSetInt r, -ua.iv: Return 1
+            If ua.kind <> SEM_CK_INT OrElse ua.iv = SEM_CK_IMIN Then Return 0
+            SemConstSetInt r, -ua.iv: Return 1
         Case "LNOT", "!"
-            valueOut = IIf(rv = 0, -1, 0)
-            isIntOut = 1
-            Return 1
-        Case "NOT", "BNOT", "~"
-            valueOut = Not CLngInt(rv)
-            isIntOut = 1
-            Return 1
+            SemConstSetBool r, IIf(SemConstTruth(ua) = 0, 1, 0): Return 1
+        Case "NOT"
+            If ua.kind = SEM_CK_BOOL Then SemConstSetBool r, IIf(ua.iv = 0, 1, 0): Return 1
+            If ua.kind <> SEM_CK_INT Then Return 0
+            SemConstSetInt r, Not ua.iv: Return 1
+        Case "BNOT", "~"
+            If ua.kind <> SEM_CK_INT Then Return 0
+            SemConstSetInt r, Not ua.iv: Return 1
         End Select
-
         Return 0
     End If
 
-    If k = "BINARY" Then
-        Dim lv As Double
-        Dim li As Integer
-        Dim rv As Double
-        Dim ri As Integer
-        If SemTryEvalConstNumber(ps, n.left, lv, li) = 0 Then Return 0
-        If SemTryEvalConstNumber(ps, n.right, rv, ri) = 0 Then Return 0
+    If k <> "BINARY" Then Return 0
+    Dim l As SemConstValue, rv As SemConstValue
+    If SemConstEval(ps, ps.ast.nodes(nodeIdx).left, l) = 0 Then Return 0
+    If SemConstEval(ps, ps.ast.nodes(nodeIdx).right, rv) = 0 Then Return 0
+    Dim bothInt As Integer = IIf(l.kind = SEM_CK_INT AndAlso rv.kind = SEM_CK_INT, 1, 0)
+    Dim bothBool As Integer = IIf(l.kind = SEM_CK_BOOL AndAlso rv.kind = SEM_CK_BOOL, 1, 0)
+    Dim numeric As Integer = IIf(l.kind <> SEM_CK_BOOL AndAlso rv.kind <> SEM_CK_BOOL, 1, 0)
 
-        Dim opText As String
-        opText = UCase(Trim(n.op))
-
+    Select Case opText
+    Case "+", "-", "*"
+        If numeric = 0 Then Return 0
+        If bothInt <> 0 Then
+            Dim ir As LongInt
+            If SemConstIntArith(opText, l.iv, rv.iv, ir) = 0 Then Return 0
+            SemConstSetInt r, ir: Return 1
+        End If
+        Dim ax As Double = SemConstToDouble(l), ay As Double = SemConstToDouble(rv)
         Select Case opText
-        Case "+"
-            valueOut = lv + rv
-            isIntOut = li And ri
-            Return 1
-        Case "-"
-            valueOut = lv - rv
-            isIntOut = li And ri
-            Return 1
-        Case "*"
-            valueOut = lv * rv
-            isIntOut = li And ri
-            Return 1
-        Case "/"
-            If rv = 0 Then Return 0
-            valueOut = lv / rv
-            isIntOut = 0
-            Return 1
-        Case "**", "POW"
-            valueOut = lv ^ rv
-            isIntOut = 0
-            Return 1
-        Case "\", "%", "MOD"
-            ' S-078: integer folding is 64-bit (CLng is 32-bit: `3000000000 \ 7`
-            ' overflowed before it was ever divided). A divisor that truncates to 0
-            ' or -1 is left to the runtime instead of risking a host trap here.
-            If rv = 0 Then Return 0
-            If CLngInt(rv) = 0 Or CLngInt(rv) = -1 Then Return 0
-            If opText = "\" Then
-                valueOut = CLngInt(lv) \ CLngInt(rv)
-            Else
-                valueOut = CLngInt(lv) Mod CLngInt(rv)
-            End If
-            isIntOut = 1
-            Return 1
-        Case "&"
-            valueOut = CLngInt(lv) And CLngInt(rv)
-            isIntOut = 1
-            Return 1
-        Case "|"
-            valueOut = CLngInt(lv) Or CLngInt(rv)
-            isIntOut = 1
-            Return 1
-        Case "AND"
-            valueOut = CLngInt(lv) And CLngInt(rv)
-            isIntOut = 1
-            Return 1
-        Case "OR"
-            valueOut = CLngInt(lv) Or CLngInt(rv)
-            isIntOut = 1
-            Return 1
-        Case "&&", "ANDALSO"
-            valueOut = IIf((CLngInt(lv) <> 0) And (CLngInt(rv) <> 0), -1, 0)
-            isIntOut = 1
-            Return 1
-        Case "||", "ORELSE"
-            valueOut = IIf((CLngInt(lv) <> 0) Or (CLngInt(rv) <> 0), -1, 0)
-            isIntOut = 1
-            Return 1
-        Case "XOR"
-            valueOut = CLngInt(lv) Xor CLngInt(rv)
-            isIntOut = 1
-            Return 1
-        Case "NAND", "NOR", "XNOR", "IMP", "CIMP", "NIMP", "NCIMP", "IDA", "IDB", "NOTA", "NOTB"
-            Dim aMask As LongInt
-            Dim bMask As LongInt
-            aMask = CLngInt(lv)
-            bMask = CLngInt(rv)
-            Select Case opText
-            Case "NAND": valueOut = Not (aMask And bMask)
-            Case "NOR": valueOut = Not (aMask Or bMask)
-            Case "XNOR": valueOut = Not (aMask Xor bMask)
-            Case "IMP": valueOut = (Not aMask) Or bMask
-            Case "CIMP": valueOut = aMask Or (Not bMask)
-            Case "NIMP": valueOut = aMask And (Not bMask)
-            Case "NCIMP": valueOut = (Not aMask) And bMask
-            Case "IDA": valueOut = aMask
-            Case "IDB": valueOut = bMask
-            Case "NOTA": valueOut = Not aMask
-            Case "NOTB": valueOut = Not bMask
-            End Select
-            isIntOut = 1
-            Return 1
-        Case "^"
-            valueOut = CLngInt(lv) Xor CLngInt(rv)
-            isIntOut = 1
-            Return 1
-        Case "<<", "SHL"
-            ' S-078: 64-bit shift with the same count mask (63) as every engine.
-            valueOut = CLngInt(lv) Shl CInt(CLngInt(rv) And 63)
-            isIntOut = 1
-            Return 1
-        Case ">>", "SHR"
-            valueOut = CLngInt(lv) Shr CInt(CLngInt(rv) And 63)
-            isIntOut = 1
-            Return 1
-        Case "="
-            valueOut = IIf(lv = rv, -1, 0)
-            isIntOut = 1
-            Return 1
-        Case "=="
-            valueOut = IIf(lv = rv, -1, 0)
-            isIntOut = 1
-            Return 1
-        Case "<>"
-            valueOut = IIf(lv <> rv, -1, 0)
-            isIntOut = 1
-            Return 1
-        Case "!="
-            valueOut = IIf(lv <> rv, -1, 0)
-            isIntOut = 1
-            Return 1
-        Case "<"
-            valueOut = IIf(lv < rv, -1, 0)
-            isIntOut = 1
-            Return 1
-        Case ">"
-            valueOut = IIf(lv > rv, -1, 0)
-            isIntOut = 1
-            Return 1
-        Case "<="
-            valueOut = IIf(lv <= rv, -1, 0)
-            isIntOut = 1
-            Return 1
-        Case ">="
-            valueOut = IIf(lv >= rv, -1, 0)
-            isIntOut = 1
-            Return 1
+        Case "+": Return SemConstSetFloat(r, ax + ay)
+        Case "-": Return SemConstSetFloat(r, ax - ay)
+        Case Else: Return SemConstSetFloat(r, ax * ay)
         End Select
-
-        Return 0
-    End If
-
+    Case "/"
+        If numeric = 0 OrElse SemConstToDouble(rv) = 0 Then Return 0
+        Return SemConstSetFloat(r, SemConstToDouble(l) / SemConstToDouble(rv))
+    Case "**", "POW"
+        ' I32 ** I32 is typed I32 by the type rules; its runtime meaning for a negative
+        ' exponent is not a compile-time decision, so only the float form folds.
+        If numeric = 0 OrElse bothInt <> 0 Then Return 0
+        Return SemConstSetFloat(r, SemConstToDouble(l) ^ SemConstToDouble(rv))
+    Case "\", "%", "MOD"
+        If bothInt = 0 OrElse rv.iv = 0 Then Return 0
+        If l.iv = SEM_CK_IMIN AndAlso rv.iv = -1 Then Return 0
+        If opText = "\" Then SemConstSetInt r, l.iv \ rv.iv Else SemConstSetInt r, l.iv Mod rv.iv
+        Return 1
+    Case "<<", "SHL", ">>", "SHR"
+        If bothInt = 0 Then Return 0
+        If opText = "<<" Or opText = "SHL" Then
+            SemConstSetInt r, l.iv Shl CInt(rv.iv And 63)
+        Else
+            SemConstSetInt r, l.iv Shr CInt(rv.iv And 63)
+        End If
+        Return 1
+    Case "AND", "OR", "XOR", "^", "&", "|", "NAND", "NOR", "XNOR", "IMP", "CIMP", "NIMP", "NCIMP", "IDA", "IDB", "NOTA", "NOTB"
+        If bothInt = 0 AndAlso bothBool = 0 Then Return 0
+        Dim ba As LongInt = l.iv, bb As LongInt = rv.iv, bm As LongInt
+        Select Case opText
+        Case "AND", "&": bm = ba And bb
+        Case "OR", "|": bm = ba Or bb
+        Case "XOR", "^": bm = ba Xor bb
+        Case "NAND": bm = Not (ba And bb)
+        Case "NOR": bm = Not (ba Or bb)
+        Case "XNOR": bm = Not (ba Xor bb)
+        Case "IMP": bm = (Not ba) Or bb
+        Case "CIMP": bm = ba Or (Not bb)
+        Case "NIMP": bm = ba And (Not bb)
+        Case "NCIMP": bm = (Not ba) And bb
+        Case "IDA": bm = ba
+        Case "IDB": bm = bb
+        Case "NOTA": bm = Not ba
+        Case Else: bm = Not bb
+        End Select
+        If bothBool <> 0 Then SemConstSetBool r, IIf(bm <> 0, 1, 0) Else SemConstSetInt r, bm
+        Return 1
+    Case "&&", "ANDALSO"
+        SemConstSetBool r, IIf(SemConstTruth(l) <> 0 AndAlso SemConstTruth(rv) <> 0, 1, 0): Return 1
+    Case "||", "ORELSE"
+        SemConstSetBool r, IIf(SemConstTruth(l) <> 0 OrElse SemConstTruth(rv) <> 0, 1, 0): Return 1
+    Case "=", "==", "<>", "!=", "<", "<=", ">", ">="
+        Dim cmpv As Integer
+        If bothBool <> 0 Then
+            If opText <> "=" AndAlso opText <> "==" AndAlso opText <> "<>" AndAlso opText <> "!=" Then Return 0
+            cmpv = IIf(l.iv = rv.iv, 0, 1)
+        ElseIf numeric = 0 Then
+            Return 0
+        ElseIf bothInt <> 0 Then
+            cmpv = IIf(l.iv < rv.iv, -1, IIf(l.iv > rv.iv, 1, 0))
+        Else
+            Dim cx As Double = SemConstToDouble(l), cy As Double = SemConstToDouble(rv)
+            cmpv = IIf(cx < cy, -1, IIf(cx > cy, 1, 0))
+        End If
+        Dim truth As Integer
+        Select Case opText
+        Case "=", "==": truth = IIf(cmpv = 0, 1, 0)
+        Case "<>", "!=": truth = IIf(cmpv <> 0, 1, 0)
+        Case "<": truth = IIf(cmpv < 0, 1, 0)
+        Case "<=": truth = IIf(cmpv <= 0, 1, 0)
+        Case ">": truth = IIf(cmpv > 0, 1, 0)
+        Case Else: truth = IIf(cmpv >= 0, 1, 0)
+        End Select
+        SemConstSetBool r, truth
+        Return 1
+    End Select
     Return 0
 End Function
 
-Private Function SemConstNumberToText(ByVal valueIn As Double, ByVal asInt As Integer) As String
-    If asInt <> 0 Then
-        Return LTrim(Str(CLngInt(valueIn)))
-    End If
-    ' S-142b: lossless text (Str() keeps 16 digits, so `0.1 + 0.2` folded to the literal 0.3).
-    Return UXBFloatToExactText(valueIn)
+' S-629 class-array bounds accept exact integral constants only. Keep integer
+' values in the exact LongInt lane; permit a finite F64 only when it is an
+' exact integer in the target I32 range.
+Private Function SemConstEvalExactI32(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef valueOut As LongInt) As Integer
+    Dim value As SemConstValue
+    If SemConstEval(ps, nodeIdx, value) = 0 Then Return 0
+    Select Case value.kind
+    Case SEM_CK_INT
+        If value.iv < -2147483648LL OrElse value.iv > 2147483647LL Then Return 0
+        valueOut = value.iv
+        Return 1
+    Case SEM_CK_FLOAT
+        If value.fv < -2147483648.0 OrElse value.fv > 2147483647.0 Then Return 0
+        If value.fv <> Fix(value.fv) Then Return 0
+        valueOut = CLngInt(value.fv)
+        Return 1
+    End Select
+    Return 0
 End Function
+
+Private Sub SemConstWriteNode(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef r As SemConstValue, ByVal inferredType As String)
+    Select Case r.kind
+    Case SEM_CK_BOOL
+        ps.ast.nodes(nodeIdx).kind = "BOOLEAN"
+        ps.ast.nodes(nodeIdx).value = IIf(r.iv <> 0, "TRUE", "FALSE")
+    Case SEM_CK_INT
+        ps.ast.nodes(nodeIdx).kind = "NUMBER"
+        ps.ast.nodes(nodeIdx).value = LTrim(Str(r.iv))
+    Case Else
+        Dim ft As String = UXBFloatToExactText(r.fv)
+        ' Keep the F64 static type: an integral double must still read back as a float literal.
+        If UXBNumberLiteralIsFloat(ft) = 0 Then ft &= ".0"
+        ps.ast.nodes(nodeIdx).kind = "NUMBER"
+        ps.ast.nodes(nodeIdx).value = ft
+    End Select
+    ps.ast.nodes(nodeIdx).op = ""
+    ps.ast.nodes(nodeIdx).left = -1
+    ps.ast.nodes(nodeIdx).right = -1
+    ps.ast.nodes(nodeIdx).firstChild = -1
+    ps.ast.nodes(nodeIdx).typeName = UXBStep3TypeCanonical(inferredType)
+    ps.ast.nodes(nodeIdx).flags = ps.ast.nodes(nodeIdx).flags Or AST_FLAG_CONST_FOLDED
+End Sub
 
 Private Sub SemFoldConstantsNode(ByRef ps As ParseState, ByVal nodeIdx As Integer)
     If nodeIdx < 0 Or nodeIdx >= ps.ast.count Then Exit Sub
@@ -511,15 +616,16 @@ Private Sub SemFoldConstantsNode(ByRef ps As ParseState, ByVal nodeIdx As Intege
         End If
     End If
     If k = "BINARY" Or k = "UNARY" Then
-        Dim foldedValue As Double
-        Dim foldedInt As Integer
-        If SemTryEvalConstNumber(ps, nodeIdx, foldedValue, foldedInt) <> 0 Then
-            ps.ast.nodes(nodeIdx).kind = "NUMBER"
-            ps.ast.nodes(nodeIdx).value = SemConstNumberToText(foldedValue, foldedInt)
-            ps.ast.nodes(nodeIdx).op = ""
-            ps.ast.nodes(nodeIdx).left = -1
-            ps.ast.nodes(nodeIdx).right = -1
-            ps.ast.nodes(nodeIdx).firstChild = -1
+        Dim folded As SemConstValue
+        If SemConstEval(ps, nodeIdx, folded) <> 0 Then
+            Dim inferredType As String
+            Dim inferErr As String
+            ' Preserve the compiler's existing common type rules before the
+            ' expression is replaced by its value. Never invent a folding-only
+            ' promotion table; if typing fails, leave the original expression.
+            If UXBStep3InferExprType(ps, nodeIdx, inferredType, inferErr) <> 0 Then
+                SemConstWriteNode ps, nodeIdx, folded, inferredType
+            End If
         End If
     End If
 End Sub
@@ -694,7 +800,7 @@ Private Function SemRewriteVarptrElementNodes(ByRef ps As ParseState, ByRef errT
         ' occurrence here, where each CALL_EXPR node is visible whatever its context.
         Dim elemNode As Integer
         elemNode = ps.ast.nodes(i).firstChild
-        If elemNode = -1 Or ps.ast.nodes(elemNode).nextSibling <> -1 Then
+        If elemNode = -1 OrElse ps.ast.nodes(elemNode).nextSibling <> -1 Then
             errText = "semantic: VARPTR expects exactly 1 argument"
             Return 0
         End If
@@ -712,7 +818,7 @@ Private Function SemRewriteVarptrElementNodes(ByRef ps As ParseState, ByRef errT
 
         Dim indexNode As Integer
         indexNode = ps.ast.nodes(elemNode).firstChild
-        If indexNode = -1 Or ps.ast.nodes(indexNode).nextSibling <> -1 Then
+        If indexNode = -1 OrElse ps.ast.nodes(indexNode).nextSibling <> -1 Then
             errText = "semantic: VARPTR(" & arrayName & "(...)) supports exactly one index"
             Return 0
         End If
@@ -1295,7 +1401,7 @@ Private Function SemValidateSpawnCalls(ByRef ps As ParseState, ByRef errText As 
 
         Dim callExprIdx As Integer
         callExprIdx = ps.ast.nodes(i).left
-        If callExprIdx = -1 Or UCase(Trim(ps.ast.nodes(callExprIdx).kind)) <> "CALL_EXPR" Then
+        If callExprIdx = -1 OrElse UCase(Trim(ps.ast.nodes(callExprIdx).kind)) <> "CALL_EXPR" Then
             errText = "semantic: SPAWN: gorev cagrisi bekleniyor, ornek: SPAWN Worker(x)"
             Return 0
         End If
@@ -1809,25 +1915,58 @@ End Function
 
 #include once "semantic_static_locals.fbs"
 #include once "semantic_mid_assignment.fbs"
+#include once "semantic_value_copy.fbs"
+#include once "semantic_parse_family.fbs"
 #include once "semantic_delete_lvalue.fbs"
 #include once "semantic_class_array_shape.fbs"
 #include once "semantic_class_array_dynamic.fbs"
 #include once "semantic_file_handle.fbs"
+#include once "semantic_tipn.fbs"
+#include once "semantic_error_object.fbs"
+#include once "semantic_conv_check.fbs"
+#include once "semantic_check_block.fbs"
+#include once "semantic_text_args.fbs"
+#include once "semantic_legacy_byref.fbs"
+#include once "semantic_naming.fbs"
 #include once "semantic_base_ctor.fbs"
+#include once "semantic_field_init.fbs"
 #include once "semantic_declare.fbs"
 #include once "semantic_using_ambiguity.fbs"
 #include once "semantic_undefined_call.fbs"
+#include once "semantic_contracts.fbs"
 
-Function SemanticAnalyze(ByRef ps As ParseState, ByRef errText As String) As Integer
+Function SemanticAnalyze(ByRef ps As ParseState, ByRef errText As String, ByRef diagnostic As UXBSemanticDiagnostic) As Integer
     errText = ""
+    UXBSemanticDiagnosticInit diagnostic
 
     If ps.rootNode = -1 Or ps.ast.count = 0 Then
         errText = "semantic: bos AST"
         Return 0
     End If
 
+    ' R2 D30-25 / A12: REQUIRES/ENSURES/OLD/RESULT -> govde rutini + denetleyen sarmalayici (semantic_contracts.fbs);
+    ' en once: sonraki her gecis duz kodu gorur.
+    If SemNormalizeContracts(ps, errText) = 0 Then Return 0
+    ' TIP-P4: CATCH e AS ERROR(...) -> __ERR_* + tek CATCH/SELECT CASE (semantic_error_object.fbs); ilk adim:
+    ' sonraki gecisler (IIF, implicit THIS, TipN) indirgenmis govdeyi gorur.
+    If SemNormalizeErrorCatch(ps, errText) = 0 Then Return 0
+    ' TIP-P6a: LISTNEW/DICTNEW/SETNEW kanonik adlari (semantic_naming.fbs)
+    If SemNormalizeCanonicalNames(ps, errText) = 0 Then Return 0
+    ' TIP-P5: CHECK ... END CHECK -> tasma denetimli _UXB_CK_* yardimcilari, blok ust listeye acilir (semantic_check_block.fbs)
+    If SemNormalizeCheckBlocks(ps, errText) = 0 Then Return 0
     If SemNormalizeStaticLocals(ps, errText) = 0 Then Return 0
+    ' 1-A (2026-11-23): alan ilk degerleri -- STATIC alan program basi, kayit bildirimleri, kurucusuz siniflara bos kurucu
+    ' (statik yerellerin genel bildirimlerinden SONRA: statik kayit varsayilani bir kez kurulur)
+    If SemNormalizeFieldInits(ps, errText) = 0 Then Return 0
+    ' S-290/S-292: MID/LEFT/RIGHT/INSTR konum-uzunluk sozlesmesi (sabit -> derleme hatasi, degisken -> _UXB_TA_*)
+    If SemNormalizeTextArgs(ps, errText) = 0 Then Return 0
     If SemNormalizeMidAssignments(ps, errText) = 0 Then Return 0
+    ' S-228: butun-dizi atamasi `b = a` -> sinir denetimli oge kopyasi (semantic_value_copy.fbs)
+    If SemNormalizeArrayCopies(ps, errText) = 0 Then Return 0
+    ' S-227b: butun-kayit atamasinin oge/alan bicimleri -> alan alan atama (dizi kopyasinin urettigi oge atamalari dahil)
+    If SemNormalizeRecordElementCopies(ps, errText) = 0 Then Return 0
+    ' TIP-P2b: VALI8..VALF64 (+ I32.Parse, VAL(OF I32)) -> uretilmis BYREF/THROW yardimcilari
+    If SemNormalizeParseFamilyCalls(ps, errText) = 0 Then Return 0
     ' S-564: NULL / NOTHING identifiers become the typed literal 0 for every engine
     If SemNormalizeNullLiterals(ps, errText) = 0 Then Return 0
 
@@ -1842,6 +1981,12 @@ Function SemanticAnalyze(ByRef ps As ParseState, ByRef errText As String) As Int
     If SemNormalizeMultidimClassArrays(ps, errText) = 0 Then Return 0
     ' S-548 / S-549: FREEFILE, FILE_HANDLE (OPEN ... AS handle, CLOSE handle) and the channel ledger behind them (runs after the implicit-THIS step so class fields are THIS.<name>)
     If SemNormalizeFileHandles(ps, errText) = 0 Then Return 0
+    ' TIP-P3: TipN (I8N..U64N) -> taban tip + _UXB_TN_* yardimcilari (semantic_tipn.fbs); TipN yoksa dokunmaz
+    If SemNormalizeTipN(ps, errText) = 0 Then Return 0
+    ' TIP-P4b: kayan argumanli CINT/CLNG/FIX/INT/I8..U64 -> _UXB_CV_* (NaN/INF 6104, aralik 6106); TipN yardimcilarindan sonra
+    If SemNormalizeConvChecks(ps, errText) = 0 Then Return 0
+    ' B2c: yalniz AST-x64 -- deyim cagrisinda dizi elemani/alan BYREF argumani -> gecici + geri yazim (semantic_legacy_byref.fbs)
+    If SemNormalizeLegacyByRefArgs(ps, errText) = 0 Then Return 0
     ' S-544 / Mete 2026-10-28: optional DECLARE, including forward calls.
     ' An explicit local declaration still needs a matching definition.
     If SemValidateOptionalDeclareContracts(ps, errText) = 0 Then Return 0
@@ -1850,11 +1995,19 @@ Function SemanticAnalyze(ByRef ps As ParseState, ByRef errText As String) As Int
     ' S-329 / Mete K1 2026-10-28: a call of a name declared nowhere (no routine, variable or built-in) is one compile error on every engine
     If SemValidateUndefinedRoutineCalls(ps, errText) = 0 Then Return 0
     If SemValidateOverloadResolution(ps, errText) = 0 Then Return 0
+    ' S-229: kayit parametresi -> yaprak alan parametreleri (asiri yukleme cozuldukten sonra; semantic_value_copy.fbs)
+    ' S-227: kayit donduren FUNCTION -> gizli BYREF yaprak cikis parametreli SUB (parametre acilimindan ONCE)
+    If SemNormalizeRecordReturns(ps, errText) = 0 Then Return 0
+    If SemNormalizeRecordParams(ps, errText) = 0 Then Return 0
+    ' S-159-L: kalan duz butun-kayit atamalari -> alan alan (dizi alanli kayitlar haric)
+    If SemNormalizePlainRecordCopies(ps, errText) = 0 Then Return 0
     ' S-615: DELETE of an object field becomes a block that destroys the object and empties the field (needs the THIS.field form from the step above)
     If SemNormalizeClassArrayCompoundTargets(ps, errText) = 0 Then Return 0
     If SemNormalizeDeleteFieldTargets(ps, errText) = 0 Then Return 0
     ' S-485 / S-487: SUPER(...) and the implicit base constructor call become explicit SUPER.CONSTRUCTOR(...) statements in the constructor bodies
     If SemNormalizeBaseConstructorCalls(ps, errText) = 0 Then Return 0
+    ' 1-A: ornek alani varsayilanlari kurucu govdelerine, SUPER.CONSTRUCTOR'dan hemen sonra (semantic_field_init.fbs)
+    If SemNormalizeFieldInitCtors(ps, errText) = 0 Then Return 0
     If SemRewriteVarptrElementNodes(ps, errText) = 0 Then Return 0
     If SemRewriteTimerUnitCalls(ps, errText) = 0 Then Return 0   ' S-651
     If SemValidateStrayReturns(ps, errText) = 0 Then Return 0   ' S-537
@@ -1896,8 +2049,9 @@ Function SemanticAnalyze(ByRef ps As ParseState, ByRef errText As String) As Int
     If SemAssignVtableSlots(ps, errText) = 0 Then Return 0
 
     Dim step3Err As String
-    If SemStep3SemanticTypeLayoutGate(ps, step3Err) = 0 Then
+    If SemStep3SemanticTypeLayoutGate(ps, step3Err, diagnostic) = 0 Then
         errText = "semantic-step3: " & step3Err
+        If diagnostic.astNode >= 0 Then diagnostic.message = errText
         Return 0
     End If
 
@@ -1912,6 +2066,7 @@ End Function
 #include once "../surface/uxb_surface_layer_bridge.fbs"
 Function UXBSemanticSurfaceContractStatus(ByRef surfaceText As String) As String
     Dim layerText As String = "SEMANTIC"
+    If Left(Trim(surfaceText), 1) = "." And Trim(surfaceText) <> "." Then Return UXBSurfaceLayerStatus(surfaceText, layerText)
     Select Case UCase(Trim(surfaceText))
     Case "ABS": Return UXBSurfaceLayerStatus(surfaceText, layerText)
     Case "ASC": Return UXBSurfaceLayerStatus(surfaceText, layerText)
@@ -2039,14 +2194,10 @@ Function UXBSemanticSurfaceContractStatus(ByRef surfaceText As String) As String
     Case ".bas": Return UXBSurfaceLayerStatus(surfaceText, layerText)
     Case ".bi": Return UXBSurfaceLayerStatus(surfaceText, layerText)
     Case ".h": Return UXBSurfaceLayerStatus(surfaceText, layerText)
-    Case ".hx": Return UXBSurfaceLayerStatus(surfaceText, layerText)
     Case ".js": Return UXBSurfaceLayerStatus(surfaceText, layerText)
     Case ".json": Return UXBSurfaceLayerStatus(surfaceText, layerText)
     Case ".mir.json": Return UXBSurfaceLayerStatus(surfaceText, layerText)
     Case ".uxb": Return UXBSurfaceLayerStatus(surfaceText, layerText)
-    Case ".uxbasic": Return UXBSurfaceLayerStatus(surfaceText, layerText)
-    Case ".uxm": Return UXBSurfaceLayerStatus(surfaceText, layerText)
-    Case ".uxmh": Return UXBSurfaceLayerStatus(surfaceText, layerText)
     Case ".wasm": Return UXBSurfaceLayerStatus(surfaceText, layerText)
     Case ".wat": Return UXBSurfaceLayerStatus(surfaceText, layerText)
     Case "CLOSE": Return UXBSurfaceLayerStatus(surfaceText, layerText)

@@ -633,7 +633,18 @@ Private Function StiAnalysisStamp(ByRef ps As ParseState) As String
 End Function
 
 Function SemValidateSpawnIsolation(ByRef ps As ParseState, ByRef errText As String) As Integer
+    ' S-766: the analysis asks "which routine encloses node i?" for EVERY node and
+    ' climbs through UXBAstFindOwner wherever .parent is unset; unindexed that is a
+    ' whole-tree scan per step (quadratic: 1300 DIMs took most of `sem`). The pass
+    ' only reads the tree's links, so the owner table is valid for its whole run.
+    ' An enclosing scope that already holds the table keeps it (and closes it).
+    Dim ownsOwnerIndex As Integer = 0
+    If gUxbAstOwnerValid = 0 Then
+        UXBAstOwnerIndexBegin ps
+        ownsOwnerIndex = 1
+    End If
     gStiAnalyzedOk = SemValidateSpawnIsolationCore(ps, errText)
+    If ownsOwnerIndex <> 0 Then UXBAstOwnerIndexEnd
     gStiAnalyzedErr = errText
     gStiAnalyzedStamp = StiAnalysisStamp(ps)
     Return gStiAnalyzedOk

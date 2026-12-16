@@ -1,6 +1,6 @@
 ' UXGSL public uXBasic module.
 ' Backend: uxgsl.dll, a narrow C-ABI10 facade over GNU Scientific Library.
-' Include with: INCLUDE "include/modules/uxgsl.uxmh"
+' Include with: INCLUDE "include/modules/uxgsl.uxbh"
 
 ' The raw layer keeps every GSL/CBlas export reachable through the existing
 ' ABI10 dynamic-call bridge. Use it for APIs with callbacks, structs, complex

@@ -5,7 +5,13 @@ param([string]$Uxb = ".\bin\uxb.exe", [string]$TestRoot = ".\tests\wasm_model")
 # calistirilir; ikisi de expected/<ad>.txt ile birebir eslesmeli. run_wasm.js ve ux_wasm_runtime.js her derlemede
 # derleyici tarafindan TAZE uretilir (dist\wasm\ altindaki eski kopyalar kullanilmaz).
 $ErrorActionPreference = "Continue"
-function Norm([string]$s) { (($s -replace "`r","") -split "`n" | Where-Object { $_ -notmatch '^INFO|^WARN|^\s*$' }) -join "`n" }
+function Norm([string]$s) {
+  # Host runners differ in whether the final line carries spaces or a terminal
+  # newline.  Compare the program's logical lines, not transport whitespace;
+  # retain all non-empty diagnostic/output text verbatim otherwise.
+  $lines = (($s -replace "`r","") -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -notmatch '^INFO|^WARN|^\s*$' })
+  return (($lines -join "`n").Trim())
+}
 $w2w = (Resolve-Path ".\tools\wabt\bin\wat2wasm.exe" -ErrorAction SilentlyContinue).Path
 $node = (Get-Command node -ErrorAction SilentlyContinue).Source
 if (-not $w2w -or -not $node) { "HATA: wat2wasm veya node bulunamadi (wat2wasm=$w2w node=$node)"; "Toplam: 0   PASS: 0   FAIL: 1"; exit 1 }

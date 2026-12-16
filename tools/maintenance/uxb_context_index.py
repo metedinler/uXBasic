@@ -45,6 +45,26 @@ def paths():
         len(p.parts), str(p).casefold()))
 
 
+DOCUMENT_ERRORS = (zipfile.BadZipFile, KeyError, ET.ParseError, OSError, RuntimeError)
+
+
+def document_text(p, raw):
+    """Plain text of a .md/.txt/.docx document (DOCX headings become '## ...')."""
+    if p.suffix.lower() != ".docx":
+        return raw.decode("utf-8-sig", errors="replace")
+    with zipfile.ZipFile(p) as archive:
+        tree = ET.fromstring(archive.read("word/document.xml"))
+    ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+    paragraphs = []
+    for para in tree.findall(".//w:p", ns):
+        value = "".join(node.text or "" for node in para.findall(".//w:t", ns))
+        style = para.find("w:pPr/w:pStyle", ns)
+        if style is not None and "heading" in style.get("{" + ns["w"] + "}val", "").lower():
+            value = "## " + value
+        paragraphs.append(value)
+    return "\n".join(paragraphs)
+
+
 def build():
     db = connect()
     inventory = []
@@ -64,30 +84,17 @@ def build():
         if digest in canonical:
             continue
         canonical[digest] = path
-        if p.suffix.lower() == ".docx":
-            try:
-                with zipfile.ZipFile(p) as archive:
-                    tree = ET.fromstring(archive.read("word/document.xml"))
-            except (zipfile.BadZipFile, KeyError, ET.ParseError, OSError, RuntimeError) as error:
-                # One malformed document must not prevent live source/design
-                # records from being searchable. Keep its identity and report
-                # the omission; never claim it was successfully indexed.
-                detail = {"path": path, "sha256": digest,
-                          "error": f"{type(error).__name__}: {error}"}
-                document_errors.append(detail)
-                inventory[-1]["index_error"] = detail["error"]
-                continue
-            ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
-            paragraphs = []
-            for para in tree.findall(".//w:p", ns):
-                value = "".join(node.text or "" for node in para.findall(".//w:t", ns))
-                style = para.find("w:pPr/w:pStyle", ns)
-                if style is not None and "heading" in style.get("{" + ns["w"] + "}val", "").lower():
-                    value = "## " + value
-                paragraphs.append(value)
-            text = "\n".join(paragraphs)
-        else:
-            text = raw.decode("utf-8-sig", errors="replace")
+        try:
+            text = document_text(p, raw)
+        except DOCUMENT_ERRORS as error:
+            # One malformed document must not prevent live source/design
+            # records from being searchable. Keep its identity and report
+            # the omission; never claim it was successfully indexed.
+            detail = {"path": path, "sha256": digest,
+                      "error": f"{type(error).__name__}: {error}"}
+            document_errors.append(detail)
+            inventory[-1]["index_error"] = detail["error"]
+            continue
         lines = text.splitlines()
         start = 1
         title = p.stem
@@ -174,10 +181,123 @@ def search(query, limit, budget):
     db.close()
 
 
+SUMMARY_MD = ROOT / "docs" / "BELGE_OZETLERI.md"
+SUMMARY_JSON = OUT / "summaries.json"
+DATE_IN_NAME = re.compile(r"(20\d{2})[-_]?(\d{2})[-_]?(\d{2})")
+
+
+def _first_paragraph(lines, limit=320):
+    """First prose paragraph: skips headings, tables, code fences, front matter and rules."""
+    out, in_code = [], False
+    for line in lines:
+        s = line.strip()
+        if s.startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code:
+            continue
+        if not s:
+            if out:
+                break
+            continue
+        if s.startswith(("#", "|", "---", "***", ">", "<!--")) or re.match(r"^[-=]{3,}$", s):
+            if out:
+                break
+            continue
+        out.append(re.sub(r"^[-*+]\s+|^\d+\.\s+", "", s))
+        if sum(len(x) for x in out) > limit:
+            break
+    text = re.sub(r"\s+", " ", " ".join(out)).strip()
+    return (text[:limit - 3] + "...") if len(text) > limit else text
+
+
+def summarize():
+    """Mechanical per-document summary (title, date, first paragraph, outline, S-refs).
+
+    It is an extraction, not a reading: it tells a searcher which document to open.
+    """
+    entries, canonical = [], {}
+    for p in paths():
+        raw = p.read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        path = p.relative_to(ROOT.parent).as_posix()
+        if digest in canonical:
+            canonical[digest]["kopyalar"].append(path)
+            continue
+        try:
+            text = document_text(p, raw)
+        except DOCUMENT_ERRORS as error:
+            text = ""
+            note = f"okunamadi: {type(error).__name__}"
+        else:
+            note = ""
+        lines = text.splitlines()
+        headings = [(len(m[1]), m[2].strip()) for m in (re.match(r"^(#{1,6})\s+(.+)", x) for x in lines) if m]
+        title = next((h for lvl, h in headings if lvl <= 2), p.stem)
+        outline = [h for lvl, h in headings if lvl == 2 and h != title][:8]
+        if not outline:
+            outline = [h for lvl, h in headings if lvl == 3][:8]
+        refs = sorted(set(re.findall(r"\bS-\d{2,4}(?:-L)?\b", text)), key=lambda s: int(re.findall(r"\d+", s)[0]))
+        m = DATE_IN_NAME.search(p.name)
+        date = f"{m[1]}-{m[2]}-{m[3]}" if m else datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d")
+        entry = {"yol": path, "tarih": date, "bayt": len(raw), "baslik": title[:160],
+                 "ozet": _first_paragraph(lines), "bolumler": [h[:90] for h in outline],
+                 "s_kayitlari": refs, "hedef_isareti": text.count("◇ HEDEF"),
+                 "kopyalar": [], "not": note}
+        canonical[digest] = entry
+        entries.append(entry)
+    groups = {}
+    for e in entries:
+        parts = e["yol"].split("/")
+        key = "/".join(parts[:3]) if len(parts) > 3 else "/".join(parts[:-1]) or "."
+        groups.setdefault(key, []).append(e)
+    md = ["# Belge özetleri (uXBasic)", "",
+          "Üretim: `python tools/maintenance/uxb_context_index.py ozet` "
+          f"({datetime.now().strftime('%Y-%m-%d %H:%M')}). **Otomatik çıkarımdır, okuma değildir:** "
+          "başlık, dosya adındaki (yoksa dosyanın) tarih, ilk düz paragraf, ana bölüm başlıkları, geçen "
+          "S-kayıtları ve `◇ HEDEF` sayısı. Hangi belgeyi açacağınızı bulmak için önce burada arayın; "
+          "içerik araması için `uxb_context_index.py search \"...\"`. Aynı içerikli kopyalar ilk yolun "
+          "altında listelenir. Elle düzenlemeyin; belgeler değişince yeniden üretin.", "",
+          f"Toplam {len(entries)} benzersiz belge, {sum(len(e['kopyalar']) for e in entries)} kopya.", "",
+          "## İçindekiler", ""]
+    for key in sorted(groups):
+        anchor = re.sub(r"[^a-z0-9]+", "-", key.lower()).strip("-")
+        md.append(f"- [{key}](#{anchor}) — {len(groups[key])} belge")
+    for key in sorted(groups):
+        md += ["", f"## {key}", ""]
+        for e in sorted(groups[key], key=lambda x: (x["tarih"], x["yol"]), reverse=True):
+            name = e["yol"].split("/")[-1]
+            md.append(f"### {name}")
+            meta = f"`{e['yol']}` · {e['tarih']} · {e['bayt'] // 1024} KB"
+            if e["hedef_isareti"]:
+                meta += f" · ◇ HEDEF ×{e['hedef_isareti']}"
+            if e["not"]:
+                meta += f" · {e['not']}"
+            md.append(meta + "  ")
+            if e["baslik"] and e["baslik"] != name:
+                md.append(f"**{e['baslik']}**  ")
+            if e["ozet"]:
+                md.append(e["ozet"] + "  ")
+            if e["bolumler"]:
+                md.append("Bölümler: " + " · ".join(e["bolumler"]) + "  ")
+            if e["s_kayitlari"]:
+                refs = e["s_kayitlari"]
+                md.append("S-kayıtları: " + ", ".join(refs[:20]) + (f" … (+{len(refs) - 20})" if len(refs) > 20 else "") + "  ")
+            if e["kopyalar"]:
+                md.append("Aynı içerik: " + ", ".join(f"`{k}`" for k in e["kopyalar"][:6]) + "  ")
+    SUMMARY_MD.write_text("\n".join(md) + "\n", encoding="utf-8")
+    OUT.mkdir(parents=True, exist_ok=True)
+    SUMMARY_JSON.write_text(json.dumps({"schema": "uxb.doc_summaries.v1",
+                                        "generated_at": datetime.now(timezone.utc).isoformat(),
+                                        "documents": entries}, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"ozet: {len(entries)} belge -> {SUMMARY_MD} , {SUMMARY_JSON}")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("build")
+    sub.add_parser("ozet", help="docs/BELGE_OZETLERI.md + reports/context_index/summaries.json")
     find = sub.add_parser("search")
     find.add_argument("query")
     find.add_argument("--limit", type=int, default=6)
@@ -185,5 +305,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.command == "build":
         build()
+    elif args.command == "ozet":
+        summarize()
     else:
         search(args.query, max(1, min(args.limit, 30)), max(200, min(args.chars, 30000)))

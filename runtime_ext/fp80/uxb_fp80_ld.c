@@ -76,6 +76,11 @@ UXB_API void uxb_f80_copy(const void *src, void *outp)
     uxb_f80_store(uxb_f80_load(src), outp);
 }
 
+UXB_API void uxb_f80_neg(const void *a, void *outp)
+{
+    uxb_f80_store(-uxb_f80_load(a), outp);
+}
+
 UXB_API void uxb_f80_add(const void *a, const void *b, void *outp)
 {
     uxb_f80_store(uxb_f80_load(a) + uxb_f80_load(b), outp);

@@ -1,5 +1,7 @@
 #ifndef UXB_PREPROCESS_META_MODEL_FBS
 #define UXB_PREPROCESS_META_MODEL_FBS
+#include once "../common/source_origin_map.fbs"
+#include once "../common/string_builder.fbs"
 
 ' ADIM33: Pre-lexer meta artifact model.
 ' This file is intentionally independent from parser/AST/MIR.
@@ -61,6 +63,7 @@ End Type
 
 Type PreprocessResult
     expandedSource As String
+    origins As UXBSourceOriginMap
 
     blocks(0 To 2047) As MetaBlock
     blockCount As Integer
@@ -145,6 +148,7 @@ End Function
 
 Sub PreprocessResultInit(ByRef r As PreprocessResult)
     r.expandedSource = ""
+    UXBOriginInit r.origins
     r.blockCount = 0
     r.assetCount = 0
     r.watImportCount = 0
@@ -344,6 +348,24 @@ Function PreprocessResultToJson(ByRef r As PreprocessResult) As String
     j &= "  " & q & "watImportCount" & q & ": " & LTrim(Str(r.watImportCount)) & "," & Chr(10)
     j &= "  " & q & "manifestCount" & q & ": " & LTrim(Str(r.manifestCount)) & "," & Chr(10)
     j &= "  " & q & "sourceMapCount" & q & ": " & LTrim(Str(r.sourceMapCount)) & "," & Chr(10)
+    Dim originJson As UXBStrBuf
+    UXBStrBufInit originJson
+    UXBStrBufAdd originJson, "  " & q & "sourceOrigins" & q & ": ["
+    For originIndex As Integer = 0 To r.origins.count - 1
+        If originIndex > 0 Then UXBStrBufAdd originJson, ","
+        With r.origins.spans(originIndex)
+            Dim rowText As String = "{" & q & "start" & q & ":" & LTrim(Str(.expandedStart))
+            rowText &= "," & q & "length" & q & ":" & LTrim(Str(.expandedLength))
+            rowText &= "," & q & "file" & q & ":" & q & UXBPreMetaJsonEscape(.sourceFile) & q
+            rowText &= "," & q & "line" & q & ":" & LTrim(Str(.sourceLine))
+            rowText &= "," & q & "column" & q & ":" & LTrim(Str(.sourceColumn))
+            rowText &= "," & q & "offset" & q & ":" & LTrim(Str(.sourceOffset))
+            rowText &= "," & q & "generated" & q & ":" & LTrim(Str(.generated)) & "}"
+            UXBStrBufAdd originJson, rowText
+        End With
+    Next originIndex
+    UXBStrBufAdd originJson, "]," & Chr(10)
+    j &= UXBStrBufText(originJson)
     j &= "  " & q & "jsonEntryCount" & q & ": " & LTrim(Str(r.jsonEntryCount)) & "," & Chr(10)
     j &= "  " & q & "lockCount" & q & ": " & LTrim(Str(r.lockCount)) & "," & Chr(10)
     j &= "  " & q & "profileCount" & q & ": " & LTrim(Str(r.profileCount)) & "," & Chr(10)

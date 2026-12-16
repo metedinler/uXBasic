@@ -21,6 +21,26 @@ class Store:
         for key in ids: self.rows.pop(key)
 
 class ResumeTests(unittest.TestCase):
+    def test_bounded_refresh_reaches_priority_document_without_dropping_others(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp); old=root/'old.md'; new=root/'new.md'
+            old.write_text('old queued content',encoding='utf8'); new.write_text('current evidence',encoding='utf8')
+            cfg={'_root':str(root),'chroma_path':'db','manifest_path':'manifest.json',
+                 'collection_name':'test','chroma_priority_files':['new.md']}
+            store=Store(old)
+            def chunks(cfg,path,text):
+                return [{'text':text,'chunk_index':0,'line_start':1,'line_end':1}]
+            with patch.object(index,'load_config',return_value=cfg), patch.object(index,'ensure_dirs'), \
+                 patch.object(index,'iter_source_files',return_value=[old,new]), \
+                 patch.object(index.chromadb,'PersistentClient'), patch.object(index,'get_or_create_collection',return_value=store), \
+                 patch.object(index,'make_chunks',side_effect=chunks), \
+                 patch.object(index,'embed_texts',return_value=[[1.0]]) as embed:
+                state=index.build_index('unused',max_chunks=1)
+            self.assertEqual(state['current_file'],'new.md')
+            self.assertEqual(state['status'],'partial')
+            self.assertEqual(embed.call_args.args[1],['current evidence'])
+            self.assertIn('old',store.rows)
+
     def test_failure_preserves_old_vectors_and_manifest(self):
         self.scenario(fail=True)
     def test_budget_resume_embeds_each_new_chunk_only_once(self):

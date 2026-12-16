@@ -13,18 +13,21 @@ try {
 
     $targets = @(
         @{name='MIR'; args=@('run', $source, '--interpreter-backend', 'MIR'); expected="2/1`n24/1`n3/2"; success=$true},
-        @{name='AST'; args=@('run', $source, '--interpreter-backend', 'AST'); diagnosticTarget='AST'},
+        @{name='AST'; args=@('run', $source, '--interpreter-backend', 'AST'); expected="2/1`n24/1`n3/2"; success=$true},
         @{name='AST_X64'; args=@('bld', $source, '--build-x64', '--x64-mode', 'AST'); diagnosticTarget='NATIVE'},
         @{name='MIR_X64'; args=@('bld', $source, '--build-x64', '--x64-mode', 'MIR'); diagnosticTarget='NATIVE'},
         @{name='NATIVE'; args=@('bld', $source, '--build-x64'); diagnosticTarget='NATIVE'},
-        @{name='JS'; args=@('jsw', $source); diagnosticTarget='JS'},
+        @{name='JS'; args=@('jsw', $source); expected="2/1`n24/1`n3/2"; success=$true; runNode=$true},
         @{name='WAT'; args=@('wat', $source); diagnosticTarget='WAT'},
         @{name='WASM'; args=@('wat', $source, '--emit-wasm'); diagnosticTarget='WAT'}
     )
 
     foreach ($target in $targets) {
         $diagPath = Join-Path $outDir ($target.name + '_' + [Guid]::NewGuid().ToString('N') + '.json')
-        $output = @(& $compilerPath @($target.args) '--all-diagnostics-json-out' $diagPath 2>&1 | ForEach-Object { "$_" })
+        $invokeArgs = @($target.args)
+        $jsGatePath = Join-Path $root 'tmp\s499_js_gate.js'
+        if ($target.runNode) { $invokeArgs += @('--out', $jsGatePath) }
+        $output = @(& $compilerPath @invokeArgs '--all-diagnostics-json-out' $diagPath 2>&1 | ForEach-Object { "$_" })
         $code = $LASTEXITCODE
         $raw = $output -join "`n"
         $passed = $false
@@ -33,7 +36,13 @@ try {
         $diagnosticMessage = ''
 
         if ($target.success) {
-            $actual = (($output | Where-Object { $_ -notmatch '^INFO:' -and $_.Trim() -ne '' }) -join "`n").Trim()
+            if ($target.runNode) {
+                $nodeOut = @(& node (Join-Path $root 'tmp\s499_js_gate.js') 2>&1 | ForEach-Object { "$_" })
+                $code = $LASTEXITCODE
+                $actual = (($nodeOut | Where-Object { $_ -notmatch '^INFO:' -and $_.Trim() -ne '' }) -join "`n").Trim()
+            } else {
+                $actual = (($output | Where-Object { $_ -notmatch '^INFO:' -and $_.Trim() -ne '' }) -join "`n").Trim()
+            }
             $passed = $code -eq 0 -and $actual -ceq $target.expected
         } else {
             if (Test-Path -LiteralPath $diagPath) {

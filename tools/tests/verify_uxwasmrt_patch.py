@@ -27,7 +27,7 @@ def main() -> int:
         "runtime_ext/uxwasmrt/build_uxwasmrt.ps1",
         "runtime_ext/uxwasmrt/fetch_wasm_deps.ps1",
         "libsx/uxwasmrt/uxwasmrt.bas",
-        "include/modules/uxwasmrt.uxmh",
+        "include/modules/uxwasmrt.uxbh",
         "runtime/browser/ux_wasm_bridge.js",
         "tests/libraries/uxwasmrt/test_uxwasmrt.py",
         "tests/libraries/uxwasmrt/verify_distribution.py",

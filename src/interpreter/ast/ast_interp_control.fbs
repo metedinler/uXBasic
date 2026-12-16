@@ -124,6 +124,45 @@ Private Function UXBAstInterpExecIf(ByRef ast As ASTPool, ByVal nodeIdx As Integ
     Return UXBInterpValueVoid()
 End Function
 
+' S-031/K9: AST execution for the concrete ARRAY lane of FOR EACH/DO EACH.
+' The old control shim executed the body once without binding an element, so
+' aggregate members were read from the zero-initialized loop variable.  Keep
+' the AST path consistent with MIR: bind each real array index, then execute
+' the EACH_BODY with the copied value and ordinal.
+Private Function UXBAstInterpExecArrayEach(ByRef ast As ASTPool, ByVal nodeIdx As Integer, ByRef ctx As UXBInterpContext) As UXBInterpValue
+    Dim n As ASTNode = ast.nodes(nodeIdx)
+    Dim itemsIdx As Integer = ASTFirstChildByRole(ast, nodeIdx, "ITEMS")
+    If itemsIdx = AST_NULL Then itemsIdx = UXBAstInterpChild(ast, nodeIdx, 0)
+    Dim bodyIdx As Integer = ASTFirstChildByRole(ast, nodeIdx, "BODY")
+    If bodyIdx = AST_NULL Then bodyIdx = UXBAstInterpChild(ast, nodeIdx, 1)
+    If itemsIdx = AST_NULL Or bodyIdx = AST_NULL Then Return UXBInterpValueError(UXB_INTERP_ERR_NODE_NOT_EXECUTABLE, "FOR EACH items/body missing")
+    Dim sourceIdx As Integer = ast.nodes(itemsIdx).firstChild
+    If sourceIdx = AST_NULL Then Return UXBInterpValueError(UXB_INTERP_ERR_NODE_NOT_EXECUTABLE, "FOR EACH source missing")
+    Dim sourceValue As UXBInterpValue = UXBAstInterpEvalExpr(ast, sourceIdx, ctx)
+    If UXBInterpIsError(sourceValue) <> 0 Then Return sourceValue
+    If sourceValue.kind <> UXB_VAL_ARRAY Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "AST FOR EACH requires ARRAY source")
+    Dim arrayId As Integer = sourceValue.arrayId
+    If arrayId < 0 OrElse arrayId >= ctx.heap.slotCount OrElse ctx.heap.slots(arrayId).active = 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_RUNTIME_SERVICE, "AST FOR EACH array is invalid")
+    Dim lowerValue As Integer = ctx.heap.slots(arrayId).lowerBound
+    Dim upperValue As Integer = ctx.heap.slots(arrayId).upperBound
+    If ctx.heap.slots(arrayId).boundsDeclared = 0 Then upperValue = ctx.heap.slots(arrayId).count - 1
+    Dim itemName As String = Trim(n.value)
+    Dim indexName As String = Trim(n.op)
+    Dim currentIndex As Integer
+    For currentIndex = lowerValue To upperValue
+        Dim elementValue As UXBInterpValue = UXBInterpValueVoid()
+        If UXBInterpHeapGetIndex(ctx.heap, arrayId, currentIndex, elementValue) = 0 Then Continue For
+        UXBInterpContextAssignSymbol ctx, itemName, elementValue, ""
+        If indexName <> "" Then UXBInterpContextAssignSymbol ctx, indexName, UXBInterpValueInt(currentIndex), ""
+        If ctx.lastErrorCode <> 0 Then Return UXBInterpValueError(ctx.lastErrorCode, ctx.lastError)
+        Dim bodyResult As UXBInterpValue = UXBAstInterpExecStmt(ast, bodyIdx, ctx)
+        If UXBInterpIsError(bodyResult) <> 0 Then Return bodyResult
+        If ctx.result.statusText = "BREAK" Then ctx.result.statusText = "PASS": Exit For
+        If ctx.result.statusText = "RETURN" Or ctx.result.statusText = "END" Then Return bodyResult
+    Next currentIndex
+    Return UXBInterpValueVoid()
+End Function
+
 Function UXBAstInterpExecControl(ByRef ast As ASTPool, ByVal nodeIdx As Integer, ByRef ctx As UXBInterpContext) As UXBInterpValue
     If nodeIdx < 0 Or nodeIdx >= ast.count Then Return UXBInterpValueVoid()
     Dim n As ASTNode = ast.nodes(nodeIdx)
@@ -139,7 +178,11 @@ Function UXBAstInterpExecControl(ByRef ast As ASTPool, ByVal nodeIdx As Integer,
         Return UXBInterpValueBool(0)
     Case ASTK_ELSE_PART, ASTK_CASE_BLOCK, ASTK_CASE_ELSE, ASTK_TRY_BODY, ASTK_CATCH_PART, ASTK_FINALLY_PART
         Return UXBAstInterpExecBlockChildren(ast, nodeIdx, ctx)
-    Case ASTK_FOR_STMT, ASTK_FOR_EACH_STMT, ASTK_DO_EACH_STMT
+    Case ASTK_FOR_EACH_STMT, ASTK_DO_EACH_STMT
+        Dim eachResult As UXBInterpValue = UXBAstInterpExecArrayEach(ast, nodeIdx, ctx)
+        If UXBInterpIsError(eachResult) = 0 Then Return eachResult
+        Return eachResult
+    Case ASTK_FOR_STMT
         Dim guard As Integer = 0
         Do
             Dim rr As UXBInterpValue = UXBAstInterpExecBlockChildren(ast, nodeIdx, ctx)

@@ -196,7 +196,7 @@ If execMemMode Then
                     mirStdErr = mirInterpResult.stderrText
                     mirRuntimeCalls = mirInterpResult.runtimeServiceCalls
                     mirResultType = mirInterpResult.returnValue.typeName
-                    If Trim(mirResultType) = "" Then mirResultType = mirInterpResult.returnValue.kind
+                    If Trim(mirResultType) = "" Then mirResultType = UXBInterpKindName(mirInterpResult.returnValue.kind)
                     mirReturnText = UXBInterpValueToString(mirInterpResult.returnValue)
                     UXBLayerEventEnd "MIR_INTERPRETER", "ok", "mir state/dispatch execution complete"
                 End If
@@ -281,6 +281,10 @@ If execMemMode Then
         UXBLayerEventEnd "INTERPRETER", "fail", astErrText
         UxbTraceEnd "EXECMEM", "FAIL", astErrText
         UxbError "AST interpreter basarisiz: " & LocalizeErrorMessage(astErrText)
+        If UXBWriteRunAttemptReports(runReportJsonOutPath, artifactReportJsonOutPath, outputContractPaths.runId, sourcePath, "FAIL", "ast_interpreter", astErrText, 5, outputContractPaths.allDiagnosticsJsonOutPath, outputContractPaths.vscodeDiagnosticsJsonOutPath, outputContractErr) = 0 Then
+            UxbError "Calisma hata raporu yazilamadi: " & outputContractErr
+            End 15
+        End If
         End 5
     End If
 
@@ -290,6 +294,10 @@ If execMemMode Then
         ' S-074: the output printed before the error is already on screen (live
         ' echo above), exactly like the AST path.
         UxbError "MIR interpreter basarisiz: " & LocalizeErrorMessage(mirErrText)
+        If UXBWriteRunAttemptReports(runReportJsonOutPath, artifactReportJsonOutPath, outputContractPaths.runId, sourcePath, "FAIL", "mir_interpreter", mirErrText, 13, outputContractPaths.allDiagnosticsJsonOutPath, outputContractPaths.vscodeDiagnosticsJsonOutPath, outputContractErr) = 0 Then
+            UxbError "Calisma hata raporu yazilamadi: " & outputContractErr
+            End 15
+        End If
         End 13
     End If
 
@@ -298,6 +306,11 @@ If execMemMode Then
             UXBLayerEventEnd "INTERPRETER", "fail", "AST/MIR interpreter comparison prerequisite failed"
             UxbTraceEnd "EXECMEM", "FAIL", "AST/MIR interpreter comparison prerequisite failed"
             UxbError "AST/MIR interpreter BOTH modu basarisiz: AST=" & astStatus & " MIR=" & mirStatus
+            Dim bothFailureText As String = "AST: " & astErrText & Chr(10) & "MIR: " & mirErrText
+            If UXBWriteRunAttemptReports(runReportJsonOutPath, artifactReportJsonOutPath, outputContractPaths.runId, sourcePath, "FAIL", "interpreter_compare", bothFailureText, 25, outputContractPaths.allDiagnosticsJsonOutPath, outputContractPaths.vscodeDiagnosticsJsonOutPath, outputContractErr) = 0 Then
+                UxbError "Calisma hata raporu yazilamadi: " & outputContractErr
+                End 15
+            End If
             End 25
         End If
         If interpreterCompareStatus <> "PASS" Then
@@ -313,6 +326,10 @@ If execMemMode Then
             UXBLayerEventEnd "INTERPRETER", "fail", compareMismatchText
             UxbTraceEnd "EXECMEM", "FAIL", compareMismatchText
             UxbError compareMismatchText
+            If UXBWriteRunAttemptReports(runReportJsonOutPath, artifactReportJsonOutPath, outputContractPaths.runId, sourcePath, "FAIL", "interpreter_compare", compareMismatchText, 25, outputContractPaths.allDiagnosticsJsonOutPath, outputContractPaths.vscodeDiagnosticsJsonOutPath, outputContractErr) = 0 Then
+                UxbError "Calisma hata raporu yazilamadi: " & outputContractErr
+                End 15
+            End If
             End 25
         End If
     End If
@@ -338,14 +355,14 @@ If interopMode Then
         End 3
     End If
 
-    If EmitInteropArtifacts(manifest, outputContractPaths.buildRoot & "/interop/" & outputContractPaths.runId, interopErr) = 0 Then
+    If EmitInteropArtifacts(manifest, outputContractPaths.buildRoot & "/interop/" & outputContractPaths.runFolder, interopErr) = 0 Then
         UXBLayerEventDiagnostic "IMPORT_RESOLVE", "UXB_IMPORT_ARTIFACT_FAILED", interopErr
         UXBLayerEventEnd "IMPORT_RESOLVE", "fail", interopErr
         UxbError "Baglanti cikti yazimi basarisiz: " & LocalizeErrorMessage(interopErr)
         End 4
     End If
 
-    If FfiX64BackendEmitArtifacts(ps, outputContractPaths.buildRoot & "/interop/" & outputContractPaths.runId, interopErr) = 0 Then
+    If FfiX64BackendEmitArtifacts(ps, outputContractPaths.buildRoot & "/interop/" & outputContractPaths.runFolder, interopErr) = 0 Then
         UXBLayerEventDiagnostic "FFI_EMIT", "UXB_FFI_X64_EMIT_FAILED", interopErr
         UXBLayerEventEnd "FFI_EMIT", "fail", interopErr
         UxbError "FFI x64 codegen cikti yazimi basarisiz: " & LocalizeErrorMessage(interopErr)
@@ -356,7 +373,7 @@ If interopMode Then
         UxbInfo "Interop include sayisi: " & Str(manifest.includeCount)
         UxbInfo "Interop import sayisi: " & Str(manifest.importCount)
     End If
-    UxbTraceOutput "INTEROP", "interop_dir", outputContractPaths.buildRoot & "/interop/" & outputContractPaths.runId
+    UxbTraceOutput "INTEROP", "interop_dir", outputContractPaths.buildRoot & "/interop/" & outputContractPaths.runFolder
     UXBLayerEventEnd "IMPORT_RESOLVE", "ok", "interop artifacts emitted"
     UXBLayerEventEnd "FFI_EMIT", "ok", "interop backend artifacts emitted"
     UxbTraceEnd "INTEROP", "OK", "interop artifacts emitted"
@@ -741,7 +758,8 @@ If Trim(runReportJsonOutPath) <> "" Or Trim(artifactReportJsonOutPath) <> "" The
         x64OutPath, _
         x64BuildOutPath, _
         x64CodegenPolicy, _
-        "uxb.run_report.v1" _
+        "uxb.run_report.v1", _
+        outputContractPaths.runId _
     )
 
     If Trim(runReportJsonOutPath) <> "" Then
@@ -752,6 +770,7 @@ If Trim(runReportJsonOutPath) <> "" Or Trim(artifactReportJsonOutPath) <> "" The
             End 15
         End If
         UxbTraceOutput "RUN_REPORT", "run_report", runReportJsonOutPath
+        gUxbRunAttemptStatus = "PASS"   ' S-768: the final report replaced the RUNNING record
         UxbTraceEnd "RUN_REPORT", "OK", "run report json written"
     End If
 
@@ -775,7 +794,8 @@ If Trim(runReportJsonOutPath) <> "" Or Trim(artifactReportJsonOutPath) <> "" The
             x64OutPath, _
             x64BuildOutPath, _
             x64CodegenPolicy, _
-            "uxb.artifact_report.v1" _
+            "uxb.artifact_report.v1", _
+            outputContractPaths.runId _
         )
         UxbTraceBegin "ARTIFACT_REPORT", artifactReportJsonOutPath
         If SaveTextFile(artifactReportJsonOutPath, artifactReportJson) = 0 Then
@@ -800,6 +820,37 @@ End If
 
 Dim finalSourceMap As UXBSourceMapList
 UXBSourceMapInit finalSourceMap
+' R2 map fiili: kaynak satir/sutun -> AST dugumu eslemesi (eskiden finalSourceMap hep bos kaliyordu ve
+' --source-map-json-out hicbir yerde okunmuyordu).
+Dim r2MapJsonOut As String = ""
+Dim r2MapCsvOut As String = ""
+GetArgValue("--source-map-json-out", r2MapJsonOut)
+GetArgValue("--source-map-csv-out", r2MapCsvOut)
+If HasArg("--source-map") <> 0 Or Trim(r2MapJsonOut) <> "" Or Trim(r2MapCsvOut) <> "" Then
+    Dim r2MapIdx As Integer
+    For r2MapIdx = 0 To ps.ast.count - 1
+        If ps.ast.nodes(r2MapIdx).lineNo > 0 Then
+            Dim r2MapLoc As SourceLocation
+            r2MapLoc.filePath = IIf(Trim(ps.ast.nodes(r2MapIdx).sourceFile) <> "", ps.ast.nodes(r2MapIdx).sourceFile, sourcePath)
+            r2MapLoc.lineNo = ps.ast.nodes(r2MapIdx).lineNo
+            r2MapLoc.colNo = ps.ast.nodes(r2MapIdx).colNo
+            r2MapLoc.length = Len(ps.ast.nodes(r2MapIdx).value)
+            UXBSourceMapAdd finalSourceMap, ps.ast.nodes(r2MapIdx).kind, "SOURCE", "AST", ps.ast.nodes(r2MapIdx).kind, ps.ast.nodes(r2MapIdx).value, r2MapLoc, "ast:" & LTrim(Str(r2MapIdx)), "OK"
+        End If
+    Next r2MapIdx
+    If Trim(r2MapJsonOut) = "" And Trim(r2MapCsvOut) = "" Then r2MapJsonOut = outputContractPaths.artifactRoot & "/reports/source_map.json"
+    Dim r2MapErr As String
+    If Trim(r2MapJsonOut) <> "" Then
+        UxbTraceEnsureParentDir r2MapJsonOut
+        If UXBSourceMapWriteJson(finalSourceMap, r2MapJsonOut, r2MapErr) = 0 Then UxbError "kaynak haritasi yazilamadi: " & r2MapErr: End 22
+        UxbInfo "Kaynak haritasi (" & LTrim(Str(finalSourceMap.count)) & " kayit): " & r2MapJsonOut
+    End If
+    If Trim(r2MapCsvOut) <> "" Then
+        UxbTraceEnsureParentDir r2MapCsvOut
+        If UXBSourceMapWriteCsv(finalSourceMap, r2MapCsvOut, r2MapErr) = 0 Then UxbError "kaynak haritasi CSV yazilamadi: " & r2MapErr: End 22
+        UxbInfo "Kaynak haritasi CSV: " & r2MapCsvOut
+    End If
+End If
 Dim finalAdim16 As UXBAdim16GateResult
 Dim finalAdim16Err As String
 If UXBAdim16RunDiagnosticsGate(frontendDiagnostics, finalSourceMap, finalAdim16) = 0 Then
@@ -810,6 +861,21 @@ End If
 If UXBAdim16WriteGateReports(finalAdim16, outputContractPaths.artifactRoot & "/reports/adim16_diagnostics_gate.json", outputContractPaths.artifactRoot & "/reports/adim16_diagnostics_gate.md", finalAdim16Err) = 0 Then
     UxbError "ADIM16 gate raporu yazilamadi: " & finalAdim16Err
     End 28
+End If
+
+' R2: bld --run uretilen EXE'yi butun kapilar gectikten sonra calistirir; cikis kodu programinkidir.
+If HasArg("--run") <> 0 And x64BuildMode <> 0 Then
+    If Dir(x64BuildExePath) = "" Then
+        UxbError "UXB_RUN_ARTIFACT_MISSING: uretilen EXE bulunamadi: " & x64BuildExePath
+        End 14
+    End If
+    UXBCliR2Mark "DERLEME"
+    ' Tam yol: cmd, NoDefaultCurrentDirectoryInExePath acikken calisma klasorundeki yalin adi aramaz.
+    Dim r2ExeRunPath As String = x64BuildExePath
+    If Mid(r2ExeRunPath, 2, 1) <> ":" And Left(r2ExeRunPath, 2) <> "\\" Then r2ExeRunPath = CurDir & "\" & r2ExeRunPath
+    Dim r2ExeExit As Integer = Shell(Chr(34) & r2ExeRunPath & Chr(34))
+    UxbTraceFinish r2ExeExit
+    End r2ExeExit
 End If
 
 UxbTraceFinish 0

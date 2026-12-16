@@ -17,8 +17,22 @@ Function UXBExecCallDepthLimit() As Integer
     Return UXBStackSafeCallDepth(UXB_EXEC_BYTES_PER_CALL_LEVEL, UXB_EXEC_MAX_CALL_DEPTH)
 End Function
 
+' AST motoru deger turu: sabit tamsayi kimlik (eskiden metin "INTEGER"/"FLOAT"/...). Her ExecValue kopyasinda bir metin
+' ayirma/serbest birakma ve her tur sinamasinda metin karsilastirmasi kalkti; yazim hatasi ("I64" / "I64_VALUE") artik
+' derleme hatasi. MIR yorumlayicisinin UXB_VAL_* kimlikleriyle ayni ilke (interp_value.fbs).
+Const EXEC_VT_NONE As Integer = 0
+Const EXEC_VT_INTEGER As Integer = 1
+Const EXEC_VT_I64 As Integer = 2
+Const EXEC_VT_U64_PTR As Integer = 3
+Const EXEC_VT_FLOAT As Integer = 4
+Const EXEC_VT_STRING As Integer = 5
+Const EXEC_VT_EXTERNAL_BIG As Integer = 6
+Const EXEC_VT_ARRAY As Integer = 7
+
 Type ExecValue
-    valueType As String  ' INTEGER, I64_VALUE, FLOAT, STRING, EXTERNAL_BIG, U64_PTR
+    valueType As Integer  ' EXEC_VT_*
+    ' Declared spelling retained for typed pointers (PTR TO T).
+    typeName As String
     intValue As Integer
     u64Value As ULongInt
     floatValue As Double
@@ -27,10 +41,38 @@ Type ExecValue
     externalKind As String
     externalText As String
     externalPrecision As Integer
+    ' REF constructor identity; generation prevents stale access after REDIM.
+    refArrayId As Integer
+    refGeneration As ULongInt
+    refOwnerId As Integer
+    ' TYPE inline-array REF descriptor; this aliases a field in a TYPE value,
+    ' so there is no independent ExecArray slot to retain.
+    refFieldRootAddress As UInteger
+    refFieldOffset As Integer
+    refFieldElemStride As Integer
+    refFieldLower As Integer
+    refFieldCount As Integer
+    refFieldPath As String
+    refFieldType As String
+    refFieldRootType As String
 End Type
 
 ' Model D argument call results are typed, frame-scoped values. In particular
 ' STRING copies own their bytes; an integer side channel cannot preserve them.
+' Tanilama/dis gosterim icin eski adlar (TRY/CATCH hata turu metni vb.).
+Function ExecValueTypeName(ByVal vt As Integer) As String
+    Select Case vt
+    Case EXEC_VT_INTEGER: Return "INTEGER"
+    Case EXEC_VT_I64: Return "I64_VALUE"
+    Case EXEC_VT_U64_PTR: Return "U64_PTR"
+    Case EXEC_VT_FLOAT: Return "FLOAT"
+    Case EXEC_VT_STRING: Return "STRING"
+    Case EXEC_VT_EXTERNAL_BIG: Return "EXTERNAL_BIG"
+    Case EXEC_VT_ARRAY: Return "ARRAY"
+    End Select
+    Return ""
+End Function
+
 Type ExecArgumentSnapshot
     nodeIdx As Integer
     callDepth As Integer
@@ -46,6 +88,8 @@ Dim Shared gExecLastCallValueExValid As Integer
 
 Type ExecVar
     nameText As String
+    ' PERF-4: UCase(nameText), hucre olusurken bir kez; arama her karsilastirmada UCase uretmez.
+    nameKey As String
     value As ExecValue
     addr As UInteger
     declType As String
@@ -66,7 +110,15 @@ Type ExecVar
     ' DIM ownership marker used to distinguish the same declaration from a
     ' later local shadow with the same name.
     dimDeclNodePlus1 As Integer
+    refArrayId As Integer
+    refGeneration As ULongInt
+    refOwnerId As Integer
     ' typeBinding As TypeBinding
+End Type
+
+Type ExecDataLabel
+    nameText As String
+    itemIndex As Integer
 End Type
 
 Type ExecArray
@@ -78,6 +130,8 @@ Type ExecArray
     ' and VARPTR/PEEK/POKE so both views address the same storage.
     isNativeScalar As Integer
     elemStride As Integer
+    generation As ULongInt
+    ownerId As Integer
     rawData(Any) As UByte
 End Type
 
@@ -243,6 +297,12 @@ Type ExecState
     runtime As ExecRuntimeContext
     arrays(Any) As ExecArray
     arrayCount As Integer
+    dataItems(Any) As ExecValue
+    dataCount As Integer
+    dataCursor As Integer
+    dataLabels(Any) As ExecDataLabel
+    dataLabelCount As Integer
+    pendingDataLabel As String
     ' objects(Any) As ExecObject
     ' objectCount As Integer
     ' collections(Any) As ExecCollection

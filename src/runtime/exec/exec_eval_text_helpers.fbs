@@ -202,7 +202,7 @@ Private Function ExecBigCreateValue(ByRef ps As ParseState, ByRef es As ExecStat
     Dim handle As Any Ptr
     If ExecBigCreateRaw(kindText, valueText, precisionValue, handle, runtimeText, errText) = 0 Then Return 0
     ExecValueInit result
-    result.valueType = "EXTERNAL_BIG"
+    result.valueType = EXEC_VT_EXTERNAL_BIG
     result.externalHandle = handle
     result.externalKind = kindText
     result.externalText = runtimeText
@@ -227,12 +227,43 @@ Private Function ExecBigSerialize(ByRef kindText As String, ByVal handle As Any 
 End Function
 
 Private Function ExecBigEvalBinaryValues(ByRef leftValue As ExecValue, ByRef rightValue As ExecValue, ByRef opText As String, ByRef result As ExecValue, ByRef errText As String) As Integer
-    Dim leftIsBig As Integer = IIf(leftValue.valueType = "EXTERNAL_BIG", 1, 0)
-    Dim rightIsBig As Integer = IIf(rightValue.valueType = "EXTERNAL_BIG", 1, 0)
+    Dim leftIsBig As Integer = IIf(leftValue.valueType = EXEC_VT_EXTERNAL_BIG, 1, 0)
+    Dim rightIsBig As Integer = IIf(rightValue.valueType = EXEC_VT_EXTERNAL_BIG, 1, 0)
     If leftIsBig = 0 And rightIsBig = 0 Then Return -1
     If leftIsBig = 0 Or rightIsBig = 0 Then
-        errText = "exec: external-number arithmetic requires matching kinds or an explicit cast"
-        Return 0
+        ' S-760: a machine-number operand (integer or float) widens to the big operand's kind, as in the
+        ' MIR interpreter and native code (`x + 1`); a string operand still needs an explicit BIGINIT.
+        Dim plainType As Integer
+        Dim plainText As String
+        Dim widenKind As String
+        Dim widenPrecision As Integer
+        If leftIsBig <> 0 Then
+            plainType = rightValue.valueType: plainText = ExecValueToString(rightValue)
+            widenKind = UCase(Trim(leftValue.externalKind)): widenPrecision = leftValue.externalPrecision
+        Else
+            plainType = leftValue.valueType: plainText = ExecValueToString(leftValue)
+            widenKind = UCase(Trim(rightValue.externalKind)): widenPrecision = rightValue.externalPrecision
+        End If
+        If plainType = EXEC_VT_STRING Then
+            errText = "exec: external-number arithmetic requires matching kinds or an explicit cast"
+            Return 0
+        End If
+        If widenKind = "BIGINT" Then widenKind = "BIGI"
+        Dim widenText As String
+        Dim widenHandle As Any Ptr
+        If ExecBigCreateRaw(widenKind, plainText, widenPrecision, widenHandle, widenText, errText) = 0 Then Return 0
+        ExecBigRegisterHandle widenKind, widenHandle
+        Dim widened As ExecValue
+        ExecValueInit widened
+        widened.valueType = EXEC_VT_EXTERNAL_BIG
+        widened.externalHandle = widenHandle
+        widened.externalKind = widenKind
+        widened.externalText = widenText
+        widened.externalPrecision = widenPrecision
+        If leftIsBig <> 0 Then
+            Return ExecBigEvalBinaryValues(leftValue, widened, opText, result, errText)
+        End If
+        Return ExecBigEvalBinaryValues(widened, rightValue, opText, result, errText)
     End If
 
     Dim kindText As String = UCase(Trim(leftValue.externalKind))
@@ -309,7 +340,7 @@ Private Function ExecBigEvalBinaryValues(ByRef leftValue As ExecValue, ByRef rig
 
     If ExecBigSerialize(kindText, resultHandle, resultText, errText) = 0 Then Return 0
     ExecValueInit result
-    result.valueType = "EXTERNAL_BIG"
+    result.valueType = EXEC_VT_EXTERNAL_BIG
     result.externalHandle = resultHandle
     result.externalKind = kindText
     result.externalText = resultText
@@ -470,7 +501,7 @@ Private Function ExecBuiltinTextStringCall( _
     Dim stringCharCode As Integer
     Dim stringCharValue As ExecValue
     If ExecEvalExpression(ps, stringCharNode, es, stringCharValue, errText) = 0 Then Return 0
-    If UCase(stringCharValue.valueType) = "STRING" Or UCase(stringCharValue.valueType) = "WSTRING" Then
+    If stringCharValue.valueType = EXEC_VT_STRING Then
         Dim stringCharText As String = ExecValueToString(stringCharValue)
         If Len(stringCharText) = 0 Then
             errText = "exec: STRING char arg empty"
@@ -628,7 +659,7 @@ Private Function ExecBuiltinArgAsText( _
                 If ExecEvalNodeAsText(ps, es, ExecChildAt(ps, a0, 1), instrHay43, errText) = 0 Then Return 0
                 If ExecEvalNodeAsText(ps, es, ExecChildAt(ps, a0, 2), instrNeedle43, errText) = 0 Then Return 0
             End If
-            textOut = LTrim(Str(InStr(instrStart43, instrHay43, instrNeedle43)))
+            textOut = LTrim(Str(UXBTextInstr(instrStart43, instrHay43, instrNeedle43)))
             Return 1
 
         Case "MID"
@@ -642,6 +673,7 @@ Private Function ExecBuiltinArgAsText( _
         Case "STRING"
             If ExecBuiltinTextStringCall(ps, es, a0, textOut, errText) = 0 Then Return 0
             Return 1
+
         End Select
     End If
 
@@ -784,7 +816,7 @@ Private Function ExecTryEvalCallExprAsText(ByRef ps As ParseState, ByRef es As E
             If ExecEvalNodeAsText(ps, es, ExecChildAt(ps, callNodeIdx, 1), instrHay, errText) = 0 Then Return 0
             If ExecEvalNodeAsText(ps, es, ExecChildAt(ps, callNodeIdx, 2), instrNeedle, errText) = 0 Then Return 0
         End If
-        textOut = LTrim(Str(InStr(instrStart, instrHay, instrNeedle)))
+        textOut = LTrim(Str(UXBTextInstr(instrStart, instrHay, instrNeedle)))
         Return 1
 
     Case "MID"
@@ -810,7 +842,7 @@ Private Function ExecTryEvalCallExprAsText(ByRef ps As ParseState, ByRef es As E
         Dim peeksModeOffset As Integer = 0
         Dim peeksMode As String = ""
         Dim peeksFirstNode As Integer = ExecChildAt(ps, callNodeIdx, 0)
-        If peeksFirstNode <> -1 And UCase(ps.ast.nodes(peeksFirstNode).kind) = "KEYWORD_REF" Then
+        If peeksFirstNode <> -1 AndAlso UCase(ps.ast.nodes(peeksFirstNode).kind) = "KEYWORD_REF" Then
             Dim peeksModeName As String = UCase(Trim(ps.ast.nodes(peeksFirstNode).value))
             If peeksModeName = "NATIVE" Then peeksMode = "NATIVE": peeksModeOffset = 1
             If peeksModeName = "VIRTUAL" Then peeksMode = "VIRTUAL": peeksModeOffset = 1
@@ -832,7 +864,7 @@ Private Function ExecTryEvalCallExprAsText(ByRef ps As ParseState, ByRef es As E
         peeksLen = ExecEvalNode(ps, es, peeksLenNode, errText)
         If errText <> "" Or peeksLen < 0 Then errText = "exec: PEEKS invalid length": Return 0
         If peeksMode = "NATIVE" Then
-            If peeksLen > 0 And ExecNativeAddrReadable(CUInt(peeksAddr), CUInt(peeksLen)) = 0 Then
+            If peeksLen > 0 AndAlso ExecNativeAddrReadable(CUInt(peeksAddr), CUInt(peeksLen)) = 0 Then
                 errText = "exec: NATIVE PEEKS out of range" & UXBMemRefReason()
                 Return 0
             End If
@@ -871,15 +903,15 @@ Private Function ExecEvalNodeAsTextRaw(ByRef ps As ParseState, ByRef es As ExecS
         Return 0
     End If
 
-    Dim n As ASTNode
-    n = ps.ast.nodes(nodeIdx)
+    Dim n As ASTNode Ptr   ' AST yurutme sirasinda degismez (bkz. ExecNodeMemoReset): kopya yerine isaretci
+    n = @ps.ast.nodes(nodeIdx)
 
-    If UCase(n.kind) = "STRING" Then
-        textOut = n.value
+    If UCase(n->kind) = "STRING" Then
+        textOut = n->value
         Return 1
     End If
 
-    If UCase(n.kind) = "CALL_EXPR" Then
+    If UCase(n->kind) = "CALL_EXPR" Then
         Dim handledCallExpr As Integer
         If ExecTryEvalCallExprAsText(ps, es, nodeIdx, textOut, errText, handledCallExpr) = 0 Then Return 0
         If handledCallExpr <> 0 Then
@@ -894,7 +926,7 @@ Private Function ExecEvalNodeAsTextRaw(ByRef ps As ParseState, ByRef es As ExecS
         ' NEW_EXPR, fields, and dynamically typed calls retain the object/magic
         ' route below; a declared routine is no longer speculatively invoked.
         Dim plainCallName As String
-        plainCallName = ExecFix8BNodeName(n)
+        plainCallName = ExecFix8BNodeName(*n)
         If ExecRoutineIndexOf(es, plainCallName) <> -1 Then
             Dim plainCallValue As ExecValue
             If ExecEvalExpression(ps, nodeIdx, es, plainCallValue, errText) = 0 Then Return 0

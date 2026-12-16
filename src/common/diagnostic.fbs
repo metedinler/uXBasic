@@ -116,6 +116,16 @@ Private Sub UXBDiagnosticMirrorToErrorCenter(ByRef d As UXBDiagnostic)
     UXBErrorEmitStructured45 UXBDiagnosticErrorCenterSeverity(d.severity), codeUse, d.layer, d.phase, d.messageEn, d.messageTr, d.sourceFile, d.lineNo, d.colNo, d.length, detailText
 End Sub
 
+Sub UXBDiagnosticEmitTerminal45(ByRef d As UXBDiagnostic)
+    Dim codeUse As String = Trim(d.code)
+    If codeUse = "" Then codeUse = "E.0001"
+    Dim messageEn As String = d.messageEn
+    Dim messageTr As String = d.messageTr
+    If Trim(messageEn) = "" Then messageEn = messageTr
+    If Trim(messageTr) = "" Then messageTr = messageEn
+    UXBErrorEmitStructured45 UXBDiagnosticSeverityName(d.severity), codeUse, d.layer, d.phase, messageEn, messageTr, d.sourceFile, d.lineNo, d.colNo, d.length, "", 1
+End Sub
+
 Function UXBDiagnosticPushBilingual(ByRef list As UXBDiagnosticList, ByRef codeText As String, ByVal sev As Integer, ByRef layerText As String, ByRef phaseText As String, ByRef msgEn As String, ByRef msgTr As String, ByRef sourceLoc As SourceLocation, ByRef relatedSurfaceText As String = "", ByRef hintEn As String = "", ByRef hintTr As String = "") As Integer
     For existing As Integer = 0 To list.count - 1
         With list.items(existing)
@@ -226,6 +236,87 @@ End Function
 Function UXBDiagnosticWriteJson(ByRef list As UXBDiagnosticList, ByRef outPath As String, ByRef errText As String) As Integer
     Dim jsonText As String
     UXBDiagnosticListToJson list, jsonText
+    Return UXBReportWriteText(outPath, jsonText, errText)
+End Function
+
+' diagnostics/error_summary.json (--error-summary-json-out): counts per severity and
+' per layer plus the first error, so a tool can read the outcome without walking
+' all_diagnostics.json. status is FAIL when any error/fatal diagnostic exists.
+Function UXBDiagnosticListToSummaryJson(ByRef list As UXBDiagnosticList, ByRef jsonOut As String) As Integer
+    Dim sevCount(1 To 4) As Integer
+    Dim layerNames() As String
+    Dim layerErrors() As Integer
+    Dim layerWarnings() As Integer
+    Dim layerCount As Integer = 0
+    Dim firstError As Integer = -1
+    For i As Integer = 0 To list.count - 1
+        Dim sev As Integer = list.items(i).severity
+        If sev >= UXB_DIAG_INFO AndAlso sev <= UXB_DIAG_FATAL Then sevCount(sev) += 1
+        If sev >= UXB_DIAG_ERROR AndAlso firstError < 0 Then firstError = i
+        Dim layerName As String = Trim(list.items(i).layer)
+        If layerName = "" Then layerName = "unknown"
+        Dim slot As Integer = -1
+        For k As Integer = 0 To layerCount - 1
+            If layerNames(k) = layerName Then slot = k: Exit For
+        Next k
+        If slot < 0 Then
+            ReDim Preserve layerNames(layerCount)
+            ReDim Preserve layerErrors(layerCount)
+            ReDim Preserve layerWarnings(layerCount)
+            layerNames(layerCount) = layerName
+            layerErrors(layerCount) = 0
+            layerWarnings(layerCount) = 0
+            slot = layerCount
+            layerCount += 1
+        End If
+        If sev >= UXB_DIAG_ERROR Then
+            layerErrors(slot) += 1
+        ElseIf sev = UXB_DIAG_WARNING Then
+            layerWarnings(slot) += 1
+        End If
+    Next i
+
+    Dim errorTotal As Integer = sevCount(UXB_DIAG_ERROR) + sevCount(UXB_DIAG_FATAL)
+    Dim b As UXBJsonBuilder
+    UXBJsonInit b
+    UXBJsonBeginObject b
+    UXBJsonFieldString b, "schema", "uxb.error_summary.v1"
+    UXBJsonFieldString b, "status", IIf(errorTotal > 0, "FAIL", "PASS")
+    UXBJsonFieldInt b, "count", list.count
+    UXBJsonFieldInt b, "info_count", sevCount(UXB_DIAG_INFO)
+    UXBJsonFieldInt b, "warning_count", sevCount(UXB_DIAG_WARNING)
+    UXBJsonFieldInt b, "error_count", sevCount(UXB_DIAG_ERROR)
+    UXBJsonFieldInt b, "fatal_count", sevCount(UXB_DIAG_FATAL)
+    UXBJsonFieldInt b, "error_limit", list.errorLimit
+    UXBJsonFieldBool b, "error_limit_reached", IIf(list.errorLimit > 0 AndAlso errorTotal >= list.errorLimit, 1, 0)
+    UXBJsonBeginArrayField b, "layers"
+    For k As Integer = 0 To layerCount - 1
+        UXBJsonBeginObject b
+        UXBJsonFieldString b, "layer", layerNames(k)
+        UXBJsonFieldInt b, "error_count", layerErrors(k)
+        UXBJsonFieldInt b, "warning_count", layerWarnings(k)
+        UXBJsonEndObject b
+    Next k
+    UXBJsonEndArray b
+    If firstError >= 0 Then
+        UXBJsonBeginObjectField b, "first_error"
+        UXBJsonFieldString b, "code", list.items(firstError).code
+        UXBJsonFieldString b, "layer", list.items(firstError).layer
+        UXBJsonFieldString b, "file", list.items(firstError).sourceFile
+        UXBJsonFieldInt b, "line", list.items(firstError).lineNo
+        UXBJsonFieldInt b, "col", list.items(firstError).colNo
+        UXBJsonFieldString b, "message_tr", list.items(firstError).messageTr
+        UXBJsonFieldString b, "message_en", list.items(firstError).messageEn
+        UXBJsonEndObject b
+    End If
+    UXBJsonEndObject b
+    jsonOut = UXBJsonText(b)
+    Return 1
+End Function
+
+Function UXBDiagnosticWriteSummaryJson(ByRef list As UXBDiagnosticList, ByRef outPath As String, ByRef errText As String) As Integer
+    Dim jsonText As String
+    UXBDiagnosticListToSummaryJson list, jsonText
     Return UXBReportWriteText(outPath, jsonText, errText)
 End Function
 

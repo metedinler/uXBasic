@@ -36,6 +36,8 @@ Private Function ParseDeclaratorTypeRef(ByRef ps As ParseState, ByRef ownerLabel
     Dim canonicalTypeName As String
     canonicalTypeName = CanonicalTypeNameForParser(dtTok.lexeme)
 
+    If ParserConsumeTypedPointerSuffix(ps, canonicalTypeName, ownerLabel) = 0 Then Return -1
+
     If canonicalTypeName = "BIGF" Or canonicalTypeName = "BIGD" Or canonicalTypeName = "BALL" Then
         If MatchOp(ps, "(") Then
             Dim pTok As Token
@@ -64,6 +66,7 @@ Private Function ParseDeclaratorTypeRef(ByRef ps As ParseState, ByRef ownerLabel
 
     Dim typeNode As Integer
     typeNode = MakeNodeFromToken(ps, "TYPE_REF", canonicalTypeName, "", dtTok)
+    If ParserTryParseCollectionOf(ps, typeNode, canonicalTypeName, ownerLabel) = 0 Then Return -1
     If ParserTryParseTaskOf(ps, typeNode, canonicalTypeName, ownerLabel) = 0 Then Return -1
     Return typeNode
 End Function
@@ -134,6 +137,7 @@ Function ParseDimDeclarator(ByRef ps As ParseState) As Integer
     typeNode = ParseDeclaratorTypeRef(ps, "DIM")
     If typeNode = -1 Then Return -1
     ASTAddChild ps.ast, declNode, typeNode
+    ps.ast.nodes(declNode).typeName = ps.ast.nodes(typeNode).value
 
     If MatchOp(ps, "=") Then
         If unallocatedDim <> 0 Then

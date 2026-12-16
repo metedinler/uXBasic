@@ -36,6 +36,8 @@ try {
         @{name='rational_mir_ops_value'; expected="2/1`n24/1`n3/2"},
         @{name='rational_mir_compare_value'; expected="EQ`nGT"},
         @{name='rational_lifecycle'; expected="3/1`n3/1`n3/1"},
+        @{name='rational_constructor'; expected="5/1`n2/3"},
+        @{name='rational_constructor_zero_den'; error='RATIONAL.FROM_PAIR divide by zero'},
         @{name='library_type_field_copy'; expected="hello`nhello`nhello"; lifecycle=$true; clones=$true},
         @{name='library_byval_return'; expected="hello`nHELLO"; lifecycle=$true; clones=$true},
         @{name='library_array_value_copy'; expected="hello`nHELLO"; lifecycle=$true; clones=$true},

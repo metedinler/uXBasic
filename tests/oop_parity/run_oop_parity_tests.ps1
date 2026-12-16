@@ -11,7 +11,7 @@ $webTemp = Join-Path ([IO.Path]::GetTempPath()) ("uxb_oop_web_" + [Guid]::NewGui
 $nodeExe = (Get-Command node -ErrorAction SilentlyContinue).Source
 $wat2wasmExe = (Resolve-Path ".\tools\wabt\bin\wat2wasm.exe" -ErrorAction SilentlyContinue).Path
 $pass = 0; $fail = 0
-foreach ($f in Get-ChildItem $TestRoot -Filter *.uxb | Sort-Object Name) {
+foreach ($f in Get-ChildItem $TestRoot -Filter *.uxb | Where-Object { $_.Extension -ieq '.uxb' } | Sort-Object Name) {
   $enginesFile = Join-Path $TestRoot "expected\$($f.BaseName).engines.txt"
   $only = if (Test-Path $enginesFile) { ((Get-Content $enginesFile -Raw).Trim() -split "\s+") } else { @("AST","MIR","x64","AST-x64") }
   $containsFile = Join-Path $TestRoot "expected\$($f.BaseName).contains.txt"

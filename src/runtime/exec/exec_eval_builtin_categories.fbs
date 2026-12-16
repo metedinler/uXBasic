@@ -1,3 +1,5 @@
+ #include once "../../common/uxb_text_len.fbs"
+
 Private Function ExecEvalDllCallCore(ByRef ps As ParseState, ByRef es As ExecState, ByVal callNodeIdx As Integer, ByRef dllName As String, ByRef symbolName As String, ByRef signatureText As String, ByRef callingConventionText As String, ByVal argStartPos As Integer, ByRef errText As String) As Integer
     Dim ffiArgCount As Integer
     ffiArgCount = ExecChildCount(ps, callNodeIdx)
@@ -15,7 +17,7 @@ Private Function ExecEvalDllCallCore(ByRef ps As ParseState, ByRef es As ExecSta
     If signatureText = "BYREF" Then
         Dim byrefNode As Integer
         byrefNode = ExecChildAt(ps, callNodeIdx, effectiveArgStartPos)
-        If byrefNode = -1 Or UCase(ps.ast.nodes(byrefNode).kind) <> "IDENT" Then
+        If byrefNode = -1 OrElse UCase(ps.ast.nodes(byrefNode).kind) <> "IDENT" Then
             errText = "exec: CALL(DLL) BYREF requires addressable target argument (" & LTrim(Str(UXB_FFI_ERR_BYREF_TARGET)) & ")"
             Return 0
         End If
@@ -174,7 +176,7 @@ Private Function ExecEvalBuiltinFfiCategory(ByRef ps As ParseState, ByRef es As 
 
         Dim dllNode As Integer
         dllNode = ExecChildAt(ps, callNodeIdx, ffiBasePos)
-        If dllNode = -1 Or UCase(ps.ast.nodes(dllNode).kind) <> "STRING" Then
+        If dllNode = -1 OrElse UCase(ps.ast.nodes(dllNode).kind) <> "STRING" Then
             errText = "exec: CALL(DLL) library must be string literal (" & LTrim(Str(UXB_FFI_ERR_BAD_LIB)) & ")"
             Return 0
         End If
@@ -190,7 +192,7 @@ Private Function ExecEvalBuiltinFfiCategory(ByRef ps As ParseState, ByRef es As 
 
         Dim symbolNode As Integer
         symbolNode = ExecChildAt(ps, callNodeIdx, ffiBasePos + 1)
-        If symbolNode = -1 Or UCase(ps.ast.nodes(symbolNode).kind) <> "STRING" Then
+        If symbolNode = -1 OrElse UCase(ps.ast.nodes(symbolNode).kind) <> "STRING" Then
             errText = "exec: CALL(DLL) symbol must be string literal (" & LTrim(Str(UXB_FFI_ERR_BAD_SYMBOL)) & ")"
             Return 0
         End If
@@ -308,6 +310,79 @@ Private Function ExecEvalBuiltinCollectionList(ByRef ps As ParseState, ByRef es 
     argc = ExecChildCount(ps, callNodeIdx)
 
     Select Case callName
+    Case "ZIP"
+        If argc < 2 Then errText = "exec: ZIP expects at least two LIST sources": Return 0
+        Dim zipLastNode As Integer = ExecChildAt(ps, callNodeIdx, argc - 1)
+        Dim zipStrict As Integer = 0
+        If zipLastNode <> -1 AndAlso UCase(Trim(ps.ast.nodes(zipLastNode).value)) = "STRICT" Then zipStrict = 1
+        Dim zipSourceCount As Integer = argc - IIf(zipStrict <> 0, 1, 0)
+        If zipSourceCount < 2 Then errText = "exec: ZIP expects at least two LIST sources": Return 0
+        Dim zipHandle As Integer = ExecCollectionCreate("LIST")
+        Dim zipMin As Integer = -1
+        Dim zipArg As Integer
+        Dim zipFirstLen As Integer = -1
+        For zipArg = 0 To zipSourceCount - 1
+            Dim zipNode As Integer = ExecChildAt(ps, callNodeIdx, zipArg)
+            If zipNode = -1 Then errText = "exec: ZIP source missing": Return 0
+            Dim zipKind As String = UCase(Trim(ps.ast.nodes(zipNode).kind))
+            If zipKind <> "IDENT" And zipKind <> "CALL_EXPR" And zipKind <> "MEMBER_EXPR" And zipKind <> "INDEX_EXPR" Then
+                errText = "exec: ZIP source must be a LIST expression": Return 0
+            End If
+            Dim zipSource As Integer
+            If ExecCollectionGetHandleArg(ps, es, callNodeIdx, callName, zipArg, zipSource, errText) = 0 Then Return 0
+            Dim zipLen As Integer
+            If ExecListLen(zipSource, zipLen, errText) = 0 Then Return 0
+            If zipFirstLen < 0 Then
+                zipFirstLen = zipLen
+            ElseIf zipStrict <> 0 And zipLen <> zipFirstLen Then
+                errText = "exec: ZIP STRICT length mismatch"
+                Return 0
+            End If
+            If zipMin < 0 Or zipLen < zipMin Then zipMin = zipLen
+        Next zipArg
+        Dim zipIndex As Integer
+        For zipIndex = 0 To zipMin - 1
+            Dim zipPair As Integer = ExecCollectionCreate("LIST")
+            For zipArg = 0 To zipSourceCount - 1
+                Dim zipPairSource As Integer
+                If ExecCollectionGetHandleArg(ps, es, callNodeIdx, callName, zipArg, zipPairSource, errText) = 0 Then Return 0
+                Dim zipValue As ExecValue
+                If ExecListGet(zipPairSource, zipIndex, zipValue, errText) = 0 Then Return 0
+                If ExecListAdd(zipPair, zipValue, errText) = 0 Then Return 0
+            Next zipArg
+            Dim zipAdded As ExecValue
+            ExecValueSetInteger zipAdded, zipPair
+            If ExecListAdd(zipHandle, zipAdded, errText) = 0 Then Return 0
+        Next zipIndex
+        Return zipHandle
+
+    Case "CHAIN"
+        If argc < 1 Then errText = "exec: CHAIN expects at least one LIST source": Return 0
+        Dim chainHandle As Integer = ExecCollectionCreate("LIST")
+        Dim chainArg As Integer
+        For chainArg = 0 To argc - 1
+            Dim chainNode As Integer
+            chainNode = ExecChildAt(ps, callNodeIdx, chainArg)
+            If chainNode = -1 Then errText = "exec: CHAIN source missing": Return 0
+            Dim chainKind As String
+            chainKind = UCase(Trim(ps.ast.nodes(chainNode).kind))
+            If chainKind <> "IDENT" And chainKind <> "CALL_EXPR" And chainKind <> "MEMBER_EXPR" And chainKind <> "INDEX_EXPR" Then
+                errText = "exec: CHAIN source must be a LIST expression"
+                Return 0
+            End If
+            Dim sourceHandle As Integer
+            If ExecCollectionGetHandleArg(ps, es, callNodeIdx, callName, chainArg, sourceHandle, errText) = 0 Then Return 0
+            Dim sourceLen As Integer
+            If ExecListLen(sourceHandle, sourceLen, errText) = 0 Then Return 0
+            Dim sourceIndex As Integer
+            For sourceIndex = 0 To sourceLen - 1
+                Dim sourceValue As ExecValue
+                If ExecListGet(sourceHandle, sourceIndex, sourceValue, errText) = 0 Then Return 0
+                If ExecListAdd(chainHandle, sourceValue, errText) = 0 Then Return 0
+            Next sourceIndex
+        Next chainArg
+        Return chainHandle
+
     Case "LIST_NEW"
         If argc <> 0 Then
             errText = "exec: LIST_NEW expects 0 arguments"
@@ -339,6 +414,15 @@ Private Function ExecEvalBuiltinCollectionList(ByRef ps As ParseState, ByRef es 
         If ExecCollectionGetHandleArg(ps, es, callNodeIdx, callName, 0, listHandleGet, errText) = 0 Then Return 0
         If ExecCollectionGetIntArg(ps, es, callNodeIdx, callName, 1, listIndexGet, errText) = 0 Then Return 0
         If ExecListGet(listHandleGet, listIndexGet, listValue, errText) = 0 Then Return 0
+        ' Managed LIST elements (STRING/F64 and future value carriers) cannot
+        ' travel through the legacy integer return slot.  Preserve the full
+        ' ExecValue for ExecEvalExpressionRaw, which consumes this side lane
+        ' after ExecEvalNode returns.  Integer elements keep the historical
+        ' fast path and do not leave stale extended-call state behind.
+        If listValue.valueType <> EXEC_VT_INTEGER Then
+            gExecLastCallValueEx = listValue
+            gExecLastCallValueExValid = 1
+        End If
         Return ExecValueToInteger(listValue)
 
     Case "LISTSET"
@@ -656,7 +740,7 @@ Private Function ExecEvalBuiltinLayoutCategory(ByRef ps As ParseState, ByRef es 
     Case "SIZEOF"
         Dim sizeofArgNode As Integer
         sizeofArgNode = ExecChildAt(ps, callNodeIdx, 0)
-        If sizeofArgNode <> -1 And UCase(Trim(ps.ast.nodes(sizeofArgNode).kind)) = "IDENT" Then
+        If sizeofArgNode <> -1 AndAlso UCase(Trim(ps.ast.nodes(sizeofArgNode).kind)) = "IDENT" Then
             Dim arrayInfo As UXBArrayMemoryInfo
             Dim arrayErr As String
             If UXBFindArrayMemoryInfo(ps, ps.ast.nodes(sizeofArgNode).value, arrayInfo, arrayErr) = 0 Then
@@ -694,7 +778,7 @@ Private Function ExecEvalBuiltinLayoutCategory(ByRef ps As ParseState, ByRef es 
 
         Dim p1 As Integer
         p1 = ExecChildAt(ps, callNodeIdx, 1)
-        If p1 = -1 Or UCase(ps.ast.nodes(p1).kind) <> "STRING" Then
+        If p1 = -1 OrElse UCase(ps.ast.nodes(p1).kind) <> "STRING" Then
             errText = "exec: OFFSETOF expects string path"
             Return 0
         End If
@@ -777,6 +861,33 @@ Private Function ExecEvalBuiltinScalarCategory(ByRef ps As ParseState, ByRef es 
         Return ExecValueToInteger(converted)
 
     Case "LEN"
+        Dim lenSelectorNode As Integer = ExecChildAt(ps, callNodeIdx, 0)
+        Dim lenSourceNode As Integer = ExecChildAt(ps, callNodeIdx, 1)
+        If lenSelectorNode >= 0 And lenSourceNode >= 0 Then
+            Dim lenSelectorText As String = UCase(Trim(ps.ast.nodes(lenSelectorNode).value))
+            Dim lenSourceValue As ExecValue
+            If ExecEvalExpression(ps, lenSourceNode, es, lenSourceValue, errText) = 0 Then Return 0
+            Dim lenSourceText As String = ExecValueToString(lenSourceValue)
+            Dim selectedLen As Integer = UXBTextLenSelector(lenSelectorText, lenSourceText)
+            If selectedLen < 0 Then
+                errText = "exec: LEN invalid selector or text encoding: " & lenSelectorText
+                Return 0
+            End If
+            Return selectedLen
+        End If
+        ' R2 B3: LEN(array) is the number of live elements, not the textual
+        ' rendering of the array handle (which used to collapse to 0).
+        Dim lenArrayNode As Integer = ExecChildAt(ps, callNodeIdx, 0)
+        If lenArrayNode >= 0 And lenArrayNode < ps.ast.count Then
+            Dim lenArrayName As String = Trim(ps.ast.nodes(lenArrayNode).value)
+            Dim lenArrayVarIdx As Integer = ExecFindVar(es, lenArrayName)
+            If lenArrayVarIdx >= 0 AndAlso lenArrayVarIdx < es.count AndAlso ExecVarAt(es, lenArrayVarIdx).isArray <> 0 Then
+                Dim lenArrayId As Integer = ExecVarAt(es, lenArrayVarIdx).arrayId
+                If lenArrayId >= 0 And lenArrayId < es.arrayCount Then Return es.arrays(lenArrayId).totalElements
+                errText = "exec: LEN array storage is unavailable: " & lenArrayName
+                Return 0
+            End If
+        End If
         Dim lenText As String
         If ExecBuiltinArgAsText(ps, es, callNodeIdx, callName, lenText, errText) = 0 Then Return 0
         Return Len(lenText)
@@ -805,6 +916,19 @@ Private Function ExecEvalBuiltinScalarCategory(ByRef ps As ParseState, ByRef es 
 
     Case "ASC"
         Dim ascText As String
+        ' Keep nested MID in the textual builtin path.  The generic argument
+        ' coercion can expose MID's integer carrier to ASC in the AST executor
+        ' when the MID call contains a variable index.
+        Dim ascArgNode As Integer
+        ascArgNode = ExecChildAt(ps, callNodeIdx, 0)
+        If ascArgNode <> -1 AndAlso UCase(Trim(ps.ast.nodes(ascArgNode).kind)) = "CALL_EXPR" AndAlso UCase(Trim(ps.ast.nodes(ascArgNode).value)) = "MID" Then
+            If ExecBuiltinTextMidCall(ps, es, ascArgNode, ascText, errText) = 0 Then Return 0
+            If Len(ascText) = 0 Then
+                errText = "exec: ASC empty string"
+                Return 0
+            End If
+            Return Asc(Left(ascText, 1))
+        End If
         If ExecBuiltinArgAsText(ps, es, callNodeIdx, callName, ascText, errText) = 0 Then Return 0
         If Len(ascText) = 0 Then
             errText = "exec: ASC empty string"
@@ -836,6 +960,11 @@ Private Function ExecEvalBuiltinScalarCategory(ByRef ps As ParseState, ByRef es 
         Dim fixValue As Double
         If ExecBuiltinArgAsNumericFloat(ps, es, callNodeIdx, callName, fixValue, errText) = 0 Then Return 0
         Return ExecClampI32(Fix(fixValue))
+
+    Case "ROUND"
+        Dim roundValue As Double
+        If ExecBuiltinArgAsNumericFloat(ps, es, callNodeIdx, callName, roundValue, errText) = 0 Then Return 0
+        Return ExecClampI32(roundValue)
 
     Case "SQR"
         Dim sqrValue As Integer
@@ -917,7 +1046,7 @@ Private Function ExecEvalBuiltinTextCategory(ByRef ps As ParseState, ByRef es As
             If ExecEvalNodeAsText(ps, es, ExecChildAt(ps, callNodeIdx, 2), instrNeedleCompat, errText) = 0 Then Return 0
         End If
 
-        Return InStr(instrStartCompat, instrHayCompat, instrNeedleCompat)
+        Return UXBTextInstr(instrStartCompat, instrHayCompat, instrNeedleCompat)
     End Select
 
     errText = "exec: unsupported call " & callName
@@ -969,7 +1098,7 @@ Private Function ExecEvalBuiltinFileCategory(ByRef ps As ParseState, ByRef es As
         Dim lofHandle As Integer
         If ExecBuiltinArgAsInt(ps, es, callNodeIdx, callName, lofHandle, errText, 1) = 0 Then Return 0
 
-        If lofHandle < 1 Or lofHandle > 255 Or es.fileIo.channels(lofHandle).inUse = 0 Then
+        If lofHandle < 1 OrElse lofHandle > 255 OrElse es.fileIo.channels(lofHandle).inUse = 0 Then
             errText = "exec: LOF channel not open"
             Return 0
         End If
@@ -988,7 +1117,7 @@ Private Function ExecEvalBuiltinFileCategory(ByRef ps As ParseState, ByRef es As
         Dim eofHandle As Integer
         If ExecBuiltinArgAsInt(ps, es, callNodeIdx, callName, eofHandle, errText, 1) = 0 Then Return 0
 
-        If eofHandle < 1 Or eofHandle > 255 Or es.fileIo.channels(eofHandle).inUse = 0 Then
+        If eofHandle < 1 OrElse eofHandle > 255 OrElse es.fileIo.channels(eofHandle).inUse = 0 Then
             errText = "exec: EOF channel not open"
             Return 0
         End If
@@ -1060,11 +1189,25 @@ Private Function ExecEvalBuiltinKeyboardCategory(ByRef ps As ParseState, ByRef e
     Return 0
 End Function
 
+Private Function ExecReturnPeekQU64(ByVal bits As ULongInt) As Integer
+    ' PEEKQ is an unsigned 64-bit surface function. The legacy builtin API
+    ' returns Integer, so publish the full-width value through the typed call
+    ' side channel used by ExecEvalExpression; otherwise values >= 2^63 are
+    ' formatted as negative signed LongInt values in the AST interpreter.
+    gExecLastCallValueEx.valueType = EXEC_VT_U64_PTR
+    gExecLastCallValueEx.u64Value = bits
+    gExecLastCallValueEx.intValue = CLngInt(bits)
+    gExecLastCallValueEx.floatValue = 0.0
+    gExecLastCallValueEx.stringValue = ""
+    gExecLastCallValueExValid = 1
+    Return 0
+End Function
+
 Private Function ExecEvalBuiltinPeekCategory(ByRef ps As ParseState, ByRef es As ExecState, ByVal callName As String, ByVal callNodeIdx As Integer, ByRef errText As String) As Integer
     Dim modeOffset As Integer = 0
     Dim peekMode As String = ""
     Dim firstPeekNode As Integer = ExecChildAt(ps, callNodeIdx, 0)
-    If firstPeekNode <> -1 And UCase(ps.ast.nodes(firstPeekNode).kind) = "KEYWORD_REF" Then
+    If firstPeekNode <> -1 AndAlso UCase(ps.ast.nodes(firstPeekNode).kind) = "KEYWORD_REF" Then
         Dim peekModeName As String = UCase(Trim(ps.ast.nodes(firstPeekNode).value))
         If peekModeName = "NATIVE" Then peekMode = "NATIVE": modeOffset = 1
         If peekModeName = "VIRTUAL" Then peekMode = "VIRTUAL": modeOffset = 1
@@ -1166,13 +1309,13 @@ Private Function ExecEvalBuiltinPeekCategory(ByRef ps As ParseState, ByRef es As
                 errText = "exec: NATIVE " & callName & " out of range" & UXBMemRefReason()
                 Return 0
             End If
-            Return ExecNativePeekQ(CUInt(addrQ))
+            Return ExecReturnPeekQU64(CULngInt(ExecNativePeekQ(CUInt(addrQ))))
         End If
         If VMemInRange(CUInt(addrQ), 8) = 0 Then
             errText = "exec: " & callName & " out of range"
             Return 0
         End If
-        Return VMemPeekQ(CUInt(addrQ))
+        Return ExecReturnPeekQU64(CULngInt(VMemPeekQ(CUInt(addrQ))))
     End Select
 
     errText = "exec: unsupported call " & callName
@@ -1263,8 +1406,124 @@ Private Function ExecEvalBuiltinArrayBoundsCategory(ByRef ps As ParseState, ByRe
     Return IIf(wantUpper <> 0, upperOut, lowerOut)
 End Function
 
+Private Function ExecTryBuildInlineFieldRef(ByRef ps As ParseState, ByRef es As ExecState, ByVal argNode As Integer, ByRef refResult As ExecValue, ByRef errText As String) As Integer
+    If argNode < 0 Or argNode >= ps.ast.count Then Return 0
+    Dim argKind As String = UCase(Trim(ps.ast.nodes(argNode).kind))
+    If argKind <> "FIELD_EXPR" And argKind <> "MEMBER_EXPR" Then Return 0
+    Dim baseIdx As Integer = ps.ast.nodes(argNode).left
+    If baseIdx < 0 OrElse baseIdx >= ps.ast.count OrElse UCase(Trim(ps.ast.nodes(baseIdx).kind)) <> "IDENT" Then Return 0
+    Dim rootName As String = UCase(Trim(ps.ast.nodes(baseIdx).value))
+    Dim rootIdx As Integer = ExecFindVar(es, rootName)
+    If rootIdx < 0 Then errText = "exec: REF field root not found: " & rootName: Return -1
+    Dim rootType As String = UCase(Trim(ExecVarAt(es, rootIdx).declType))
+    If Left(rootType, 5) = "TYPE_" Then rootType = Mid(rootType, 6)
+    If rootType = "" Then Return 0
+    Dim fieldName As String = UCase(Trim(ps.ast.nodes(argNode).value))
+    If fieldName = "" Then Return 0
+
+    Dim elementOffset As Integer, elementSize As Integer, elementType As String, layoutErr As String
+    If TypeLayoutResolvePath(ps, rootType, fieldName & "(0)", elementOffset, elementType, elementSize, layoutErr) = 0 Then Return 0
+    If elementSize <= 0 Then errText = "exec: REF inline field element layout invalid": Return -1
+
+    Dim lowerBound As Integer = 0, upperBound As Integer = -1
+    Dim typeNode As Integer = -1
+    For i As Integer = 0 To ps.ast.count - 1
+        If UCase(Trim(ps.ast.nodes(i).kind)) = "TYPE_STMT" And UCase(Trim(ps.ast.nodes(i).value)) = rootType Then typeNode = i: Exit For
+    Next i
+    If typeNode < 0 Then Return 0
+    Dim fieldNode As Integer = ps.ast.nodes(typeNode).firstChild
+    Do While fieldNode <> -1
+        If UCase(Trim(ps.ast.nodes(fieldNode).kind)) = "TYPE_FIELD" And UCase(Trim(ps.ast.nodes(fieldNode).value)) = fieldName Then
+            Dim child As Integer = ps.ast.nodes(fieldNode).firstChild
+            Do While child <> -1
+                If UCase(Trim(ps.ast.nodes(child).kind)) = "DIM_BOUNDS" Then
+                    Dim boundNode As Integer = ps.ast.nodes(child).firstChild
+                    If boundNode <> -1 AndAlso UCase(Trim(ps.ast.nodes(boundNode).kind)) = "RANGE_EXPR" Then
+                        lowerBound = ExecEvalNode(ps, es, ps.ast.nodes(boundNode).left, errText)
+                        If errText <> "" Then Return -1
+                        upperBound = ExecEvalNode(ps, es, ps.ast.nodes(boundNode).right, errText)
+                        If errText <> "" Then Return -1
+                    ElseIf boundNode <> -1 Then
+                        upperBound = ExecEvalNode(ps, es, boundNode, errText)
+                        If errText <> "" Then Return -1
+                    End If
+                    Exit Do
+                End If
+                child = ps.ast.nodes(child).nextSibling
+            Loop
+            Exit Do
+        End If
+        fieldNode = ps.ast.nodes(fieldNode).nextSibling
+    Loop
+    If upperBound < lowerBound Then errText = "exec: REF inline field bounds invalid": Return -1
+    If ExecVarAt(es, rootIdx).addr = 0 Then errText = "exec: REF inline field root has no storage": Return -1
+    ExecValueSetU64 refResult, 0
+    refResult.typeName = "REF TO " & UCase(Trim(elementType))
+    refResult.refArrayId = -1
+    refResult.refGeneration = 0
+    refResult.refOwnerId = -1
+    refResult.refFieldRootAddress = ExecVarAt(es, rootIdx).addr
+    refResult.refFieldOffset = elementOffset
+    refResult.refFieldElemStride = elementSize
+    refResult.refFieldLower = lowerBound
+    refResult.refFieldCount = upperBound - lowerBound + 1
+    refResult.refFieldPath = fieldName
+    refResult.refFieldType = UCase(Trim(elementType))
+    refResult.refFieldRootType = rootType
+    Return 1
+End Function
+
 Private Function ExecEvalBuiltinPointerCategory(ByRef ps As ParseState, ByRef es As ExecState, ByVal callName As String, ByVal callNodeIdx As Integer, ByRef errText As String) As Integer
     Select Case callName
+    Case "REF"
+        Dim refArgNode As Integer = ExecChildAt(ps, callNodeIdx, 0)
+        If refArgNode = -1 Then
+            errText = "exec: REF requires an array/scalar identifier"
+            Return 0
+        End If
+        Dim inlineFieldResult As ExecValue
+        Dim inlineFieldRv As Integer = ExecTryBuildInlineFieldRef(ps, es, refArgNode, inlineFieldResult, errText)
+        If inlineFieldRv < 0 Then Return 0
+        If inlineFieldRv > 0 Then
+            gExecLastCallValueEx = inlineFieldResult
+            gExecLastCallValueExValid = 1
+            Return 0
+        End If
+        If UCase(Trim(ps.ast.nodes(refArgNode).kind)) <> "IDENT" Then
+            errText = "exec: REF requires an array/scalar identifier"
+            Return 0
+        End If
+        Dim refName As String = UCase(Trim(ps.ast.nodes(refArgNode).value))
+        Dim refIdx As Integer = ExecFindVar(es, refName)
+        If refIdx = -1 Then errText = "exec: REF source not found: " & refName: Return 0
+        Dim refDecl As String = UCase(Trim(ExecVarAt(es, refIdx).declType))
+        Dim refAddr As UInteger
+        Dim refArrId As Integer = -1
+        If ExecVarAt(es, refIdx).isArray <> 0 Then
+            refArrId = ExecVarAt(es, refIdx).arrayId
+            If refArrId < 0 OrElse refArrId >= es.arrayCount OrElse es.arrays(refArrId).totalElements <= 0 Then
+                errText = "exec: REF source array is not allocated: " & refName
+                Return 0
+            End If
+            ' Managed arrays do not expose a raw byte address.  REF keeps the
+            ' array id/generation/owner descriptor and indexed access resolves
+            ' through the managed element vector; native arrays retain their
+            ' address for VARPTR-compatible diagnostics and fallback lookup.
+            If es.arrays(refArrId).isNativeScalar <> 0 Then refAddr = CULngInt(@es.arrays(refArrId).rawData(0)) Else refAddr = 0
+        Else
+            errText = "exec: REF scalar source requires a constructor-backed storage cell"
+            Return 0
+        End If
+        Dim refResult As ExecValue
+        ExecValueSetU64 refResult, CULngInt(refAddr)
+        refResult.typeName = "REF TO " & refDecl
+        refResult.refArrayId = refArrId
+        refResult.refGeneration = es.arrays(refArrId).generation
+        refResult.refOwnerId = es.arrays(refArrId).ownerId
+        gExecLastCallValueEx = refResult
+        gExecLastCallValueExValid = 1
+        Return 0
+
     Case "VARPTR"
         Dim v0 As Integer
         v0 = ExecChildAt(ps, callNodeIdx, 0)
@@ -1361,7 +1620,7 @@ Private Function ExecEvalBuiltinPointerCategory(ByRef ps As ParseState, ByRef es
         ' address with no data behind it, so PEEKB(SADD(s)) failed as "out of range".
         Dim sadVal As ExecValue
         If ExecEvalExpression(ps, s0, es, sadVal, errText) = 0 Then Return 0
-        If UCase(Trim(sadVal.valueType)) <> "STRING" Then
+        If sadVal.valueType <> EXEC_VT_STRING Then
             errText = "exec: SADD requires a STRING argument"
             Return 0
         End If

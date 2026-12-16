@@ -29,6 +29,12 @@ Type UXBMIRInterpVar
     ' two UNION variables independent while preserving the canonical MIR ABI.
     recordCellBytes As Integer = 0
     recordCell(0 To 255) As UByte
+    ' R2/S-113: values of inline arrays inside scalar TYPE records. These
+    ' cells stay attached to the root variable, avoiding a synthetic heap copy.
+    inlineFieldCount As Integer = 0
+    inlineFieldNames(0 To 7) As String
+    inlineFieldItems(0 To 7, 0 To 255) As UXBInterpValue
+    inlineFieldItemCounts(0 To 7) As Integer
     ' S-167: BYREF parametre cagiranin deposunun takma adidir (kopya degil). Sifir degilse bu
     ' hucre yalniz bir ad tasir; tum okuma/yazmalar hedef hucreye gider (UXBMIRInterpFindVar /
     ' UXBMIRInterpSetVar). Hedef daima daha dis bir kapsamdadir, bu hucreden once silinmez.
@@ -39,6 +45,22 @@ Type UXBMIRInterpLabel
     nameText As String
     nameKey As String
     indexValue As Integer
+End Type
+
+' K3 iterator handle table.  A handle is an index into this table, not a
+' collection heap id; CLOSE can therefore be idempotent without invalidating
+' the user collection itself.
+Type UXBMIRIteratorState
+    active As Integer
+    closed As Integer
+    sourceKind As String
+    sourceText As String
+    sourceId As Integer
+    cursor As Integer
+    limit As Integer
+    policy As String
+    ownsSnapshot As Integer
+    lastAuxValue As UXBInterpValue
 End Type
 
 ' S-071: each variable lives in its own heap cell and vars() holds only
@@ -70,6 +92,8 @@ Type UXBMIRInterpState
     Declare Destructor()
     labels(Any) As UXBMIRInterpLabel
     labelCount As Integer
+    iterators(Any) As UXBMIRIteratorState
+    iteratorCount As Integer
     gosubReturns(Any) As Integer
     gosubDepth As Integer
     gosubMaxDepth As Integer
@@ -91,7 +115,49 @@ Type UXBMIRInterpState
     filePrintBuffer As String
     filePrintTrailingSep As String
     filePrintActive As Integer
+    ' PERF-1: calisma basinda bir kez cozulen talimat tablosu ve satir ici onbellekler. Boyutlar talimat/isleneni
+    ' sayisindan bir kez hesaplanir (calisirken buyume yok). insBase, onbellegin hangi talimat dizisine ait oldugunu
+    ' belirler; dizi disindan gelen (kopya ya da sentetik) bir kayit her zaman eski arama yolunu kullanir.
+    ' varGen: degisken tablosunun yapisi (yeni hucre, takma ad, kapsam giris/cikis, gorunur rutin kapsami) her
+    ' degistiginde artar; bir isleneni onbellegi yalniz kaydedildigi nesilde gecerlidir.
+    insBase As UXBMIRInstructionRecord Ptr = 0
+    insCount As Integer = 0
+    varGen As Integer = 1
+    decCanon(Any) As String
+    decGroup(Any) As String
+    decVerify(Any) As Integer        ' 0 = henuz yok, 1 = gecerli, 2 = gecersiz (decVerifyErr)
+    decVerifyErr(Any) As String
+    decDecision(Any) As String
+    decFnLabel(Any) As Integer
+    decJump(Any) As Integer          ' sicrama hedefi; -2 = cozulmedi
+    opBase(Any) As Integer
+    opGen(Any) As Integer
+    opIdx(Any) As Integer
+    resGen(Any) As Integer
+    resIdx(Any) As Integer
+    decConstState(Any) As Integer    ' LOAD_CONST: 0 = cozulmedi, 1 = deger, 2 = deger + hucreye yaz
+    decConst(Any) As UXBInterpValue
+    ' PERF-3: sicak yol sinifi (UXB_MIR_FAST_*), U32 sonuc daraltmasi ve isleneni sabit/literal onbellegi.
+    decFast(Any) As Integer
+    decU32(Any) As Integer
+    ' PERF-5: isaretli makine tamsayisi ikili islemi (1 ADD 2 SUB 3 MUL 4 LT 5 LE 6 GT 7 GE; 0 = yok). Yalniz sonuc turu
+    ' U32/U64 olmayan talimatlar; anlam UXBMIRInterpExecArith'in tamsayi dali ile ayni.
+    decArith(Any) As Byte
+    opLitGen(Any) As Integer
+    opLit(Any) As UXBInterpValue
+    scratchL As UXBInterpValue
+    scratchR As UXBInterpValue
+    scratchRes As UXBInterpValue
 End Type
+
+Const UXB_MIR_FAST_NONE As Integer = 0
+Const UXB_MIR_FAST_BINARY As Integer = 1      ' ARITH (bilesik atama degil) / EXPR: iki isleneni -> sonuc
+Const UXB_MIR_FAST_STORE As Integer = 2       ' STORE_VAR [hedef, deger]
+Const UXB_MIR_FAST_NOP As Integer = 3         ' LABEL / LOOP_BEGIN / ... (kontrol, etkisiz)
+Const UXB_MIR_FAST_JMP As Integer = 4
+Const UXB_MIR_FAST_JZ As Integer = 5
+Const UXB_MIR_FAST_JNZ As Integer = 6
+Const UXB_MIR_FAST_STORE_RES As Integer = 7   ' STORE_VAR hedef = resultName, deger = isleneni 0 (MIR'nin olagan STORE bicimi)
 
 ' Byte width of a declared scalar type's raw representation, 0 = no native
 ' scalar layout (strings, objects, F80/EXTENDED, ...): VARPTR fails closed there.

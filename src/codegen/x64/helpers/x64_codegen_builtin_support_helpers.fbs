@@ -646,6 +646,21 @@ Private Sub X64EmitBuiltinSupportCoreA(ByRef cg As X64CodegenContext)
     X64EmitText cg, "    ret"
     X64EmitText cg, ""
 
+    ' S-305: kanalsiz CLOSE = acik tum kullanici kanallarini (1..255) kapat. Sayac bellekte (cagri
+    ' __uxb_file_close tum gecici yazmaclari bozar); giriste 8 bayt hizalama, fclose ile ayni duzen.
+    X64EmitText cg, "__uxb_file_close_all:"
+    X64EmitText cg, "    sub rsp, 8"
+    X64EmitText cg, "    mov qword [rel __uxb_file_closeall_i], 1"
+    X64EmitText cg, ".file_close_all_loop:"
+    X64EmitText cg, "    mov rcx, [rel __uxb_file_closeall_i]"
+    X64EmitText cg, "    call __uxb_file_close"
+    X64EmitText cg, "    inc qword [rel __uxb_file_closeall_i]"
+    X64EmitText cg, "    cmp qword [rel __uxb_file_closeall_i], 255"
+    X64EmitText cg, "    jle .file_close_all_loop"
+    X64EmitText cg, "    add rsp, 8"
+    X64EmitText cg, "    ret"
+    X64EmitText cg, ""
+
     X64EmitText cg, "__uxb_file_seek:"
     X64EmitText cg, "    cmp rcx, 1"
     X64EmitText cg, "    jl .file_seek_fail"
@@ -998,6 +1013,30 @@ Private Sub X64EmitBuiltinSupportCoreA(ByRef cg As X64CodegenContext)
     X64EmitText cg, "    ret"
     X64EmitText cg, ""
 
+    ' S-732: THROW "metin" -> "THROW metin" (AST/MIR ile ayni ileti); metin 4090 bayta sinirlanir.
+    X64EmitText cg, "__uxb_exception_format_throw_text:"
+    X64EmitText cg, "    mov [rel __uxb_exc_format_value], rcx"
+    X64EmitText cg, "    mov rcx, 1"
+    X64EmitText cg, "    mov rdx, 4160"
+    X64EmitText cg, "    sub rsp, 40"
+    X64EmitText cg, "    call calloc"
+    X64EmitText cg, "    add rsp, 40"
+    X64EmitText cg, "    test rax, rax"
+    X64EmitText cg, "    jz .exception_format_throw_text_fallback"
+    X64EmitText cg, "    mov [rel __uxb_exc_format_dest], rax"
+    X64EmitText cg, "    mov rcx, rax"
+    X64EmitText cg, "    lea rdx, [rel __uxb_exc_fmt_throw_str]"
+    X64EmitText cg, "    mov r8, [rel __uxb_exc_format_value]"
+    X64EmitText cg, "    sub rsp, 40"
+    X64EmitText cg, "    call sprintf"
+    X64EmitText cg, "    add rsp, 40"
+    X64EmitText cg, "    mov rax, [rel __uxb_exc_format_dest]"
+    X64EmitText cg, "    ret"
+    X64EmitText cg, ".exception_format_throw_text_fallback:"
+    X64EmitText cg, "    lea rax, [rel __uxb_exc_message_throw]"
+    X64EmitText cg, "    ret"
+    X64EmitText cg, ""
+
 End Sub
 
 Private Sub X64EmitBuiltinSupportCoreB(ByRef cg As X64CodegenContext)
@@ -1169,9 +1208,11 @@ Private Sub X64EmitBuiltinSupportCoreB(ByRef cg As X64CodegenContext)
     ' they were already a double's bit pattern, printing a silent wrong value (VAL("40") -> the tiny
     ' denormal 40's bits decode to). `atof` parses a real double and returns it in XMM0, matching what
     ' every VAL call site already expects.
+    ' S-737: libc atof "0x1F" -> 31 okuyor, "&H1F" -> 0 veriyor ve "1d2" -> 1; native MIR-x64 ile ayni tek kural
+    ' seti icin calisma zamaninin __uxb_rt_val_f64'una (uxb_runtime_mir.cpp: uxb_val_parse) yonlendirildi.
     X64EmitText cg, "__uxb_builtin_val:"
     X64EmitText cg, "    sub rsp, 40"
-    X64EmitText cg, "    call atof"
+    X64EmitText cg, "    call __uxb_rt_val_f64"
     X64EmitText cg, "    add rsp, 40"
     X64EmitText cg, "    ret"
     X64EmitText cg, ""

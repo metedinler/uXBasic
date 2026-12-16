@@ -184,7 +184,7 @@ Private Function IsKeyword(ByVal word As String) As Integer
         Return 1
     Case "defint", "deflng", "defsng", "defdbl", "defext", "defstr", "defbyt"
         Return 1
-    Case "print", "input", "open", "close", "get", "put", "seek"
+    Case "print", "input", "open", "close", "get", "put", "seek", "data", "read", "restore"
         Return 1
     Case "cls", "color", "locate"
         Return 1
@@ -192,7 +192,7 @@ Private Function IsKeyword(ByVal word As String) As Integer
         Return 1
     Case "inline", "shell", "timeout", "outvar", "errvar", "codevar", "runpath", "outpath", "errpath"
         Return 1
-    Case "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64", "f80", "f128", "bigf", "bigd", "ball", "boolean", "string", "object", "ptr", "strptr", "byref", "byval", "cdecl", "stdcall", "true", "false", "zero", "one"
+    Case "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64", "f80", "f128", "bigf", "bigd", "ball", "boolean", "string", "object", "ptr", "strptr", "byref", "byval", "cdecl", "stdcall", "true", "false", "zero", "one", "nan", "inf"
         Return 1
     Case "task", "taskgroup"
         Return 1
@@ -224,6 +224,22 @@ End Function
 
 Private Function ShouldTreatAsKeyword(ByRef st As LexerState, ByRef identCanonical As String) As Integer
     If KeywordRegistryLookup(identCanonical) = 0 Then Return 0
+
+    ' R2 A2: DATA/READ/RESTORE are statement-head words, not globally
+    ' reserved identifiers. Preserve existing `data = ...`, member names and
+    ' declaration parameters while recognizing the command at a new line (or
+    ' after a label). The parser still validates the command grammar.
+    If identCanonical = "data" Or identCanonical = "read" Or identCanonical = "restore" Then
+        Dim nextChA2 As String = PeekCh(st)
+        If nextChA2 = "=" Or nextChA2 = "." Then Return 0
+        If st.tokens.count > 0 Then
+            Dim prevA2 As Token = st.tokens.items(st.tokens.count - 1)
+            If prevA2.kind <> "EOL" And Not (prevA2.kind = "OP" And prevA2.lexeme = ":") Then
+                Return 0
+            End If
+        End If
+        Return 1
+    End If
 
     If st.tokens.count > 0 Then
         Dim prev As Token

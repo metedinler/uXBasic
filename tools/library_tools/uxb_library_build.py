@@ -171,9 +171,9 @@ def stage_all(root: Path, manifest: dict) -> dict:
         for src in (root/'runtime_ext').glob(f'*/{pattern}'):
             copy_if_different(src,implib/src.name)
     # SDK snapshot: public uXBasic headers, wrappers and native C headers.
-    for src in (root/'include/modules').glob('*.uxmh'):
+    for src in (root/'include/modules').glob('*.uxbh'):
         copy_if_different(src,dist/'sdk/include/modules'/src.name)
-    if (root/'include/libs.uxmh').is_file(): copy_if_different(root/'include/libs.uxmh',dist/'sdk/include/libs.uxmh')
+    if (root/'include/libs.uxbh').is_file(): copy_if_different(root/'include/libs.uxbh',dist/'sdk/include/libs.uxbh')
     for src in (root/'libsx').glob('*/*.bas'):
         copy_if_different(src,dist/'sdk/libsx'/src.parent.name/src.name)
     for src in (root/'runtime_ext').glob('*/*.h'):

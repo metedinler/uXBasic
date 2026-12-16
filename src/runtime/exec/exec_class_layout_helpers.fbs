@@ -4,10 +4,34 @@
 ' assignment; the plain scans below walk the whole AST each time (a 1000-statement
 ' program spent most of its run time here). The declaration-name index
 ' (semantic/ast_name_index.fbs) returns the same first matching node directly.
-Private Function ExecFindClassDeclNode(ByRef ps As ParseState, ByRef classTypeName As String) As Integer
+' PERF-4: dilin yerlesik olcekli tur adlari hicbir zaman CLASS/TYPE/STRUCT/UNION adi olamaz (ayrilmis sozcukler).
+' Ikili islec ve atama yolu her calismada bu adlarla sinif/kayit sorgusu yapiyordu; dizin kacirinca tum AST
+' taraniyordu (ifade basina O(AST)).
+Private Function ExecIsBuiltinScalarTypeName(ByRef upperName As String) As Integer
+    Select Case upperName
+    Case "I8", "U8", "I16", "U16", "I32", "U32", "I64", "U64", "F32", "F64", "F80", _
+         "BYTE", "UBYTE", "SBYTE", "SHORT", "USHORT", "INTEGER", "UINTEGER", "INT", "UINT", "LONG", "ULONG", _
+         "LONGINT", "ULONGINT", "SINGLE", "DOUBLE", "EXTENDED", "BOOL", "BOOLEAN", "STRING", "WSTRING", "ZSTRING", _
+         "PTR", "POINTER", "VARIANT", "ANY"
+        Return 1
+    End Select
+    Return 0
+End Function
+
+' Sonuc bellegi (8 giris, dongusel). Kayit (TYPE) adlari ad dizininde CLASS olarak bulunmaz; eskiden her `kayit.alan`
+' erisimi bu kacirmada BUTUN AST'yi UCase/Trim ile tariyordu (profilde AST suresinin baskin payi). AST ve dizin yurutme
+' boyunca sabit oldugundan (ham ad metni, AST kimligi, dugum sayisi) anahtariyla olumlu/olumsuz sonuc saklanir.
+Dim Shared gExecClassDeclMemoName(7) As String
+Dim Shared gExecClassDeclMemoNode(7) As Integer
+Dim Shared gExecClassDeclMemoPs As Any Ptr
+Dim Shared gExecClassDeclMemoCount As Integer = -1
+Dim Shared gExecClassDeclMemoNext As Integer
+
+Private Function ExecFindClassDeclNodeRaw(ByRef ps As ParseState, ByRef classTypeName As String) As Integer
     Dim targetName As String
     targetName = UCase(Trim(classTypeName))
     If targetName = "" Then Return -1
+    If ExecIsBuiltinScalarTypeName(targetName) <> 0 Then Return -1
 
     If UXBAstNameIndexEnsure(ps) <> 0 Then
         Dim ce As Integer = UXBAstNameIndexFirst(2, targetName)
@@ -26,6 +50,21 @@ Private Function ExecFindClassDeclNode(ByRef ps As ParseState, ByRef classTypeNa
     Next i
 
     Return -1
+End Function
+
+Private Function ExecFindClassDeclNode(ByRef ps As ParseState, ByRef classTypeName As String) As Integer
+    If gExecClassDeclMemoPs <> @ps Or gExecClassDeclMemoCount <> ps.ast.count Then
+        For k As Integer = 0 To 7: gExecClassDeclMemoName(k) = Chr(0): Next k
+        gExecClassDeclMemoPs = @ps: gExecClassDeclMemoCount = ps.ast.count: gExecClassDeclMemoNext = 0
+    End If
+    For k As Integer = 0 To 7
+        If gExecClassDeclMemoName(k) = classTypeName Then Return gExecClassDeclMemoNode(k)
+    Next k
+    Dim r As Integer = ExecFindClassDeclNodeRaw(ps, classTypeName)
+    gExecClassDeclMemoName(gExecClassDeclMemoNext) = classTypeName
+    gExecClassDeclMemoNode(gExecClassDeclMemoNext) = r
+    gExecClassDeclMemoNext = (gExecClassDeclMemoNext + 1) And 7
+    Return r
 End Function
 
 Private Function ExecFindInterfaceDeclNode(ByRef ps As ParseState, ByRef interfaceTypeName As String) As Integer

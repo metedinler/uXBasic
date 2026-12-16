@@ -2,6 +2,7 @@
 #define UXB_MIR_INTERP_FBS
 
 #include once "../../mir/mir_instruction.fbs"
+#include once "../../mir/mir_exc_fields.fbs"
 #include once "../common/interp_context.fbs"
 #include once "mir_interp_state.fbs"
 #include once "mir_interp_library_type.fbs"
@@ -235,6 +236,9 @@ Private Function UXBMIRInterpInvokeLabelCore( _
 
     Dim pc As Integer
     pc = labelIdx + 1
+    Dim fastErr As UXBInterpValue
+    Dim fastPtr As UXBInterpValue Ptr
+    Dim fastRc As Integer
     Dim gosubBase As Integer
     gosubBase = st.gosubDepth
 
@@ -244,18 +248,47 @@ Private Function UXBMIRInterpInvokeLabelCore( _
             Return UXBInterpValueError(UXB_INTERP_ERR_LIMIT, "MIR interpreter step limit exceeded (--max-steps " & LTrim(Str(ctx.stepLimit)) & ")")
         End If
 
-        Dim op As String
-        op = UXBMIRStep4CanonicalOpcode(instructions(pc).opcode)
-
         ' ABI10_MIR_BLOCK_LABEL_FIX_20260706: block labels are valid jump targets inside
         ' the invoked routine.  Stop only when the next FUNCTION label is reached.
-        If op = "MIR_LABEL" And UCase(Trim(instructions(pc).sourceAstKind)) = "MIR_FUNCTION_LABEL" Then
+        ' PERF-1: opkod/grup/islev etiketi calisma basinda cozuldu (UXBMIRInterpPredecode).
+        Dim decoded As Integer = IIf(st.insBase = @instructions(0) AndAlso pc < st.insCount, 1, 0)
+        If decoded <> 0 Then
+            If st.decFnLabel(pc) <> 0 Then Return UXBInterpValueVoid()
+        ElseIf UXBMIRStep4CanonicalOpcode(instructions(pc).opcode) = "MIR_LABEL" And UCase(Trim(instructions(pc).sourceAstKind)) = "MIR_FUNCTION_LABEL" Then
             Return UXBInterpValueVoid()
         End If
 
-        UXBInterpTraceAdd ctx.trace, "EXEC", "MIR-CALL", instructions(pc).sourceAstKind, instructions(pc).opcode, "", instructions(pc).resultName, instructions(pc).sourceLine, instructions(pc).sourceColumn
+        If ctx.trace.enabled <> 0 Then UXBInterpTraceAdd ctx.trace, "EXEC", "MIR-CALL", instructions(pc).sourceAstKind, instructions(pc).opcode, "", instructions(pc).resultName, instructions(pc).sourceLine, instructions(pc).sourceColumn
 
-        If UXBMIRStep4OpcodeGroup(instructions(pc).opcode) = "MIR_CONTROL" Then
+        If decoded <> 0 Then
+            Select Case st.decFast(pc)
+            Case UXB_MIR_FAST_NOP
+                pc += 1
+                Continue Do
+            Case UXB_MIR_FAST_JMP
+                If st.decJump(pc) >= 0 Then
+                    pc = st.decJump(pc)
+                    Continue Do
+                End If
+            Case UXB_MIR_FAST_JZ, UXB_MIR_FAST_JNZ
+                If st.decJump(pc) >= 0 Then
+                    fastPtr = UXBMIRInterpOperandPtrAt(st, instructions(pc), 0, pc, st.scratchL)
+                    If (UXBInterpTruth(*fastPtr) <> 0) = (st.decFast(pc) = UXB_MIR_FAST_JNZ) Then pc = st.decJump(pc) Else pc += 1
+                    Continue Do
+                End If
+            Case UXB_MIR_FAST_BINARY, UXB_MIR_FAST_STORE, UXB_MIR_FAST_STORE_RES
+                fastRc = UXBMIRInterpStepFast(instructions(pc), ctx, st, pc, fastErr)
+                If fastRc = 1 Then
+                    pc += 1
+                    Continue Do
+                ElseIf fastRc = 2 Then
+                    Return fastErr
+                End If
+            End Select
+        End If
+        Dim isControl As Integer
+        If decoded <> 0 Then isControl = IIf(st.decGroup(pc) = "MIR_CONTROL", 1, 0) Else isControl = IIf(UXBMIRStep4OpcodeGroup(instructions(pc).opcode) = "MIR_CONTROL", 1, 0)
+        If isControl <> 0 Then
             Dim sig As UXBMIRInterpControlSignal
             sig = UXBMIRInterpExecuteControl(instructions(pc), ctx, st, pc, gosubBase)
             If sig.failed <> 0 Then
@@ -269,9 +302,19 @@ Private Function UXBMIRInterpInvokeLabelCore( _
             End If
             pc = sig.nextIndex
         Else
-            Dim handled As Integer
-            Dim special As UXBInterpValue
-            special = UXBMIRInterpExecTaskRuntimeCall(instructions(), instructionCount, ctx, st, pc, handled, errText)
+                Dim handled As Integer
+                Dim special As UXBInterpValue
+                ' A2 DATA stream calls are canonical MIR carrier operations,
+                ' not user/library/task calls. Route them directly so generic
+                ' CALL probing cannot reinterpret READ target operands.
+                If UCase(Trim(instructions(pc).operands(0))) = "__UXB_DATA_APPEND" Or _
+                   UCase(Trim(instructions(pc).operands(0))) = "__UXB_DATA_READ" Or _
+                   UCase(Trim(instructions(pc).operands(0))) = "__UXB_DATA_RESTORE" Then
+                    handled = 1
+                    special = UXBMIRInterpExecRuntimeResolved(instructions(pc), ctx, st)
+                Else
+                    special = UXBMIRInterpExecTaskRuntimeCall(instructions(), instructionCount, ctx, st, pc, handled, errText)
+                End If
             If handled <> 0 Then
                 If UXBInterpIsError(special) <> 0 Then Return special
                 pc += 1
@@ -313,8 +356,10 @@ Private Function UXBMIRInterpInvokeLabel( _
     ' lexical visibility; restore it for both normal and error returns.
     Dim savedVisibleScope As Integer = st.visibleRoutineScope
     st.visibleRoutineScope = st.currentScopeDepth
+    st.varGen += 1
     Dim invokeResult As UXBInterpValue = UXBMIRInterpInvokeLabelCore(instructions(), instructionCount, ctx, st, labelName, errText)
     st.visibleRoutineScope = savedVisibleScope
+    st.varGen += 1
     st.invokeDepth -= 1
     Return invokeResult
 End Function
@@ -440,6 +485,8 @@ Function UXBMIRInterpExecObjectDelete(ByRef ins As UXBMIRInstructionRecord, inst
 
     Dim deleteClass As String = UCase(Trim(ctx.heap.slots(deleteObjId).typeName))
     Dim deleteHops As Integer = 0
+    Dim dtorFailed As Integer = 0
+    Dim dtorFailure As UXBInterpValue = UXBInterpValueVoid()
     Do While deleteClass <> "" And deleteHops < 65
         deleteHops += 1
         Dim dtorIdx As Integer = UXBMIRInterpFindLabel(st, deleteClass & "_DTOR")
@@ -456,7 +503,11 @@ Function UXBMIRInterpExecObjectDelete(ByRef ins As UXBMIRInstructionRecord, inst
             Dim dtorErr As String
             Dim dtorResult As UXBInterpValue = UXBMIRInterpInvokeLabel(instructions(), instructionCount, ctx, st, deleteClass & "_DTOR", dtorErr)
             UXBMIRInterpLeaveScope st
-            If UXBInterpIsError(dtorResult) <> 0 Then Return dtorResult
+            If UXBInterpIsError(dtorResult) <> 0 Then
+                dtorFailed = 1
+                dtorFailure = dtorResult
+                Exit Do
+            End If
         End If
         Dim deleteBase As String = ""
         Dim deleteCi As Integer
@@ -471,6 +522,13 @@ Function UXBMIRInterpExecObjectDelete(ByRef ins As UXBMIRInstructionRecord, inst
     Loop
     ctx.heap.slots(deleteObjId).active = 0
     ctx.heap.slots(deleteObjId).destroying = 0
+    If dtorFailed <> 0 Then
+        ' The interpreter returns a direct runtime error immediately, before
+        ' MIR's synthetic exception-edge instructions can run. Clear the
+        ' statement target here so it matches AST and generated backends.
+        If ins.operandCount > 0 Then UXBMIRInterpSetVar st, Trim(ins.operands(0)), UXBInterpValueInt(0)
+        Return dtorFailure
+    End If
     Return UXBInterpValueVoid()
 End Function
 
@@ -489,7 +547,7 @@ Private Function UXBMIRInterpWriteTextFile(ByVal filePath As String, ByVal textV
     If Trim(filePath) = "" Then Return 1
     Dim channelNo As Integer = FreeFile
     On Error GoTo write_failed
-    Open filePath For Output As #channelNo
+    If Open(filePath For Output As #channelNo) <> 0 Then GoTo write_failed
     Print #channelNo, textValue;
     Close #channelNo
     Return 1
@@ -586,11 +644,18 @@ Private Function UXBMIRInterpExecTaskRuntimeCall( _
     errText = ""
     If currentIndex < 0 Or currentIndex >= instructionCount Then Return UXBInterpValueVoid()
 
+    ' PERF-1: cagri olmayan talimat icin (calisan talimatlarin buyuk cogunlugu) kayit kopyalanmadan cikilir; eskiden
+    ' her talimatta 38 alanli kayit (34 metin) kopyalaniyordu.
+    Dim canonicalCallOp As String
+    If st.insBase = @instructions(0) AndAlso currentIndex < st.insCount Then
+        If st.decGroup(currentIndex) <> "MIR_CALL" Then Return UXBInterpValueVoid()
+        canonicalCallOp = st.decCanon(currentIndex)
+    Else
+        canonicalCallOp = UXBMIRStep4CanonicalOpcode(instructions(currentIndex).opcode)
+    End If
+    If canonicalCallOp <> "MIR_CALL" And canonicalCallOp <> "MIR_METHOD_CALL" And canonicalCallOp <> "MIR_VIRTUAL_CALL" Then Return UXBInterpValueVoid()
     Dim ins As UXBMIRInstructionRecord
     ins = instructions(currentIndex)
-    Dim canonicalCallOp As String
-    canonicalCallOp = UXBMIRStep4CanonicalOpcode(ins.opcode)
-    If canonicalCallOp <> "MIR_CALL" And canonicalCallOp <> "MIR_METHOD_CALL" And canonicalCallOp <> "MIR_VIRTUAL_CALL" Then Return UXBInterpValueVoid()
     If ins.operandCount < 1 Then Return UXBInterpValueVoid()
 
     Dim callName As String
@@ -806,8 +871,10 @@ Private Function UXBMIRInterpExecTaskRuntimeCall( _
         UXBRuntimeArgListInit openArgs
         Dim openPathValue As UXBInterpValue = UXBMIRInterpGetOperand(st, ins.operands(1))
         Dim openModeValue As UXBInterpValue = UXBMIRInterpGetOperand(st, ins.operands(2))
+        Dim openChannelValue As UXBInterpValue = UXBMIRInterpGetOperand(st, ins.operands(3))
         UXBRuntimeArgListAdd openArgs, openPathValue
         UXBRuntimeArgListAdd openArgs, openModeValue
+        UXBRuntimeArgListAdd openArgs, openChannelValue
         Dim openResult As UXBInterpValue = UXBRuntimeDispatch(ctx.runtime, RT_FILE_OPEN, openArgs)
         If UXBInterpIsError(openResult) <> 0 Then Return openResult
         Dim openChannelText As String = UXBMIRInterpOperandText(st, ins, 3)
@@ -815,13 +882,16 @@ Private Function UXBMIRInterpExecTaskRuntimeCall( _
         ' the channel table entry was created in the current call scope and vanished when the routine returned ("file channel not open: 1" in the caller).
         Dim openSavedDepth As Integer = st.currentScopeDepth
         st.currentScopeDepth = 0
+        st.varGen += 1
         UXBMIRInterpSetVar st, "__UXB_FILE_" & openChannelText, openResult
         st.currentScopeDepth = openSavedDepth
+        st.varGen += 1
         Return UXBInterpValueVoid()
 
     Case "CLOSE"
         handledOut = 1
-        If ins.operandCount < 2 Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "CLOSE channel required")
+        ' S-305: kanalsiz CLOSE = acik tum FILE tutamaclarini kapat (AST ile ayni sozlesme).
+        If ins.operandCount < 2 Then UXBRuntimeFileCloseAll ctx.runtime: Return UXBInterpValueVoid()
         Dim closeChannelText As String = UXBMIRInterpOperandText(st, ins, 1)
         Dim closeMapIdx As Integer = UXBMIRInterpFindVar(st, "__UXB_FILE_" & closeChannelText)
         If closeMapIdx < 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_RUNTIME_SERVICE, "file channel not open: " & closeChannelText)
@@ -1008,7 +1078,13 @@ Private Function UXBMIRInterpExecTaskRuntimeCall( _
 
     Case "PRINTLN"
         handledOut = 1
+        ' S-776 (2026-12-12): PRINT's own line end is the platform newline (CRLF on Windows), the same bytes the
+        ' AST interpreter (console_output.fbs) and native x64 write; the printed text itself is never translated.
+#ifdef __FB_WIN32__
+        UXBRuntimeWriteOutput ctx.runtime, Chr(13) & Chr(10), RT_PRINT
+#else
         UXBRuntimeWriteOutput ctx.runtime, Chr(10), RT_PRINT
+#endif
         Return UXBInterpValueVoid()
 
     Case "SLOT_DEF"
@@ -1111,14 +1187,23 @@ End Function
 
 Private Function UXBMIRInterpExecuteControl(ByRef ins As UXBMIRInstructionRecord, ByRef ctx As UXBInterpContext, ByRef st As UXBMIRInterpState, ByVal currentIndex As Integer, ByVal gosubBase As Integer) As UXBMIRInterpControlSignal
     Dim sig As UXBMIRInterpControlSignal = UXBMIRInterpControlDefault(currentIndex)
-    Dim op As String = UXBMIRStep4CanonicalOpcode(ins.opcode)
+    Dim d As Integer = UXBMIRInterpDecIdx(st, ins)
+    Dim op As String
+    If d >= 0 Then op = st.decCanon(d) Else op = UXBMIRStep4CanonicalOpcode(ins.opcode)
     Select Case op
     Case "MIR_LABEL", "MIR_LOOP_BEGIN", "MIR_LOOP_END", "MIR_SELECT_BEGIN", "MIR_CASE", "MIR_CASE_ELSE", "MIR_SELECT_END"
         Return sig
     Case "MIR_JMP", "MIR_GOTO"
-        Dim targetName As String = UXBMIRInterpControlTargetName(ins)
-        Dim idx As Integer = UXBMIRInterpFindLabel(st, targetName)
-        If idx < 0 Then Return UXBMIRInterpControlFail(currentIndex, UXB_INTERP_ERR_MIR_OPCODE, "MIR label not found: " & targetName)
+        ' PERF-1: etiket tablosu calisma boyunca sabittir; hedef talimat basina bir kez cozulur.
+        Dim idx As Integer
+        If d >= 0 AndAlso st.decJump(d) >= 0 Then
+            idx = st.decJump(d)
+        Else
+            Dim targetName As String = UXBMIRInterpControlTargetName(ins)
+            idx = UXBMIRInterpFindLabel(st, targetName)
+            If idx < 0 Then Return UXBMIRInterpControlFail(currentIndex, UXB_INTERP_ERR_MIR_OPCODE, "MIR label not found: " & targetName)
+            If d >= 0 Then st.decJump(d) = idx
+        End If
         sig.nextIndex = idx
         Return sig
     Case "MIR_GOSUB"
@@ -1137,19 +1222,25 @@ Private Function UXBMIRInterpExecuteControl(ByRef ins As UXBMIRInstructionRecord
         Return sig
     Case "MIR_JMP_IF_FALSE", "MIR_JMP_IF_TRUE"
         Dim cond As UXBInterpValue = UXBInterpValueVoid()
-        If ins.operandCount > 0 Then cond = UXBMIRInterpGetOperand(st, ins.operands(0))
-        Dim target As String = ""
-        If ins.operandCount > 1 Then
-            target = ins.operands(1)
-        Else
-            target = ins.resultName
-        End If
+        If ins.operandCount > 0 Then cond = UXBMIRInterpGetOperandAt(st, ins, 0, d)
         Dim doJump As Integer = 0
         If op = "MIR_JMP_IF_FALSE" Then doJump = IIf(UXBInterpTruth(cond) = 0, 1, 0)
         If op = "MIR_JMP_IF_TRUE" Then doJump = IIf(UXBInterpTruth(cond) <> 0, 1, 0)
         If doJump <> 0 Then
-            Dim idx As Integer = UXBMIRInterpFindLabel(st, target)
-            If idx < 0 Then Return UXBMIRInterpControlFail(currentIndex, UXB_INTERP_ERR_MIR_OPCODE, "MIR label not found: " & target)
+            Dim idx As Integer
+            If d >= 0 AndAlso st.decJump(d) >= 0 Then
+                idx = st.decJump(d)
+            Else
+                Dim target As String = ""
+                If ins.operandCount > 1 Then
+                    target = ins.operands(1)
+                Else
+                    target = ins.resultName
+                End If
+                idx = UXBMIRInterpFindLabel(st, target)
+                If idx < 0 Then Return UXBMIRInterpControlFail(currentIndex, UXB_INTERP_ERR_MIR_OPCODE, "MIR label not found: " & target)
+                If d >= 0 Then st.decJump(d) = idx
+            End If
             sig.nextIndex = idx
         End If
         Return sig
@@ -1228,6 +1319,16 @@ Private Function UXBMIRInterpRunInstructionsCore(instructions() As UXBMIRInstruc
     ' yazdigi bayrak boylece cagiranin denetimine ulasir (yoksa rutin kapsaminda kaybolurdu).
     UXBMIRInterpSetVar st, "__mir_exc_active", UXBInterpValueInt(0)
     UXBMIRInterpSetVar st, "__mir_exc_value", UXBInterpValueVoid()
+    ' S-732: CATCH'in `__ERR_*` bilgi alanlari da program geneli (en dis kapsam) degiskendir; yorumlayici duz talimat
+    ' listesi calistirdigi icin modul global kaydi yoktur, alanlar burada tiplerine gore onceden kurulur.
+    Dim excInfoField As Integer
+    For excInfoField = 1 To UXB_EXC_FIELD_COUNT
+        If UXBExcFieldIsText(excInfoField) <> 0 Then
+            UXBMIRInterpSetVar st, UXBExcFieldMirName(excInfoField), UXBInterpValueString("")
+        Else
+            UXBMIRInterpSetVar st, UXBExcFieldMirName(excInfoField), UXBInterpValueInt(0)
+        End If
+    Next excInfoField
     ' S-073: same default VIRTUAL sandbox (and --virtual flag) the AST
     ' interpreter sets up before running; without it PEEK/POKE with no
     ' explicit VIRTUAL statement failed here ("memory store failed").
@@ -1238,6 +1339,7 @@ Private Function UXBMIRInterpRunInstructionsCore(instructions() As UXBMIRInstruc
         Return ctx.result
     End If
     UXBMIRInterpBuildLabels st, instructions(), instructionCount
+    UXBMIRInterpPredecode st, instructions(), instructionCount
     Dim programEntryIndex As Integer
     programEntryIndex = UXBMIRInterpFindProgramEntry(st)
     Dim i As Integer
@@ -1249,6 +1351,9 @@ Private Function UXBMIRInterpRunInstructionsCore(instructions() As UXBMIRInstruc
     ' UXB_FIX: MIR interpreter loop/stuck guard
     ' UXB_REASON: distinguish true progress from PC-stuck infinite loops.
     ' UXB_TEST: adim36 loop-guard family + negative infinite jump samples.
+    Dim fastErr As UXBInterpValue
+    Dim fastPtr As UXBInterpValue Ptr
+    Dim fastRc As Integer
     Dim lastIndex As Integer = -1
     Dim sameIndexCount As Integer = 0
     Dim sameIndexLimit As Integer = 10000
@@ -1274,12 +1379,40 @@ Private Function UXBMIRInterpRunInstructionsCore(instructions() As UXBMIRInstruc
             sameIndexCount = 0
             lastIndex = i
         End If
-        If programEntryIndex >= 0 And UXBMIRInterpIsFunctionLabel(instructions(i)) <> 0 Then
+        If programEntryIndex >= 0 And st.decFnLabel(i) <> 0 Then
             Exit Do
         End If
 
-        UXBInterpTraceAdd ctx.trace, "EXEC", "MIR", instructions(i).sourceAstKind, instructions(i).opcode, "", instructions(i).resultName, instructions(i).sourceLine, instructions(i).sourceColumn
-        If UXBMIRStep4OpcodeGroup(instructions(i).opcode) = "MIR_CONTROL" Then
+        If ctx.trace.enabled <> 0 Then UXBInterpTraceAdd ctx.trace, "EXEC", "MIR", instructions(i).sourceAstKind, instructions(i).opcode, "", instructions(i).resultName, instructions(i).sourceLine, instructions(i).sourceColumn
+        ' PERF-3: etkisiz kontrol, cozulmus sicramalar ve iki isleneni/STORE talimatlari sinyal ve kopya uretmeden.
+        Select Case st.decFast(i)
+        Case UXB_MIR_FAST_NOP
+            i += 1
+            Continue Do
+        Case UXB_MIR_FAST_JMP
+            If st.decJump(i) >= 0 Then
+                i = st.decJump(i)
+                Continue Do
+            End If
+        Case UXB_MIR_FAST_JZ, UXB_MIR_FAST_JNZ
+            If st.decJump(i) >= 0 Then
+                fastPtr = UXBMIRInterpOperandPtrAt(st, instructions(i), 0, i, st.scratchL)
+                If (UXBInterpTruth(*fastPtr) <> 0) = (st.decFast(i) = UXB_MIR_FAST_JNZ) Then i = st.decJump(i) Else i += 1
+                Continue Do
+            End If
+        Case UXB_MIR_FAST_BINARY, UXB_MIR_FAST_STORE, UXB_MIR_FAST_STORE_RES
+            fastRc = UXBMIRInterpStepFast(instructions(i), ctx, st, i, fastErr)
+            If fastRc = 1 Then
+                i += 1
+                Continue Do
+            ElseIf fastRc = 2 Then
+                UXBInterpResultFail ctx.result, fastErr.errorCode, fastErr.errorText
+                errText = fastErr.errorText
+                UXBInterpExtNumReleaseAll
+                Return ctx.result
+            End If
+        End Select
+        If st.decGroup(i) = "MIR_CONTROL" Then
             Dim sig As UXBMIRInterpControlSignal = UXBMIRInterpExecuteControl(instructions(i), ctx, st, i)
             If sig.failed <> 0 Then
                 UXBInterpResultFail ctx.result, sig.errorValue.errorCode, sig.errorValue.errorText
@@ -1310,9 +1443,9 @@ Private Function UXBMIRInterpRunInstructionsCore(instructions() As UXBMIRInstruc
                 i += 1
             Else
                 Dim r As UXBInterpValue
-                If UXBMIRStep4CanonicalOpcode(instructions(i).opcode) = "MIR_OBJECT_NEW" Then
+                If st.decCanon(i) = "MIR_OBJECT_NEW" Then
                     r = UXBMIRInterpExecObjectNewWithCtor(instructions(i), instructions(), instructionCount, ctx, st)
-                ElseIf UXBMIRStep4CanonicalOpcode(instructions(i).opcode) = "MIR_DELETE_OBJECT" Then
+                ElseIf st.decCanon(i) = "MIR_DELETE_OBJECT" Then
                     r = UXBMIRInterpExecObjectDelete(instructions(i), instructions(), instructionCount, ctx, st)
                 Else
                     r = UXBMIRInterpDispatch(instructions(i), ctx, st)

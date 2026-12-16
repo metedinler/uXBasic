@@ -48,7 +48,26 @@ def main():
                 checks['exit_zero'] = proc.returncode == 0
                 checks['semantic_stage'] = len(manifests_json) == 1 and manifests_json[0].get('stages', {}).get('semantic') is True
                 checks['mir_stage'] = len(manifests_json) == 1 and manifests_json[0].get('stages', {}).get('mir_build_opt') is True
-                checks['canonical_emitted'] = bool(list(work.rglob('canonical_mir.json')))
+                canonical_files = list(work.rglob('canonical_mir.json'))
+                checks['canonical_emitted'] = bool(canonical_files)
+                if stem == 'function_parameter':
+                    try:
+                        canonical = json.loads(canonical_files[0].read_text(encoding='utf-8-sig'))
+                        signatures = {str(fn.get('name', '')).upper(): fn.get('return_type')
+                                      for fn in canonical.get('functions', [])}
+                        checks['canonical_function_return_type'] = signatures.get('ECHO') == 'I32'
+                        calls = [ins for ins in canonical.get('instructions', [])
+                                 if str(ins.get('opcode', '')).upper() in ('CALL', 'MIR_CALL')
+                                 and ins.get('operands')
+                                 and str(ins['operands'][0]).upper() == 'ECHO']
+                        checks['call_result_declared_type'] = any(
+                            str(ins.get('declared_type', '')).upper() == 'I32'
+                            and str(ins.get('type', '')).upper() == 'TYPE_I32'
+                            and str(ins.get('result', '')).strip() != ''
+                            for ins in calls)
+                    except (IndexError, OSError, ValueError, AttributeError):
+                        checks['canonical_function_return_type'] = False
+                        checks['call_result_declared_type'] = False
                 if mode in ['verify_json', 'full_json']:
                     checks['explicit_json'] = (work / ('verify.json' if mode == 'verify_json' else 'full.json')).is_file()
             else:

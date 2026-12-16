@@ -114,6 +114,12 @@ def main():
     else:
         identity_path.write_text(json.dumps(identity, indent=2), encoding='utf-8')
 
+    def kill_tree(proc):
+        if os.name == 'nt':
+            subprocess.run(['taskkill', '/T', '/F', '/PID', str(proc.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        else:
+            proc.kill()
+
     def run(command, work, case_environment=None, input_text=None, new_console=False):
         command = [str(x) for x in command]
         try:
@@ -135,10 +141,24 @@ def main():
             # Keep lone CR, TAB, BS and NUL in raw console evidence. Text mode
             # silently changes CR to LF before raw_stdout can inspect it.
             input_bytes = input_text.encode('utf-8') if input_text is not None else None
-            p = subprocess.run(command, cwd=work, env=environment, input=input_bytes, capture_output=True, timeout=args.timeout, **console_options)
+            # Timeout surec AGACINI oldurur: derleyicinin baslattigi program.exe gibi
+            # torun surecler boru uclarini acik tutarsa subprocess.run'in TimeoutExpired
+            # sonrasi communicate() cagrisi sonsuza dek bekler ve tum kuyruk kilitlenir.
+            p = subprocess.Popen(command, cwd=work, env=environment, stdin=subprocess.PIPE if input_bytes is not None else None,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, **console_options)
+            try:
+                out, err = p.communicate(input=input_bytes, timeout=args.timeout)
+            except subprocess.TimeoutExpired:
+                kill_tree(p)
+                try:
+                    out, err = p.communicate(timeout=10)
+                except subprocess.TimeoutExpired:
+                    out, err = b'', b''
+                return dict(command=command, exit=-999, stdout=(out or b'').decode('utf-8', errors='replace'),
+                            stderr=(err or b'').decode('utf-8', errors='replace') + f'\nTIMEOUT ({args.timeout} seconds)')
             return dict(command=command, exit=p.returncode,
-                        stdout=p.stdout.decode('utf-8', errors='replace'),
-                        stderr=p.stderr.decode('utf-8', errors='replace'))
+                        stdout=out.decode('utf-8', errors='replace'),
+                        stderr=err.decode('utf-8', errors='replace'))
         except subprocess.TimeoutExpired as exc:
             def partial(value):
                 return value.decode('utf-8', errors='replace') if isinstance(value, bytes) else (value or '')

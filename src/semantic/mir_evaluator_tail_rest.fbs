@@ -9,6 +9,27 @@ Private Function MIREvaluateDeclarationInstruction(ByRef state As MIREvaluatorSt
                 Return 0
             End If
 
+            If gMirInstr.operandCount >= 6 AndAlso UCase(Trim(gMirInstr.operands(5))) = "UNALLOCATED" Then
+                Dim eraseVal As MIRValue
+                If MIRGetVarValue(state, gMirInstr.operands(0), eraseVal) = 0 Or eraseVal.valueType <> "ARRAY" Then
+                    errMsg = "MIR: ERASE target is not ARRAY"
+                    Return 0
+                End If
+                Dim eraseStore As MIRArrayStorage Ptr = MIRGetArrayStore(state, eraseVal.arrayId)
+                If eraseStore <> 0 Then
+                    Erase eraseStore->elements
+                    eraseStore->elementCount = 0
+                    eraseStore->lowerBound = 0
+                End If
+                eraseVal.arrayLower = 0
+                eraseVal.arraySize = 0
+                If MIRSetVarValue(state, gMirInstr.operands(0), eraseVal) = 0 Then
+                    errMsg = "MIR: ERASE sonucu yazılamadı"
+                    Return 0
+                End If
+                Return 1
+            End If
+
             Dim dimName As String
             dimName = gMirInstr.operands(0)
             Dim dimLowerValue As MIRValue
@@ -561,7 +582,7 @@ Function MIRValueFromString(ByRef sourceText As String, ByRef valueOut As MIRVal
     If MIRLooksNumeric(s) <> 0 Then
         If InStr(s, ".") > 0 Or InStr(UCase(s), "E") > 0 Then
             valueOut.valueType = "FLOAT"
-            valueOut.floatValue = Val(s)
+            valueOut.floatValue = UXBFloatLiteralValue(s)
         Else
             valueOut.valueType = "INTEGER"
             valueOut.intValue = Val(s)

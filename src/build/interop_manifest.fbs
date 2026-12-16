@@ -3,6 +3,7 @@
 ' Include/import ve set dizileri kapasiteye göre dinamik büyütülür
 
 #include once "../common/report_writer.fbs"
+#include once "../common/uxb_tool_locations.fbs"
 
 Type InteropIncludeEntry
     sourceFile As String
@@ -221,36 +222,32 @@ Private Sub InteropToolchainApplyPolicy(ByRef tc As InteropToolchainConfig, ByRe
     Loop
 End Sub
 
+' Ortam değişkeni (UXB_*_PATH) verilmemiş araçların klasörü config/uxb_araclar.json'dan gelir
+' (src/common/uxb_tool_locations.fbs). Eskiden burada sabit "C:\Program Files\CodeBlocks\
+' MinGW\bin" yazılıydı (Mete 2026-12-11: kaynakta sabit yol olmaz); o klasörü artık
+' tools/uxb_arac_bul.ps1 bulup konum dosyasına yazıyor. Dosyada da yoksa yol boş kalır ve
+' build_all.bat aracı PATH'te adıyla arar.
 Private Sub InteropToolchainApplyHostFallbacks(ByRef tc As InteropToolchainConfig)
-    Dim cbRoot As String
-    cbRoot = "C:\Program Files\CodeBlocks\MinGW\bin"
+    Dim d As String
 
-    If Trim(tc.asmPath) = "" And UCase(Trim(tc.asmCompiler)) = "NASM" Then
-        If Dir(cbRoot & "\nasm.exe") <> "" Then
-            tc.asmPath = cbRoot
-            tc.sourceTag = "host-fallback:codeblocks"
-        End If
+    If Trim(tc.asmPath) = "" AndAlso UCase(Trim(tc.asmCompiler)) = "NASM" Then
+        d = UXBToolLocateDir("nasm")
+        If d <> "" Then tc.asmPath = d: tc.sourceTag = "tools-json:nasm"
     End If
 
-    If Trim(tc.ccPath) = "" And UCase(Trim(tc.cc)) = "GCC" Then
-        If Dir(cbRoot & "\gcc.exe") <> "" Then
-            tc.ccPath = cbRoot
-            tc.sourceTag = "host-fallback:codeblocks"
-        End If
+    If Trim(tc.ccPath) = "" AndAlso UCase(Trim(tc.cc)) = "GCC" Then
+        d = UXBToolLocateDir("gcc")
+        If d <> "" Then tc.ccPath = d: tc.sourceTag = "tools-json:gcc"
     End If
 
-    If Trim(tc.cxxPath) = "" And (UCase(Trim(tc.cxx)) = "G++" Or UCase(Trim(tc.cxx)) = "GCC") Then
-        If Dir(cbRoot & "\g++.exe") <> "" Then
-            tc.cxxPath = cbRoot
-            tc.sourceTag = "host-fallback:codeblocks"
-        End If
+    If Trim(tc.cxxPath) = "" AndAlso (UCase(Trim(tc.cxx)) = "G++" OrElse UCase(Trim(tc.cxx)) = "GCC") Then
+        d = UXBToolLocateDir("gpp")
+        If d <> "" Then tc.cxxPath = d: tc.sourceTag = "tools-json:gpp"
     End If
 
-    If Trim(tc.linkPath) = "" And UCase(Trim(tc.linker)) = "GCC" Then
-        If Dir(cbRoot & "\gcc.exe") <> "" Then
-            tc.linkPath = cbRoot
-            tc.sourceTag = "host-fallback:codeblocks"
-        End If
+    If Trim(tc.linkPath) = "" AndAlso UCase(Trim(tc.linker)) = "GCC" Then
+        d = UXBToolLocateDir("gcc")
+        If d <> "" Then tc.linkPath = d: tc.sourceTag = "tools-json:gcc"
     End If
 End Sub
 
@@ -397,7 +394,7 @@ Private Function PathNormalize(ByRef pathIn As String) As String
         If segment = "" Or segment = "." Then
             ' Skip empty and current-dir segments.
         ElseIf segment = ".." Then
-            If partCount > 0 And parts(partCount - 1) <> ".." Then
+            If partCount > 0 AndAlso parts(partCount - 1) <> ".." Then
                 partCount -= 1
             ElseIf absoluteFlag = 0 Then
                 PathPartsPush parts(), partCount, segment
@@ -683,7 +680,7 @@ Private Function CollectInteropRecursive(ByRef sourceFile As String, ByRef rootD
     InteropSetAddCI parsedFiles, normalizedSource
 
     Dim sourceText As String
-    If ReadAllTextFile(normalizedSource, sourceText) = 0 Then
+    If UXBReadSourceTextFile(normalizedSource, sourceText) = 0 Then
         errText = "resolver: cannot read source file: " & normalizedSource
         Return 0
     End If
@@ -705,7 +702,7 @@ Private Function CollectInteropRecursive(ByRef sourceFile As String, ByRef rootD
     parseSourceText = resolverPreprocess.expandedSource
 
     Dim lx As LexerState
-    LexerInitFromPreprocessed lx, parseSourceText, normalizedSource
+    LexerInitFromPreprocessed lx, parseSourceText, normalizedSource, @resolverPreprocess.origins
 
     Dim ps As ParseState
     ParserInit ps, lx

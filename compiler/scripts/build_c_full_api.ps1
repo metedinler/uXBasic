@@ -281,7 +281,7 @@ if ($Clean) {
             Join-Path $RootPath "libsx\$name\$name.bas"
         ) -Force -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath (
-            Join-Path $RootPath "include\modules\$name.uxmh"
+            Join-Path $RootPath "include\modules\$name.uxbh"
         ) -Force -ErrorAction SilentlyContinue
     }
 }

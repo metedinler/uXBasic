@@ -115,3 +115,26 @@ Toplu rapor burada:
 3. dizi ve `TYPE`
 4. `IMPORT`, `INLINE`, `CALL(DLL)`
 5. native x64 build
+
+## 10. VSCode CLI icin .vsix paketi uretip yuklemek
+
+code --install-extension "$env:USERPROFILE\.vscode\extensions\uxbasic-local.uxbasic-workbench-0.3.0" --force
+
+Set-Location '.\uxb\vscode-extension'; npx --yes @vscode/vsce package --allow-missing-repository --out '.\uxbasic-workbench-0.3.0.vsix'
+
+VSIX paketi üretildikten sonra, uxbasic-local.uxbasic-workbench kimliğiyle zorla kurup listede ve paket klasöründe doğrulayacağız.
+
+code --install-extension '.\uxb\vscode-extension\uxbasic-workbench-0.3.0.vsix' --force; code --list-extensions --show-versions | Select-String 'uxbasic-workbench|uxbasic'
+
+
+Set-Location '.\uxb\vscode-extension'; npm test
+
+Set-Location '.\uxb'; & '.\bin\uxb.exe' jsw '.\tests\vscode_extension_smoke\print_add.uxb' --emit-js --js-out '.\test_results\vscode_smoke_print_add.js' --js-runtime-out '.\test_results\vscode_smoke_print_add.runtime.js' --backend-report-json-out '.\test_results\vscode_smoke_js_report.json' --out-root '.\test_results' --run-id vscode_js_smoke
+
+code --list-extensions --show-versions | Select-String 'uxbasic-workbench|uxbasic'; code --reuse-window '.\uxb'; code --reuse-window --goto '.\uxb\tests\vscode_extension_smoke\print_add.uxb:1:1'
+
+Set-Location '.\uxb'; & '.\bin\uxb.exe' wat '.\tests\vscode_extension_smoke\print_add.uxb' --emit-wat --wat-out '.\test_results\vscode_smoke_print_add.wat' --backend-report-json-out '.\test_results\vscode_smoke_wat_report.json' --out-root '.\test_results' --run-id vscode_wat_smoke
+
+Set-Location '.\uxb'; & '.\bin\uxb.exe' wat '.\tests\vscode_extension_smoke\print_add.uxb' --emit-wat --wat-out '.\test_results\vscode_smoke_print_add.wat' --backend-report-json-out '.\test_results\vscode_smoke_wat_report.json' --out-root '.\test_results' --run-id vscode_wat_smoke
+
+Get-Content '.\uxb\.vscode\uxbasic.profiles.json' -Raw | ConvertFrom-Json | Select-Object activeProfile,schemaVersion,@{N='uxb';E={$_.profiles.'Local Existing uxb.exe'.uxb}} | Format-List

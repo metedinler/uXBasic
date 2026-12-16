@@ -1,10 +1,14 @@
 #ifndef UXB_AST_INTERP_EXPR_FBS
 #define UXB_AST_INTERP_EXPR_FBS
 
+Declare Function UXBAstCrtPow Cdecl Alias "pow" (ByVal baseValue As Double, ByVal exponentValue As Double) As Double
+
 #include once "../../parser/ast.fbs"
 #include once "../../parser/ast_namespace_const_lookup.fbs"
 #include once "../common/interp_context.fbs"
 #include once "../../runtime/runtime_service_dispatch.fbs"
+#include once "../../common/uxb_text_instr.fbs"
+#include once "../../common/uxb_text_len.fbs"
 #include once "ast_interp_helpers.fbs"
 #include once "ast_interp_fail_closed.fbs"
 
@@ -144,6 +148,43 @@ Private Function UXBAstInterpBinary(ByVal opText As String, ByRef l As UXBInterp
     Case "NAND", "NOR", "XNOR", "IMP", "CIMP", "NIMP", "NCIMP", "IDA", "IDB", "NOTA", "NOTB"
         Return UXBAstInterpLogic16(op, l, r)
     End Select
+    ' R2 A-11: typed pointer arithmetic advances by pointee stride while raw
+    ' PTR remains byte based. AST values carry the declaration spelling.
+    Dim leftTypeText As String = UCase(Trim(l.typeName))
+    Dim rightTypeText As String = UCase(Trim(r.typeName))
+    Dim typedPtrValue As UXBInterpValue
+    Dim strideBytes As Integer
+    Dim leftIntegerValue As Integer = IIf(l.kind = UXB_VAL_I32 Or l.kind = UXB_VAL_I64 Or l.kind = UXB_VAL_U32 Or l.kind = UXB_VAL_U64, 1, 0)
+    Dim rightIntegerValue As Integer = IIf(r.kind = UXB_VAL_I32 Or r.kind = UXB_VAL_I64 Or r.kind = UXB_VAL_U32 Or r.kind = UXB_VAL_U64, 1, 0)
+    If op = "+" And (UXBStep3TypeIsTypedPointer(leftTypeText) <> 0 Or UXBStep3TypeIsTypedPointer(rightTypeText) <> 0) Then
+        If UXBStep3TypeIsTypedPointer(leftTypeText) <> 0 And (UXBStep3TypeIsInteger(rightTypeText) <> 0 Or rightIntegerValue <> 0) Then
+            strideBytes = UXBStep3TypedPointerStrideBytes(leftTypeText)
+            typedPtrValue = l: typedPtrValue.kind = UXB_VAL_PTR: typedPtrValue.typeName = leftTypeText
+            typedPtrValue.intValue = l.intValue + r.intValue * strideBytes
+            typedPtrValue.uintValue = CULngInt(typedPtrValue.intValue)
+            Return typedPtrValue
+        End If
+        If (UXBStep3TypeIsInteger(leftTypeText) <> 0 Or leftIntegerValue <> 0) And UXBStep3TypeIsTypedPointer(rightTypeText) <> 0 Then
+            strideBytes = UXBStep3TypedPointerStrideBytes(rightTypeText)
+            typedPtrValue = r: typedPtrValue.kind = UXB_VAL_PTR: typedPtrValue.typeName = rightTypeText
+            typedPtrValue.intValue = r.intValue + l.intValue * strideBytes
+            typedPtrValue.uintValue = CULngInt(typedPtrValue.intValue)
+            Return typedPtrValue
+        End If
+    ElseIf op = "-" And UXBStep3TypeIsTypedPointer(leftTypeText) <> 0 Then
+        If UXBStep3TypeIsTypedPointer(rightTypeText) <> 0 Then
+            strideBytes = UXBStep3TypedPointerStrideBytes(leftTypeText)
+            If strideBytes <= 0 Then strideBytes = 1
+            Return UXBInterpValueInt((l.intValue - r.intValue) \ strideBytes)
+        End If
+        If UXBStep3TypeIsInteger(rightTypeText) <> 0 Or rightIntegerValue <> 0 Then
+            strideBytes = UXBStep3TypedPointerStrideBytes(leftTypeText)
+            typedPtrValue = l: typedPtrValue.kind = UXB_VAL_PTR: typedPtrValue.typeName = leftTypeText
+            typedPtrValue.intValue = l.intValue - r.intValue * strideBytes
+            typedPtrValue.uintValue = CULngInt(typedPtrValue.intValue)
+            Return typedPtrValue
+        End If
+    End If
     If l.kind = UXB_VAL_F64 Or r.kind = UXB_VAL_F64 Or l.kind = UXB_VAL_F32 Or r.kind = UXB_VAL_F32 Then
         Select Case op
         Case "+": Return UXBInterpValueFloat(UXBAstInterpAsFloat(l) + UXBAstInterpAsFloat(r))
@@ -153,7 +194,9 @@ Private Function UXBAstInterpBinary(ByVal opText As String, ByRef l As UXBInterp
             ' S-691: IEEE floating point division (x / 0 = inf, -inf or nan).
             Return UXBInterpValueFloat(UXBAstInterpAsFloat(l) / UXBAstInterpAsFloat(r))
         Case "**", "POW"
-            Return UXBInterpValueFloat(UXBAstInterpAsFloat(l) ^ UXBAstInterpAsFloat(r))
+            ' FreeBASIC's ^ path can route a NaN exponent through its integer
+            ' exponent helper. The C IEEE implementation returns NaN instead.
+            Return UXBInterpValueFloat(UXBAstCrtPow(UXBAstInterpAsFloat(l), UXBAstInterpAsFloat(r)))
         End Select
     End If
     Select Case op
@@ -185,14 +228,51 @@ End Function
 
 Private Function UXBAstInterpEvalCallExpression(ByRef ast As ASTPool, ByVal nodeIdx As Integer, ByRef ctx As UXBInterpContext) As UXBInterpValue
     Dim n As ASTNode = ast.nodes(nodeIdx)
+    ' Semantic rewrites may detach a contextual selector from the ordinary
+    ' sibling chain. Locate LEN's text child by ownership as a fail-closed
+    ' recovery path before generic call argument evaluation.
+    If UCase(Trim(n.value)) = "LEN" Then
+        Dim selectorNode As Integer = n.firstChild
+        Dim textNode As Integer = AST_NULL
+        Dim scanLenNode As Integer
+        For scanLenNode = 0 To ast.count - 1
+            If ast.nodes(scanLenNode).parent = nodeIdx And UCase(Trim(ast.nodes(scanLenNode).kind)) = "STRING" Then
+                textNode = scanLenNode
+                Exit For
+            End If
+        Next scanLenNode
+        If textNode = AST_NULL Then
+            For scanLenNode = 0 To ast.count - 1
+                If ast.nodes(scanLenNode).lineNo = n.lineNo And UCase(Trim(ast.nodes(scanLenNode).kind)) = "STRING" Then
+                    textNode = scanLenNode
+                    Exit For
+                End If
+            Next scanLenNode
+        End If
+        If selectorNode <> AST_NULL And textNode <> AST_NULL And selectorNode <> textNode Then
+            Dim selectorText As String = UCase(Trim(ast.nodes(selectorNode).value))
+            Dim selectorArg As UXBInterpValue = UXBAstInterpEvalExpr(ast, textNode, ctx)
+            If UXBInterpIsError(selectorArg) <> 0 Then Return selectorArg
+            Dim selectorSource As String = UXBInterpValueToString(selectorArg)
+            Dim selectorLength As Integer = UXBTextLenSelector(selectorText, selectorSource)
+            If selectorLength < 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "LEN invalid selector or text encoding: " & selectorText)
+            Return UXBInterpValueInt(selectorLength)
+        End If
+    End If
     Dim argc As Integer = 0
     Dim ac As Integer = n.firstChild
     Do While ac <> AST_NULL
         argc += 1
         ac = ast.nodes(ac).nextSibling
     Loop
+    Dim lenHasSelectorArgs As Integer = 0
+    If UCase(Trim(n.value)) = "LEN" Then
+        If n.firstChild <> AST_NULL And ast.nodes(n.firstChild).nextSibling <> AST_NULL Then lenHasSelectorArgs = 1
+    End If
     Dim sid As String = UXBAstInterpServiceForCallName(n.value)
-    If sid <> "" Then
+    ' LEN(selector,text) is handled below because the selector is contextual
+    ' metadata, not a runtime identifier argument to the generic service.
+    If sid <> "" AndAlso lenHasSelectorArgs = 0 Then
         Dim args As UXBRuntimeArgList
         UXBRuntimeArgListInit args
         Dim ch As Integer = n.firstChild
@@ -214,10 +294,19 @@ Private Function UXBAstInterpEvalCallExpression(ByRef ast As ASTPool, ByVal node
         Return UXBInterpApplyDeclaredType(castArg, callUpper)
     End Select
     If callUpper = "LEN" Then
-        If argc <> 1 Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "AST_INTERP_STRING_ARG_INVALID: LEN_ARG_COUNT")
-        Dim a0 As UXBInterpValue = UXBAstInterpEvalExpr(ast, UXBAstInterpChild(ast, nodeIdx, 0), ctx)
+        If argc < 1 Or argc > 2 Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "AST_INTERP_STRING_ARG_INVALID: LEN_ARG_COUNT")
+        Dim selector As String = "UTF8"
+        Dim textChild As Integer = 0
+        If argc = 2 Then
+            selector = UCase(Trim(ast.nodes(UXBAstInterpChild(ast, nodeIdx, 0)).value))
+            textChild = 1
+        End If
+        Dim a0 As UXBInterpValue = UXBAstInterpEvalExpr(ast, UXBAstInterpChild(ast, nodeIdx, textChild), ctx)
         If UXBInterpIsError(a0) <> 0 Then Return a0
-        Return UXBInterpValueInt(Len(UXBInterpValueToString(a0)))
+        Dim lenText As String = UXBInterpValueToString(a0)
+        Dim lenValue As Integer = UXBTextLenSelector(selector, lenText)
+        If lenValue < 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "LEN invalid selector or text encoding: " & selector)
+        Return UXBInterpValueInt(lenValue)
     End If
     If callUpper = "UCASE" Then
         If argc <> 1 Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "AST_INTERP_STRING_ARG_INVALID: UCASE_ARG_COUNT")
@@ -285,7 +374,7 @@ Private Function UXBAstInterpEvalCallExpression(ByRef ast As ASTPool, ByVal node
             If UXBInterpIsError(hv) <> 0 Then Return hv
             Dim nv As UXBInterpValue = UXBAstInterpEvalExpr(ast, needleNode, ctx)
             If UXBInterpIsError(nv) <> 0 Then Return nv
-            Return UXBInterpValueInt(InStr(startPos, UXBInterpValueToString(hv), UXBInterpValueToString(nv)))
+            Return UXBInterpValueInt(UXBTextInstr(startPos, UXBInterpValueToString(hv), UXBInterpValueToString(nv)))
         End If
         Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "AST_INTERP_STRING_ARG_INVALID: INSTR_ARG_COUNT")
     End If
@@ -308,6 +397,13 @@ Function UXBAstInterpEvalExpr(ByRef ast As ASTPool, ByVal nodeIdx As Integer, By
         If UXBInterpContextGetSymbol(ctx, UXBAstInterpNodeName(ast, nodeIdx), v) <> 0 Then Return v
         Dim identUpper As String
         identUpper = UCase(Trim(UXBAstInterpNodeName(ast, nodeIdx)))
+        If n.parent >= 0 And n.parent < ast.count Then
+            If UCase(Trim(ast.nodes(n.parent).kind)) = "CALL_EXPR" And UCase(Trim(ast.nodes(n.parent).value)) = "LEN" Then
+                If identUpper = "UTF8" Or identUpper = "BYTES" Or identUpper = "UTF16" Or identUpper = "UTF32" Or identUpper = "CODEPOINT" Or identUpper = "GRAPHEME" Or identUpper = "ASCII" Then
+                    Return UXBInterpValueString(identUpper)
+                End If
+            End If
+        End If
         If identUpper = "THIS" Or identUpper = "ME" Or identUpper = "SUPER" Then
             If UXBInterpContextGetSymbol(ctx, "THIS", v) <> 0 Then Return v
         End If

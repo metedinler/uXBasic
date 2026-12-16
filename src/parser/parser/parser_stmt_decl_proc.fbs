@@ -33,6 +33,70 @@ Private Sub ParserSetReservedRoutineNameError(ByRef ps As ParseState, ByRef name
     End If
 End Sub
 
+' R2 D-062/A-05: collection TypeRef parser.  The collection family remains
+' the outer TYPE_REF value while element/key/value types are explicit child
+' TYPE_REF nodes.  This keeps generic syntax out of the legacy LIST/DICT/SET
+' handle ABI until semantic/type binding supplies the corresponding provider.
+' Return 1 when no collection OF suffix is present, 0 on a malformed suffix.
+Private Function ParserTryParseCollectionOf(ByRef ps As ParseState, ByVal typeNode As Integer, ByRef baseCanonicalType As String, ByRef ownerLabel As String) As Integer
+    Dim family As String
+    family = UCase(Trim(baseCanonicalType))
+    If family <> "LIST" And family <> "DICT" And family <> "SET" Then Return 1
+
+    ps.ast.nodes(typeNode).role = "COLLECTION_TYPE_REF"
+
+    Dim ofTok As Token
+    ofTok = CurToken(ps)
+    If (ofTok.kind <> "IDENT" And ofTok.kind <> "KEYWORD") Or UCase(Trim(ofTok.lexeme)) <> "OF" Then Return 1
+    AdvanceTok ps
+
+    Dim valueTok As Token
+    valueTok = CurToken(ps)
+    If ValidateTypeToken(ps, valueTok) = 0 Then
+        If ps.lastError = "" Then ps.lastError = ownerLabel & ": " & family & " OF sonrasinda tip bekleniyor"
+        Return 0
+    End If
+    AdvanceTok ps
+
+    Dim valueCanonical As String
+    valueCanonical = CanonicalTypeNameForParser(valueTok.lexeme)
+    Dim valueNode As Integer
+    valueNode = MakeNodeFromToken(ps, "TYPE_REF", valueCanonical, "", valueTok)
+    If ParserTryParseCollectionOf(ps, valueNode, valueCanonical, ownerLabel) = 0 Then Return 0
+    ps.ast.nodes(valueNode).role = IIf(family = "DICT", "COLLECTION_KEY_TYPE", "COLLECTION_ELEMENT_TYPE")
+    ASTAddChild ps.ast, typeNode, valueNode
+
+    If family = "DICT" Then
+        Dim commaTok As Token
+        commaTok = CurToken(ps)
+        If commaTok.kind <> "OP" Or commaTok.lexeme <> "," Then
+            ps.lastError = ownerLabel & ": DICT OF K,V icin anahtar ve deger tipleri arasinda virgul bekleniyor"
+            Return 0
+        End If
+        AdvanceTok ps
+
+        Dim keyTok As Token
+        keyTok = CurToken(ps)
+        If ValidateTypeToken(ps, keyTok) = 0 Then
+            If ps.lastError = "" Then ps.lastError = ownerLabel & ": DICT OF sonrasinda deger tipi bekleniyor"
+            Return 0
+        End If
+        AdvanceTok ps
+        Dim keyCanonical As String
+        keyCanonical = CanonicalTypeNameForParser(keyTok.lexeme)
+        Dim keyNode As Integer
+        keyNode = MakeNodeFromToken(ps, "TYPE_REF", keyCanonical, "", keyTok)
+        If ParserTryParseCollectionOf(ps, keyNode, keyCanonical, ownerLabel) = 0 Then Return 0
+        ps.ast.nodes(keyNode).role = "COLLECTION_VALUE_TYPE"
+        ASTAddChild ps.ast, typeNode, keyNode
+        baseCanonicalType = family & " OF " & valueCanonical & "," & keyCanonical
+    Else
+        baseCanonicalType = family & " OF " & valueCanonical
+    End If
+    ps.ast.nodes(typeNode).value = baseCanonicalType
+    Return 1
+End Function
+
 ' S-149 (Mete, 2026-09-25): tipli gorev tutamaci `TASK OF <tip>`. Tip adi yine
 ' `TASK` kalir (her motorun TASK yolu degismez); sonuc tipi, TASK tip dugumunun
 ' role="TASK_RESULT_TYPE" alt TYPE_REF dugumunde tasinir. `OF` yeni bir anahtar
@@ -124,6 +188,7 @@ Private Function ParseParamDeclarator(ByRef ps As ParseState) As Integer
         Dim typeNode As Integer
         Dim canonicalParamType As String
         canonicalParamType = CanonicalTypeNameForParser(typeTok.lexeme)
+        If ParserConsumeTypedPointerSuffix(ps, canonicalParamType, "parameter") = 0 Then Return -1
         ' Preserve an unsized array parameter suffix (for example STRING[]).
         ' Array/object values keep their backend representation and are never
         ' routed through the scalar task-cast path.
@@ -135,6 +200,7 @@ Private Function ParseParamDeclarator(ByRef ps As ParseState) As Integer
             canonicalParamType &= "[]"
         End If
         typeNode = MakeNodeFromToken(ps, "TYPE_REF", canonicalParamType, "", typeTok)
+        If ParserTryParseCollectionOf(ps, typeNode, canonicalParamType, "parameter") = 0 Then Return -1
         If ParserTryParseTaskOf(ps, typeNode, canonicalParamType, "parameter") = 0 Then Return -1
         ASTAddChild ps.ast, paramNode, typeNode
         ps.ast.nodes(paramNode).typeName = canonicalParamType
@@ -294,11 +360,90 @@ Function ParseDeclareStmt(ByRef ps As ParseState, ByRef firstTok As Token) As In
         Dim canonicalRetTypeDecl As String
         canonicalRetTypeDecl = CanonicalTypeNameForParser(retTok.lexeme)
         retNode = MakeNodeFromToken(ps, "RETURN_TYPE", canonicalRetTypeDecl, "", retTok)
+        If ParserTryParseCollectionOf(ps, retNode, canonicalRetTypeDecl, "DECLARE FUNCTION") = 0 Then Return -1
         If ParserTryParseTaskOf(ps, retNode, canonicalRetTypeDecl, "DECLARE FUNCTION") = 0 Then Return -1
         ASTAddChild ps.ast, declNode, retNode
     End If
 
     Return declNode
+End Function
+
+' R2 D30-25 / N07 (A12): REQUIRES / ENSURES are contextual clauses at the very
+' start of a SUB/FUNCTION body. They are not lexer keywords (R2 A-014): a
+' variable called "requires" keeps working, because an assignment, member or
+' increment form after the word is never read as a clause. Returns the clause
+' word (REQUIRES / ENSURES / INVARIANT) when the current token starts one.
+Private Function ParserContractClauseWord(ByRef ps As ParseState) As String
+    Dim tk As Token = CurToken(ps)
+    If tk.kind <> "IDENT" And tk.kind <> "KEYWORD" Then Return ""
+    Dim w As String = UCase(tk.lexeme)
+    If w <> "REQUIRES" And w <> "ENSURES" And w <> "INVARIANT" Then Return ""
+    Dim nx As Token = LookToken(ps, 1)
+    If nx.kind = "EOL" Or nx.kind = "EOF" Then Return ""
+    If nx.kind = "OP" Then
+        Select Case nx.lexeme
+        Case ":", ",", ".", "=", "+=", "-=", "*=", "/=", "\=", "%=", "&=", "|=", "^=", "<<=", ">>=", "**=", "=+", "=-", "++", "--"
+            Return ""
+        End Select
+    End If
+    Return w
+End Function
+
+' The clause condition as written, for the violation message (D30-25: named diagnostic).
+Private Function ParserContractSourceText(ByRef ps As ParseState, ByVal fromIdx As Integer, ByVal toIdx As Integer) As String
+    Dim textOut As String = ""
+    Dim prevPiece As String = ""
+    For i As Integer = fromIdx To toIdx - 1
+        Dim tk As Token = TokenListAt(ps.lx.tokens, i)
+        Dim piece As String = tk.rawLexeme
+        If piece = "" Then piece = tk.lexeme
+        If tk.kind = "STRING" Then
+            If Left(piece, 1) = Chr(34) Then piece = Mid(piece, 2)
+            If Right(piece, 1) = Chr(34) Then piece = Left(piece, Len(piece) - 1)
+            piece = "'" & piece & "'"
+        End If
+        For j As Integer = 1 To Len(piece)
+            If Mid(piece, j, 1) = Chr(34) Then Mid(piece, j, 1) = "'"
+        Next j
+        ' One space between tokens, none inside parentheses or before a comma.
+        If textOut <> "" AndAlso prevPiece <> "(" AndAlso piece <> ")" AndAlso piece <> "," AndAlso piece <> "(" Then textOut &= " "
+        textOut &= piece
+        prevPiece = piece
+    Next i
+    Return textOut
+End Function
+
+' Parses the REQUIRES / ENSURES clauses that open a routine body into
+' CONTRACT_CLAUSE children (value = REQUIRES | ENSURES, left = condition,
+' op = condition source text). semantic_contracts.fbs lowers them.
+Private Function ParseRoutineContractClauses(ByRef ps As ParseState, ByVal routineNode As Integer) As Integer
+    SkipSeparators ps
+    Do
+        Dim w As String = ParserContractClauseWord(ps)
+        If w = "" Then Exit Do
+        Dim wordTok As Token = CurToken(ps)
+        If w = "INVARIANT" Then
+            ps.lastError = "UXB_CONTRACT_INVARIANT_PLACEMENT: INVARIANT belongs to a CLASS/TYPE contract section, not to a SUB/FUNCTION body"
+            Return 0
+        End If
+        AdvanceTok ps
+        Dim startIdx As Integer = ps.cursorIndex
+        Dim condExpr As Integer = ParseExpression(ps)
+        If condExpr = -1 Then
+            If ps.lastError = "" Then ps.lastError = "UXB_CONTRACT_SYNTAX: " & w & ": condition expected"
+            Return 0
+        End If
+        Dim nx As Token = CurToken(ps)
+        If nx.kind <> "EOL" And nx.kind <> "EOF" And (nx.kind <> "OP" Or nx.lexeme <> ":") Then
+            ps.lastError = "UXB_CONTRACT_SYNTAX: " & w & ": unexpected '" & nx.lexeme & "' after the condition"
+            Return 0
+        End If
+        Dim clauseNode As Integer = MakeNodeFromToken(ps, "CONTRACT_CLAUSE", w, ParserContractSourceText(ps, startIdx, ps.cursorIndex), wordTok)
+        ASTSetLeft ps.ast, clauseNode, condExpr
+        ASTAddChild ps.ast, routineNode, clauseNode
+        SkipSeparators ps
+    Loop
+    Return 1
 End Function
 
 Function ParseSubStmt(ByRef ps As ParseState, ByRef firstTok As Token) As Integer
@@ -319,6 +464,7 @@ Function ParseSubStmt(ByRef ps As ParseState, ByRef firstTok As Token) As Intege
 
     If ParseParamList(ps, subNode) = 0 Then Return -1
 
+    If ParseRoutineContractClauses(ps, subNode) = 0 Then Return -1
     SkipSeparators ps
     Do While CurToken(ps).kind <> "EOF"
         If IsEndSubStart(ps) Then Exit Do
@@ -375,9 +521,11 @@ Function ParseFunctionStmt(ByRef ps As ParseState, ByRef firstTok As Token) As I
     Dim canonicalRetType As String
     canonicalRetType = CanonicalTypeNameForParser(retTok.lexeme)
     retNode = MakeNodeFromToken(ps, "RETURN_TYPE", canonicalRetType, "", retTok)
+    If ParserTryParseCollectionOf(ps, retNode, canonicalRetType, "FUNCTION") = 0 Then Return -1
     If ParserTryParseTaskOf(ps, retNode, canonicalRetType, "FUNCTION") = 0 Then Return -1
     ASTAddChild ps.ast, fnNode, retNode
 
+    If ParseRoutineContractClauses(ps, fnNode) = 0 Then Return -1
     SkipSeparators ps
     Do While CurToken(ps).kind <> "EOF"
         If IsEndFunctionStart(ps) Then Exit Do

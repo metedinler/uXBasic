@@ -10,7 +10,24 @@ function Invoke-UxbControlledProcess {
         $psi.FileName = $env:ComSpec
         $psi.Arguments = '/d /s /c ""' + $Exe + '" ' + (($Arguments | ForEach-Object { '"' + $_ + '"' }) -join ' ') + '"'
     } else {
-        foreach ($arg in $Arguments) { [void]$psi.ArgumentList.Add($arg) }
+        # Some host/runtime combinations expose ProcessStartInfo.ArgumentList as
+        # null even though the property exists. Keep the runner usable there by
+        # falling back to the legacy Arguments string contract.
+        $argCollection = $psi.ArgumentList
+        if ($null -ne $argCollection) {
+            foreach ($arg in @($Arguments)) {
+                if ($null -ne $arg) { [void]$argCollection.Add([string]$arg) }
+            }
+        } else {
+            $quoted = foreach ($arg in @($Arguments)) {
+                if ($null -eq $arg) { continue }
+                $value = [string]$arg
+                if ($value.Length -eq 0) { '""'; continue }
+                # CommandLineToArgvW-compatible quoting for paths and values.
+                '"' + (($value -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1') + '"'
+            }
+            $psi.Arguments = ($quoted -join ' ')
+        }
     }
     $psi.WorkingDirectory = $WorkingDirectory
     $psi.RedirectStandardOutput = $true
@@ -23,7 +40,9 @@ function Invoke-UxbControlledProcess {
         $stdout = $process.StandardOutput.ReadToEndAsync()
         $stderr = $process.StandardError.ReadToEndAsync()
         $timedOut = -not $process.WaitForExit($TimeoutSec * 1000)
-        if ($timedOut) { $process.Kill($true) }
+        if ($timedOut) {
+            try { $process.Kill($true) } catch { $process.Kill() }
+        }
         $process.WaitForExit()
         [pscustomobject]@{
             ExitCode = $process.ExitCode

@@ -9,6 +9,7 @@ A directive without an effect cannot pass here. Cases are grouped by the stage t
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -57,8 +58,27 @@ case('expandlimit_applies_to_repeat', '%%EXPANDLIMIT 3\n%%REPEAT 4\nPRINT 1\n%%E
 case('expandlimit_invalid', '%%EXPANDLIMIT 0\nPRINT 1\n', error='PREPROCESSOR_EXPANDLIMIT_INVALID')
 case('expandlimit_not_a_number', '%%EXPANDLIMIT bol\nPRINT 1\n', error='PREPROCESSOR_EXPANDLIMIT_INVALID')
 
+# ---------------------------------------------------------------- C6: previously unrepresented canonical directives
+case('c6_undef_removes_macro', '%%DEFINE ESKI 1\n%%UNDEF ESKI\n%%IF ESKI\nPRINT 1\n%%ELSE\nPRINT 2\n%%ENDIF\n',
+     expanded='PRINT 2')
+case('c6_ifc_equal', '%%DEFINE PLATFORM_ADI WINDOWS\n%%IFC PLATFORM_ADI, WINDOWS\nPRINT 1\n%%ELSE\nPRINT 2\n%%ENDIF\n',
+     expanded='PRINT 1')
+case('c6_ifc_malformed_is_rejected', '%%IFC WINDOWS\nPRINT 1\n', error='%%IFC syntax: expected')
+case('c6_dump_meta_writes_result', '%%DEFINE K 7\n%%DUMP_META "meta-dump.json"\nPRINT 1\n',
+     cwd_files=[('meta-dump.json', None)])
+case('c6_html_line_emits_browser_line', '%%HTML_LINE <meta name="c6" content="ok">\nPRINT 1\n', verb=BROWSER,
+     out_text_has=[('**/web/browser/index.html', '<meta name="c6" content="ok">')])
+case('c6_css_line_emits_browser_line', '%%CSS_LINE body { color: purple; }\nPRINT 1\n', verb=BROWSER,
+     out_text_has=[('**/web/browser/index.html', 'body { color: purple; }')])
+case('c6_platform_windows_accepts_host', '%%PLATFORM WINDOWS\nPRINT 1\n', expanded='PRINT 1')
+case('c6_platform_mismatch_rejected', '%%PLATFORM LINUX\nPRINT 1\n', error='%%PLATFORM mismatch')
+case('c6_destos_sets_macro', '%%DESTOS UXB_TEST_OS\n%%IFC DESTOS, UXB_TEST_OS\nPRINT 1\n%%ELSE\nPRINT 2\n%%ENDIF\n',
+     expanded='PRINT 1')
+case('c6_endcomp_stops_source', 'PRINT 1\n%%ENDCOMP\nPRINT 999\n', expanded='PRINT 1')
+case('c6_errorendcomp_fails_with_message', 'PRINT 1\n%%ERRORENDCOMP "c6 stop"\n', error='%%ERRORENDCOMP "c6 stop"')
+
 # ---------------------------------------------------------------- P: paths
-case('path_alias_include', '%%PATH_ALIAS "@lib" AS "lib"\n%%INCLUDE "@lib/x.uxbh"\n', files={'lib/x.uxbh': b'PRINT 42\n'}, expanded='PRINT 42')
+case('path_alias_include', '%%PATH_ALIAS "@lib" AS "lib"\n%%INCLUDE "@lib/x.uxbh"\nPRINT ANSWER\n', files={'lib/x.uxbh': b'%%DEFINE ANSWER 42\n'}, expanded='PRINT 42')
 case('path_alias_embedtext', '%%PATH_ALIAS "@d" AS "data"\n%%EMBEDTEXT "@d/t.txt" AS TXT\nPRINT TXT\n',
      files={'data/t.txt': b'merhaba'}, expanded='PRINT merhaba')
 case('path_alias_hashfile', '%%PATH_ALIAS "@d" AS "data"\n%%HASHFILE "@d/t.txt" AS H\nPRINT H\n',
@@ -331,14 +351,24 @@ case('secstack_alone_keeps_results', '%%SECSTACK ON\nFUNCTION Sq(n AS I64) AS I6
 CASE_COUNT = len(CASES)
 
 
-def run_case(compiler, work, spec):
-    source = work / 'program.uxb'
+def run_case(compiler, work, spec, fixtures):
+    native_steps = []
+    # Preserve generated test inputs under tests/, independently of disposable
+    # compiler outputs and the current working directory isolation check.
+    source = fixtures / 'program.uxb'
     source.write_text(spec['source'], encoding='utf-8')
     for rel, data in spec['files'].items():
-        target = work / rel
+        target = fixtures / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
-    expanded = work / 'expanded.uxb'
+        # Some directives deliberately consume CWD-relative runtime assets.
+        # Keep their canonical fixture in tests and stage identical data into
+        # the isolated CWD; BASIC/header sources remain only under tests.
+        if target.suffix.lower() not in {'.uxb', '.bas', '.uxbh', '.uxh', '.bi', '.inc'}:
+            staged = work / rel
+            staged.parent.mkdir(parents=True, exist_ok=True)
+            staged.write_bytes(data)
+    expanded = work / 'expanded.txt'
     pr_json = work / 'pr.json'
     out_root = work / 'out'
     command = [str(compiler)] + spec['verb'] + [str(source), '--out-root', str(out_root), '--preprocessed-out', str(expanded),
@@ -420,14 +450,17 @@ def run_case(compiler, work, spec):
         # native x64 (MIR-x64 default, or the legacy AST-x64): build, run the program, compare its output
         build = [str(compiler), 'bld', str(source)] + (['--x64-mode', 'AST'] if mode == 'AST-x64' else [])
         pb = subprocess.run(build, cwd=work, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=240)
-        found = re.search(r'build tamamlandi: (\S+)', pb.stdout + pb.stderr)
+        native_steps.append(dict(mode=mode, phase='build', command=build, exit=pb.returncode, stdout=pb.stdout, stderr=pb.stderr))
+        found = re.search(r'build tamamlandi:\s*([^\r\n]+)', pb.stdout + pb.stderr)
         got = None
-        if found:
+        pr = None
+        if pb.returncode == 0 and found:
             exe = Path(found.group(1))
             exe = exe if exe.is_absolute() else work / exe
             pr = subprocess.run([str(exe)], cwd=work, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
+            native_steps.append(dict(mode=mode, phase='execute', command=[str(exe)], exit=pr.returncode, stdout=pr.stdout, stderr=pr.stderr))
             got = '\n'.join(ln for ln in (pr.stdout + pr.stderr).splitlines() if ln.strip() and not ln.startswith(('INFO', 'WARN'))).strip()
-        checks['native:%s' % mode] = got == want
+        checks['native:%s' % mode] = pb.returncode == 0 and pr is not None and pr.returncode == 0 and got == want
     for mode, want in expect.get('web', []):
         # JS runs the generated file with node; WASM builds the module with wat2wasm and runs the generated runner with node
         got = None
@@ -454,7 +487,7 @@ def run_case(compiler, work, spec):
         pr = subprocess.run(run, cwd=work, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120)
         got = '\n'.join(ln for ln in (pr.stdout + pr.stderr).splitlines() if ln.strip() and not ln.startswith(('INFO', 'WARN'))).strip()
         checks['interp:%s' % mode] = got == want
-    return p, command, checks
+    return p, command, checks, native_steps
 
 
 def main():
@@ -462,34 +495,50 @@ def main():
     parser.add_argument('--uxb', required=True)
     parser.add_argument('--output', required=True)
     parser.add_argument('--only', default='', help='run only cases whose name contains this text')
+    parser.add_argument('--runtime-dir', type=Path, default=Path(os.environ.get('UXB_NATIVE_RUNTIME_DIR', Path(__file__).resolve().parents[2] / 'bin')),
+                        help='Native runtime DLL/import-library directory for private compilers')
     args = parser.parse_args()
     compiler = Path(args.uxb).resolve()
+    runtime = args.runtime_dir.resolve()
+    needs_native = any(spec['expect'].get('native') for spec in CASES
+                       if not args.only or args.only in spec['name'])
+    if needs_native:
+        for filename in ('uxb_runtime.dll', 'libuxb_runtime.dll.a'):
+            if not (runtime / filename).is_file():
+                parser.error('Native runtime dependency missing: ' + str(runtime / filename))
+    os.environ['UXB_NATIVE_RUNTIME_DIR'] = str(runtime)
     output = Path(args.output).resolve()
     output.mkdir(parents=True, exist_ok=False)
+    fixtures = Path(__file__).resolve().parent / 'generated' / output.name
+    fixtures.mkdir(parents=True, exist_ok=False)
     rows = []
     for spec in CASES:
         if args.only and args.only not in spec['name']:
             continue
         work = output / spec['name']
         work.mkdir()
+        case_fixtures = fixtures / spec['name']
+        case_fixtures.mkdir()
         with tempfile.TemporaryDirectory(prefix='uxb_pp_effects_') as scratch:
             # run inside a private directory so nothing leaks into the repository; copy results back for inspection
             scratch_path = Path(scratch)
-            p, command, checks = run_case(compiler, scratch_path, spec)
+            p, command, checks, native_steps = run_case(compiler, scratch_path, spec, case_fixtures)
             passed = all(checks.values())
             if not passed:
                 for item in scratch_path.rglob('*'):
-                    if item.is_file() and item.stat().st_size < 262144:
+                    if item.is_file() and item.stat().st_size < 262144 and item.suffix.lower() not in {'.exe', '.dll', '.o', '.obj', '.a'}:
                         dest = work / item.relative_to(scratch_path)
                         dest.parent.mkdir(parents=True, exist_ok=True)
                         dest.write_bytes(item.read_bytes())
-            rows.append(dict(name=spec['name'], passed=passed, checks=checks, exit=p.returncode, command=command))
+            rows.append(dict(name=spec['name'], passed=passed, checks=checks, exit=p.returncode, command=command, native_steps=native_steps))
             print(('PASS ' if passed else 'FAIL ') + spec['name'], flush=True)
             if not passed:
                 for key, ok in checks.items():
                     if not ok:
                         print('   eksik: ' + key, flush=True)
     summary = dict(compiler=str(compiler), compiler_sha256=hashlib.sha256(compiler.read_bytes()).hexdigest(),
+                   native_runtime={filename: hashlib.sha256((runtime / filename).read_bytes()).hexdigest()
+                                   for filename in ('uxb_runtime.dll', 'libuxb_runtime.dll.a')} if needs_native else None,
                    total=len(rows), passed=sum(r['passed'] for r in rows), results=rows)
     (output / 'summary.json').write_text(json.dumps(summary, indent=2), encoding='utf-8')
     passed = sum(r['passed'] for r in rows)

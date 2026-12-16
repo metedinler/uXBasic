@@ -15,8 +15,14 @@ if (runtimeArg < 0 || !process.argv[runtimeArg + 1]) throw new Error('Pass --run
 const runtime = path.resolve(process.argv[runtimeArg + 1]);
 const api = async relative => import(pathToFileURL(path.join(runtime, 'dist', relative)).href);
 const { getStoragePaths, saveMeta, registerRepo } = await api('storage/repo-manager.js');
-const { storagePath, lbugPath } = getStoragePaths(repo);
+const defaultPaths = getStoragePaths(repo);
+// Build in a new directory so a failed refresh cannot replace the live index.
+const storageArg = process.argv.indexOf('--storage-dir');
+if (storageArg >= 0 && !process.argv[storageArg + 1]) throw new Error('Pass --storage-dir <new staging directory>');
+const storagePath = storageArg >= 0 ? path.resolve(process.argv[storageArg + 1]) : defaultPaths.storagePath;
+const lbugPath = path.join(storagePath, 'lbug');
 if (process.argv.includes('--register-only')) {
+  if (storageArg >= 0) throw new Error('Register only the active repository index; --storage-dir is for staging builds.');
   await registerRepo(repo, JSON.parse(await fs.readFile(path.join(storagePath, 'meta.json'), 'utf8')));
   console.log('Registered existing uxb index; no agent configuration changed.');
   process.exit(0);

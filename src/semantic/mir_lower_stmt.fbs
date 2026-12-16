@@ -2,8 +2,68 @@
 #include once "mir_sync_pass.fbs"
 #include once "mir_lower_lock.fbs"
 #include once "mir_exc_pass.fbs"
+#include once "mir_lower_catch.fbs"
+
+Declare Function MIRIsRoutineBoundaryKind(ByRef kindText As String) As Integer
 
 ' Routine-defining nodes: a RETURN walk (returnMode) never crosses them.
+' FOR STEP derleme zamani sabitse isareti: 1 pozitif, -1 negatif, 0 bilinmiyor/sifir (genel kosul yolu).
+Private Function MIRForConstStepSign(ByRef ps As ParseState, ByVal stepExpr As Integer) As Integer
+    If stepExpr < 0 Then Return 0
+    Dim idx As Integer = stepExpr
+    Dim sgnMul As Integer = 1
+    Dim k As String = UCase(Trim(ps.ast.nodes(idx).kind))
+    Do While k = "UNARY" Or k = "PAREN" Or k = "PAREN_EXPR"
+        If k = "UNARY" Then
+            Select Case Trim(ps.ast.nodes(idx).op)
+            Case "-": sgnMul = -sgnMul
+            Case "+"
+            Case Else: Return 0
+            End Select
+        End If
+        Dim inner As Integer = ps.ast.nodes(idx).left
+        If inner = -1 Then inner = ps.ast.nodes(idx).right
+        If inner = -1 Then inner = ps.ast.nodes(idx).firstChild
+        If inner = -1 Then Return 0
+        idx = inner
+        k = UCase(Trim(ps.ast.nodes(idx).kind))
+    Loop
+    Select Case k
+    Case "NUMBER", "INT", "INTEGER", "INT_LITERAL"
+    Case Else: Return 0
+    End Select
+    Dim d As Double = Val(Trim(ps.ast.nodes(idx).value))
+    If d > 0 Then Return sgnMul
+    If d < 0 Then Return -sgnMul
+    Return 0
+End Function
+
+' Release collection FOR EACH snapshots only when a THROW leaves the loop
+' lexical region. A TRY nested inside the loop owns the throw, so its snapshot
+' remains live for subsequent iterations. The provider clear operation is
+' carried by the loop context; never assume every handle is a LIST.
+Private Sub MIRLowerIteratorUnwindForThrow(ByRef ps As ParseState, ByVal stmtIdx As Integer, ByRef module As MIRModule, ByVal fnIdx As Integer, ByRef blkIdx As Integer, ByRef tempSeed As Integer)
+    Dim ancestor As Integer = ps.ast.nodes(stmtIdx).parent
+    Dim crossedLoop As Integer = 0
+    Do While ancestor >= 0 And ancestor < ps.ast.count
+        Dim kindText As String = UCase(ps.ast.nodes(ancestor).kind)
+        If MIRIsRoutineBoundaryKind(kindText) <> 0 Then Exit Do
+        If kindText = "FOR_EACH_STMT" Or kindText = "DO_EACH_STMT" Or kindText = "FOR_STMT" Or kindText = "DO_STMT" Then crossedLoop = 1
+        If kindText = "TRY_STMT" And crossedLoop = 0 Then Exit Sub
+        If kindText = "TRY_STMT" And crossedLoop <> 0 Then Exit Do
+        ancestor = ps.ast.nodes(ancestor).parent
+    Loop
+    For cleanupIndex As Integer = gMirLowerLoopDepth - 1 To 0 Step -1
+        Dim cleanupHandle As String = gMirLowerLoopCleanup(cleanupIndex)
+        If cleanupHandle <> "" Then
+            Dim cleanupResult As String = MIRNextTemp(tempSeed)
+            Dim cleanupOp As String = gMirLowerLoopCleanupOp(cleanupIndex)
+            If cleanupOp = "" Then cleanupOp = "LISTCLEAR"
+            MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, cleanupResult, 2, cleanupOp, cleanupHandle
+        End If
+    Next cleanupIndex
+End Sub
+
 Private Function MIRIsRoutineBoundaryKind(ByRef kindText As String) As Integer
     Select Case kindText
     Case "SUB_STMT", "FUNCTION_STMT", "CLASS_METHOD_DECL", "CLASS_OPERATOR_DECL", "CLASS_CONSTRUCTOR_DECL", "CLASS_DESTRUCTOR_DECL", _
@@ -97,22 +157,31 @@ Private Function MIRLowerContinueUnwind(ByRef ps As ParseState, ByVal stmtIdx As
     End If
     Dim savedLoopTypes(Any) As String
     Dim savedLoopBreaks(Any) As Integer, savedLoopContinues(Any) As Integer
+    Dim savedLoopCleanup(Any) As String
+    Dim savedLoopCleanupOp(Any) As String
     If savedLoopDepth > 0 Then
         ReDim savedLoopTypes(savedLoopDepth - 1)
         ReDim savedLoopBreaks(savedLoopDepth - 1)
         ReDim savedLoopContinues(savedLoopDepth - 1)
+        ReDim savedLoopCleanup(savedLoopDepth - 1)
+        ReDim savedLoopCleanupOp(savedLoopDepth - 1)
         For loopSaveIdx As Integer = 0 To savedLoopDepth - 1
             savedLoopTypes(loopSaveIdx) = gMirLowerLoopType(loopSaveIdx)
             savedLoopBreaks(loopSaveIdx) = gMirLowerLoopBreak(loopSaveIdx)
             savedLoopContinues(loopSaveIdx) = gMirLowerLoopContinue(loopSaveIdx)
+            savedLoopCleanup(loopSaveIdx) = gMirLowerLoopCleanup(loopSaveIdx)
+            savedLoopCleanupOp(loopSaveIdx) = gMirLowerLoopCleanupOp(loopSaveIdx)
         Next loopSaveIdx
     End If
     Dim savedTryTargets(Any) As Integer
+    Dim savedCancelTargets(Any) As Integer
     Dim saveIdx As Integer
     If savedTryDepth > 0 Then
         ReDim savedTryTargets(savedTryDepth - 1)
+        ReDim savedCancelTargets(savedTryDepth - 1)
         For saveIdx = 0 To savedTryDepth - 1
             savedTryTargets(saveIdx) = gMirLowerTryTarget(saveIdx)
+            savedCancelTargets(saveIdx) = gMirLowerCancelTarget(saveIdx)
         Next saveIdx
     End If
     Dim savedLockFn(Any) As Integer
@@ -151,7 +220,16 @@ Private Function MIRLowerContinueUnwind(ByRef ps As ParseState, ByVal stmtIdx As
             If MIRIsRoutineBoundaryKind(kindText) <> 0 Then Exit Do
         End If
         If returnMode = 0 And loopKind <> "" And (wanted = "" Or wanted = loopKind) Then Exit Do
-        If loopKind <> "" And gMirLowerLoopDepth > 0 Then gMirLowerLoopDepth -= 1
+        If loopKind <> "" And gMirLowerLoopDepth > 0 Then
+            If returnMode <> 0 Then
+                Dim loopCleanupHandle As String = gMirLowerLoopCleanup(gMirLowerLoopDepth - 1)
+                If loopCleanupHandle <> "" Then
+                    Dim loopCleanupResult As String = MIRNextTemp(tempSeed)
+                    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, loopCleanupResult, 2, gMirLowerLoopCleanupOp(gMirLowerLoopDepth - 1), loopCleanupHandle
+                End If
+            End If
+            gMirLowerLoopDepth -= 1
+        End If
         If kindText = "IF_STMT" And gMirLowerIfDepth > 0 Then gMirLowerIfDepth -= 1
         If kindText = "LOCK_STMT" Then
             Dim k As Integer
@@ -173,16 +251,18 @@ Private Function MIRLowerContinueUnwind(ByRef ps As ParseState, ByVal stmtIdx As
             If branchKind = "TRY_BODY" And gMirLowerTryDepth > 0 Then gMirLowerTryDepth -= 1
             ' S-302: the CATCH of a TRY that has a FINALLY is lowered with that FINALLY block pushed as the try target.
             If branchKind = "CATCH_PART" And finallyPart <> -1 And gMirLowerTryDepth > 0 Then gMirLowerTryDepth -= 1
-            If branchKind <> "FINALLY_PART" And finallyPart <> -1 And MIRSubtreeHasLabel(ps, finallyPart) <> 0 Then
+            If branchKind <> "FINALLY_PART" AndAlso finallyPart <> -1 AndAlso MIRSubtreeHasLabel(ps, finallyPart) <> 0 Then
                 errText = "mir: a FINALLY block that contains a label cannot be run for RETURN/CONTINUE/EXIT (it is lowered once per exit path and the label would be defined twice)"
                 ok = 0
             End If
             If ok <> 0 And branchKind <> "FINALLY_PART" And finallyPart <> -1 Then
                 Dim finStmt As Integer = ps.ast.nodes(finallyPart).firstChild
+                gMirLowerFinallyDepth += 1
                 Do While finStmt <> -1
                     If MIRLowerTopLevelStmt(ps, finStmt, module, fnIdx, blkIdx, tempSeed, errText) = 0 Then ok = 0: Exit Do
                     finStmt = ps.ast.nodes(finStmt).nextSibling
                 Loop
+                gMirLowerFinallyDepth -= 1
             End If
         End If
         If ok = 0 Then Exit Do
@@ -191,8 +271,10 @@ Private Function MIRLowerContinueUnwind(ByRef ps As ParseState, ByVal stmtIdx As
     Loop
     If savedTryDepth > 0 Then
         ReDim Preserve gMirLowerTryTarget(savedTryDepth - 1)
+        ReDim Preserve gMirLowerCancelTarget(savedTryDepth - 1)
         For saveIdx = 0 To savedTryDepth - 1
             gMirLowerTryTarget(saveIdx) = savedTryTargets(saveIdx)
+            gMirLowerCancelTarget(saveIdx) = savedCancelTargets(saveIdx)
         Next saveIdx
     End If
     If savedLockDepth > 0 Then
@@ -219,10 +301,14 @@ Private Function MIRLowerContinueUnwind(ByRef ps As ParseState, ByVal stmtIdx As
         ReDim Preserve gMirLowerLoopType(savedLoopDepth - 1)
         ReDim Preserve gMirLowerLoopBreak(savedLoopDepth - 1)
         ReDim Preserve gMirLowerLoopContinue(savedLoopDepth - 1)
+        ReDim Preserve gMirLowerLoopCleanup(savedLoopDepth - 1)
+        ReDim Preserve gMirLowerLoopCleanupOp(savedLoopDepth - 1)
         For loopSaveIdx As Integer = 0 To savedLoopDepth - 1
             gMirLowerLoopType(loopSaveIdx) = savedLoopTypes(loopSaveIdx)
             gMirLowerLoopBreak(loopSaveIdx) = savedLoopBreaks(loopSaveIdx)
             gMirLowerLoopContinue(loopSaveIdx) = savedLoopContinues(loopSaveIdx)
+            gMirLowerLoopCleanup(loopSaveIdx) = savedLoopCleanup(loopSaveIdx)
+            gMirLowerLoopCleanupOp(loopSaveIdx) = savedLoopCleanupOp(loopSaveIdx)
         Next loopSaveIdx
     End If
     gMirLowerLoopDepth = savedLoopDepth
@@ -440,7 +526,7 @@ Private Function MIRLowerTopLevelStmtIoConsole(ByRef ps As ParseState, ByVal stm
         inputStartPos = 0
         Dim firstInputChild As Integer
         firstInputChild = MIRChildAt(ps, stmtIdx, 0)
-        If firstInputChild <> -1 And UCase(ps.ast.nodes(firstInputChild).kind) = "PROMPT_EXPR" Then
+        If firstInputChild <> -1 AndAlso UCase(ps.ast.nodes(firstInputChild).kind) = "PROMPT_EXPR" Then
             Dim promptExpr As Integer
             promptExpr = ps.ast.nodes(firstInputChild).left
             If promptExpr = -1 Then promptExpr = MIRChildAt(ps, firstInputChild, 0)
@@ -455,7 +541,7 @@ Private Function MIRLowerTopLevelStmtIoConsole(ByRef ps As ParseState, ByVal stm
         For inputPos = inputStartPos To inputCount - 1
             Dim inputTarget As Integer
             inputTarget = MIRChildAt(ps, stmtIdx, inputPos)
-            If inputTarget = -1 Or UCase(ps.ast.nodes(inputTarget).kind) <> "IDENT" Then errText = "mir: INPUT target must be IDENT": Return 0
+            If inputTarget = -1 OrElse UCase(ps.ast.nodes(inputTarget).kind) <> "IDENT" Then errText = "mir: INPUT target must be IDENT": Return 0
             Dim inputValueTemp As String
             inputValueTemp = MIRNextTemp(tempSeed)
             MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, inputValueTemp, 1, "INPUT"
@@ -476,7 +562,7 @@ Private Function MIRLowerTopLevelStmtIoConsole(ByRef ps As ParseState, ByVal stm
         For inputFilePos = 1 To inputFileCount - 1
             Dim inputFileTarget As Integer
             inputFileTarget = MIRChildAt(ps, stmtIdx, inputFilePos)
-            If inputFileTarget = -1 Or UCase(ps.ast.nodes(inputFileTarget).kind) <> "IDENT" Then errText = "mir: INPUT# target must be IDENT": Return 0
+            If inputFileTarget = -1 OrElse UCase(ps.ast.nodes(inputFileTarget).kind) <> "IDENT" Then errText = "mir: INPUT# target must be IDENT": Return 0
             Dim inputFileTemp As String
             inputFileTemp = MIRNextTemp(tempSeed)
             MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, inputFileTemp, 2, "INPUTF", inputHandleName
@@ -557,7 +643,7 @@ Private Function MIRLowerTopLevelStmtIoConsole(ByRef ps As ParseState, ByVal stm
         Else
             getTargetExpr = MIRChildAt(ps, stmtIdx, 3)
         End If
-        If getTargetExpr = -1 Or UCase(ps.ast.nodes(getTargetExpr).kind) <> "IDENT" Then errText = "mir: GET target must be IDENT": Return 0
+        If getTargetExpr = -1 OrElse UCase(ps.ast.nodes(getTargetExpr).kind) <> "IDENT" Then errText = "mir: GET target must be IDENT": Return 0
         Dim getResultTemp As String
         getResultTemp = MIRNextTemp(tempSeed)
         If getCount = 2 Then
@@ -991,6 +1077,10 @@ Private Function MIRLowerTopLevelStmtCallDispatch(ByRef ps As ParseState, ByVal 
         stmtParamIndex = 1
     End If
 
+    ' B1: BYREF bilesik sol-deger argumanlari (mir_lower_byref_lvalue.fbs).
+    Dim stmtByRefWb(0 To 15) As MIRByRefWriteback
+    Dim stmtByRefWbCount As Integer = 0
+
     Dim rawArgCount As Integer
     rawArgCount = MIRChildCount(ps, stmtIdx)
     For cPos = 0 To rawArgCount - 1
@@ -1000,7 +1090,20 @@ Private Function MIRLowerTopLevelStmtCallDispatch(ByRef ps As ParseState, ByVal 
         If cArgNode = -1 Then errText = "mir: CALL argument missing": Return 0
 
         Dim cArgName As String
-        If MIRLowerExprNode(ps, cArgNode, module, fnIdx, blkIdx, tempSeed, cArgName, errText) = 0 Then Return 0
+        Dim stmtArgIsByRef As Integer = 0
+        If stmtCallFunctionIndex >= 0 AndAlso stmtParamIndex < module.functions(stmtCallFunctionIndex).paramVarCount AndAlso stmtParamIndex <= UBound(module.functions(stmtCallFunctionIndex).paramByRef) Then
+            If module.functions(stmtCallFunctionIndex).paramByRef(stmtParamIndex) <> 0 Then stmtArgIsByRef = 1
+        End If
+        If stmtArgIsByRef <> 0 AndAlso stmtByRefWbCount <= 15 Then
+            If MIRLowerByRefLValueArg(ps, cArgNode, module, fnIdx, blkIdx, tempSeed, stmtByRefWb(stmtByRefWbCount), cArgName, errText) = 0 Then Return 0
+            If stmtByRefWb(stmtByRefWbCount).kind <> MIR_BYREF_WB_NONE Then
+                stmtByRefWbCount += 1
+            ElseIf MIRLowerExprNode(ps, cArgNode, module, fnIdx, blkIdx, tempSeed, cArgName, errText) = 0 Then
+                Return 0
+            End If
+        ElseIf MIRLowerExprNode(ps, cArgNode, module, fnIdx, blkIdx, tempSeed, cArgName, errText) = 0 Then
+            Return 0
+        End If
 
         If stmtCallFunctionIndex >= 0 AndAlso stmtParamIndex < module.functions(stmtCallFunctionIndex).paramVarCount Then
             If stmtParamIndex > UBound(module.functions(stmtCallFunctionIndex).paramByRef) OrElse module.functions(stmtCallFunctionIndex).paramByRef(stmtParamIndex) = 0 Then
@@ -1036,6 +1139,9 @@ Private Function MIRLowerTopLevelStmtCallDispatch(ByRef ps As ParseState, ByVal 
     MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, "", argCount + 1, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15, c16
     MIRSetLastInstructionMetadata module, fnIdx, blkIdx, stmtFfiReturnType, stmtFfiStubId, stmtFfiArgStart
     MIREmitTryEscalationCheck module, fnIdx, blkIdx, tempSeed
+    For stmtWbI As Integer = 0 To stmtByRefWbCount - 1
+        If MIREmitByRefWriteback(ps, module, fnIdx, blkIdx, tempSeed, stmtByRefWb(stmtWbI), errText) = 0 Then Return 0
+    Next stmtWbI
     Return 1
 End Function
 
@@ -1053,11 +1159,33 @@ Private Function MIRLowerTopLevelStmtErrorFlow(ByRef ps As ParseState, ByVal stm
     Case "THROW_STMT"
         Dim throwExprIdx As Integer
         throwExprIdx = MIRChildAt(ps, stmtIdx, 0)
+        If throwExprIdx = -1 AndAlso UCase(Trim(st.value)) = "RETHROW" Then
+            ' TIP-P4 yeniden firlatma (CATCH govdesinin ilk deyimi): deger ve __mir_exc_info_* hala yakalanan
+            ' istisnanindir; yalniz etkin bayragi acilir ve THROW gibi hedefe gidilir.
+            MIRMarkExceptionActive module, fnIdx, blkIdx, tempSeed
+            Dim rethrowTarget As Integer
+            If MIRCurrentTryTarget(rethrowTarget) <> 0 Then
+                MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_JMP, "", 1, LTrim(Str(rethrowTarget))
+                Return 1
+            End If
+            MIRAppendManagedFunctionDrops module, fnIdx, blkIdx
+            MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_RET, "", 1, "__result__"
+            Return 1
+        End If
         If throwExprIdx = -1 Then errText = "mir: THROW expression missing": Return 0
 
         Dim throwName As String
         If MIRLowerExprNode(ps, throwExprIdx, module, fnIdx, blkIdx, tempSeed, throwName, errText) = 0 Then Return 0
         MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_STORE_VAR, "__mir_exc_value", 1, throwName
+        If gMirProgramUsesErrInfo <> 0 Then
+            ' S-732: CATCH'in `__ERR_*` degiskenleri icin yer ve yuk bilgisi (yuk tipi derleme aninda bilinir).
+            Dim throwPayloadType As String
+            Dim throwPayloadTypeErr As String
+            Dim throwPayloadKind As Integer = 0
+            If UXBStep3InferExprType(ps, throwExprIdx, throwPayloadType, throwPayloadTypeErr) <> 0 Then throwPayloadKind = MIRCatchPayloadKind(throwPayloadType)
+            MIRCatchEmitThrowInfo ps, stmtIdx, throwPayloadKind, throwName, module, fnIdx, blkIdx, tempSeed
+        End If
+        MIRLowerIteratorUnwindForThrow ps, stmtIdx, module, fnIdx, blkIdx, tempSeed
         MIRMarkExceptionActive module, fnIdx, blkIdx, tempSeed
 
         Dim throwTarget As Integer
@@ -1100,6 +1228,8 @@ Private Function MIRLowerTopLevelStmtErrorFlow(ByRef ps As ParseState, ByVal stm
         End If
         MIRAppendInstruction module, fnIdx, asFailCur, MIR_OP_LOAD_CONST, asDefaultMsg, 1, Chr(34) & asDefaultText & Chr(34)
         MIRAppendInstruction module, fnIdx, asFailCur, MIR_OP_STORE_VAR, "__mir_exc_value", 1, asDefaultMsg
+        Dim asInfoMsgName As String = ""
+        Dim asInfoMsgKind As Integer = 1
         If MIRChildCount(ps, stmtIdx) >= 2 Then
             Dim asMsgIdx As Integer
             Dim asMsgName As String
@@ -1107,8 +1237,16 @@ Private Function MIRLowerTopLevelStmtErrorFlow(ByRef ps As ParseState, ByVal stm
             If asMsgIdx <> -1 Then
                 If MIRLowerExprNode(ps, asMsgIdx, module, fnIdx, asFailCur, tempSeed, asMsgName, errText) = 0 Then Return 0
                 MIRAppendInstruction module, fnIdx, asFailCur, MIR_OP_STORE_VAR, "__mir_exc_value", 1, asMsgName
+                asInfoMsgName = asMsgName
+                If gMirProgramUsesErrInfo <> 0 Then
+                    Dim asMsgType As String
+                    Dim asMsgTypeErr As String
+                    If UXBStep3InferExprType(ps, asMsgIdx, asMsgType, asMsgTypeErr) <> 0 Then asInfoMsgKind = MIRCatchPayloadKind(asMsgType)
+                End If
             End If
         End If
+        ' S-732: ASSERT'in `__ERR_*` bilgisi (kod 1002, mesaj "ASSERT failed[: kullanici mesaji]").
+        MIRCatchEmitAssertInfo ps, stmtIdx, asInfoMsgName, asInfoMsgKind, module, fnIdx, asFailCur, tempSeed
         MIRMarkExceptionActive module, fnIdx, asFailCur, tempSeed
 
         Dim asTarget As Integer
@@ -1148,7 +1286,10 @@ Private Function MIRTryEmitClassFieldStore(ByRef ps As ParseState, ByVal lhsNode
     Dim fieldFinalNode As Integer
     Dim fieldOwnerType As String
     If MIRResolveFieldRootType(ps, lhsNode, fieldRoot, fieldRootType) = 0 Then Return -1
-    If MIRResolveFieldPathTypeOwner(ps, fieldRootType, fieldMember, fieldFinalType, fieldFinalNode, fieldOwnerType) = 0 Then Return -1
+    ' nesnenin kayit alaninin alt alani da nesne deposuna yazilir (MIRClassRecordSubpath)
+    If MIRResolveFieldPathTypeOwner(ps, fieldRootType, fieldMember, fieldFinalType, fieldFinalNode, fieldOwnerType) = 0 Then
+        If MIRClassRecordSubpath(ps, fieldRootType, fieldMember, fieldFinalType, fieldFinalNode) = 0 Then Return -1
+    End If
     If fieldFinalNode < 0 Then Return -1
     If UCase(Trim(ps.ast.nodes(fieldFinalNode).kind)) <> "CLASS_FIELD" Then Return -1
     If MIRClassFieldHasFlag(ps, fieldFinalNode, "STATIC") <> 0 Then Return -1
@@ -1195,7 +1336,10 @@ Private Function MIRTypeValuePath(ByRef ps As ParseState, ByVal nodeIdx As Integ
 End Function
 
 Private Function MIRLowerTypeFieldCopy(ByRef module As MIRModule, ByVal fnIdx As Integer, ByVal blkIdx As Integer, ByRef tempSeed As Integer, ByVal dstPath As String, ByVal srcPath As String, ByVal typeNameRaw As String, ByVal depth As Integer, ByRef errText As String) As Integer
-    If depth > 8 Then errText = "mir: TYPE kopyasi cok derin ic ice (S-159)": Return 0
+    ' R2 deep-TYPE gate: 9/33/65 finite records are valid stress cases. Keep
+    ' the guard finite for accidental cycles, but do not retain the old
+    ' depth-8 implementation cap.
+    If depth > 64 Then errText = "mir: TYPE kopyasi cok derin ic ice (S-159)": Return 0
     Dim recSize As Integer, recAlign As Integer, recKind As String, recAbi As String, recPack As Integer, recExplicit As Integer
     If TypeLayoutDescribeGlobal(typeNameRaw, recSize, recAlign, recKind, recAbi, recPack, recExplicit) = 0 Then errText = "mir: TYPE yerlesimi yok: " & typeNameRaw: Return 0
     If recKind = "UNION" Then
@@ -1266,7 +1410,47 @@ Private Function MIRLowerTopLevelStmtAssignIncDec(ByRef ps As ParseState, ByVal 
         Dim rhsName As String
         If MIRLowerExprNode(ps, st.right, module, fnIdx, blkIdx, tempSeed, rhsName, errText) = 0 Then Return 0
         Dim lhsKind As String, assignTarget As String, assignIndexName As String, indexedAssign As Integer
+        Dim refAssignSource As String
         lhsKind = UCase(ps.ast.nodes(st.left).kind): indexedAssign = 0
+
+        ' R2: inline TYPE field arrays (h.Names(i)) use a root-attached MIR
+        ' storage slot so reads/writes do not fall back to a flat pseudo-name.
+        If opText = "=" And lhsKind = "CALL_EXPR" Then
+            Dim inlineRootName As String, inlineFieldName As String, inlineElemType As String
+            Dim inlineElemOffset As Integer, inlineElemSize As Integer
+            If MIRTryResolveInlineFieldArray(ps, st.left, inlineRootName, inlineFieldName, inlineElemType, inlineElemOffset, inlineElemSize) <> 0 Then
+                Dim inlineIndexName As String
+                If MIRLowerExprNode(ps, MIRChildAt(ps, st.left, 0), module, fnIdx, blkIdx, tempSeed, inlineIndexName, errText) = 0 Then Return 0
+                Dim inlineRootType As String, inlineLower As Integer, inlineCount As Integer
+                If MIRResolveFieldRootType(ps, st.left, inlineRootName, inlineRootType) = 0 Then inlineRootType = ""
+                MIRInlineFieldBounds ps, inlineRootType, inlineFieldName, inlineLower, inlineCount
+                MIRAppendInstruction module, fnIdx, blkIdx, "MIR_INLINE_FIELD_ARRAY_STORE", "", 9, inlineRootName, inlineIndexName, inlineFieldName, rhsName, inlineElemType, LTrim(Str(inlineElemOffset)), LTrim(Str(inlineElemSize)), LTrim(Str(inlineLower)), LTrim(Str(inlineCount))
+                MIRSetLastInstructionMetadata module, fnIdx, blkIdx, inlineElemType
+                Return 1
+            End If
+        End If
+
+        ' R2/S-227: nested member store on an inline TYPE array element
+        ' (`p.vals(0).x = v`). The resolver returns the member offset within
+        ' the outer element and its element stride, so this stays on the same
+        ' canonical opcode path as scalar inline arrays.
+        If opText = "=" And lhsKind = "FIELD_EXPR" Then
+            Dim nestedStoreRoot As String, nestedStoreField As String, nestedStoreType As String
+            Dim nestedStoreOffset As Integer, nestedStoreStride As Integer
+            If MIRTryResolveInlineFieldArray(ps, st.left, nestedStoreRoot, nestedStoreField, nestedStoreType, nestedStoreOffset, nestedStoreStride) <> 0 Then
+                Dim nestedStoreCall As Integer = ps.ast.nodes(st.left).left
+                Dim nestedStoreIndex As String
+                If MIRInlineFieldStaticIndex(ps, nestedStoreCall, nestedStoreRoot, nestedStoreField, nestedStoreIndex) = 0 Then
+                    If MIRLowerExprNode(ps, MIRChildAt(ps, nestedStoreCall, 0), module, fnIdx, blkIdx, tempSeed, nestedStoreIndex, errText) = 0 Then Return 0
+                End If
+                Dim nestedStoreRootType As String, nestedStoreLower As Integer, nestedStoreCount As Integer
+                If MIRResolveFieldRootType(ps, st.left, nestedStoreRoot, nestedStoreRootType) = 0 Then nestedStoreRootType = ""
+                MIRInlineFieldBounds ps, nestedStoreRootType, nestedStoreField, nestedStoreLower, nestedStoreCount
+                MIRAppendInstruction module, fnIdx, blkIdx, "MIR_INLINE_FIELD_ARRAY_STORE", "", 9, nestedStoreRoot, nestedStoreIndex, nestedStoreField, rhsName, nestedStoreType, LTrim(Str(nestedStoreOffset)), LTrim(Str(nestedStoreStride)), LTrim(Str(nestedStoreLower)), LTrim(Str(nestedStoreCount))
+                MIRSetLastInstructionMetadata module, fnIdx, blkIdx, nestedStoreType
+                Return 1
+            End If
+        End If
 
         ' S-050: array-of-TYPE field write with a runtime index (pts(i).X = v),
         ' plain "=" only -- see mir_lower_expr.fbs's MIR_ARRAY_FIELD_LOAD (read
@@ -1275,17 +1459,19 @@ Private Function MIRLowerTopLevelStmtAssignIncDec(ByRef ps As ParseState, ByVal 
         ' still use the old path below (unchanged from before this fix).
         If (opText = "=" Or MIRCompoundAssignOpcode(opText, 0, "", 0, "") <> 0) And lhsKind = "FIELD_EXPR" And ps.ast.nodes(st.left).left <> -1 Then
             Dim arrFieldBaseNode As Integer
-            arrFieldBaseNode = ps.ast.nodes(st.left).left
-            If UCase(Trim(ps.ast.nodes(arrFieldBaseNode).kind)) = "CALL_EXPR" Then
+            arrFieldBaseNode = MIRArrayFieldChainBase(ps, st.left)   ' S-227c: ic ice alan zinciri
+            If arrFieldBaseNode <> -1 AndAlso UCase(Trim(ps.ast.nodes(arrFieldBaseNode).kind)) = "CALL_EXPR" Then
                 Dim arrFieldArrName As String
                 arrFieldArrName = ps.ast.nodes(arrFieldBaseNode).value
-                If (InStr(arrFieldArrName, ".") = 0 Or MIRIsNamespaceVarName(arrFieldArrName) <> 0) And MIRIsKnownArray(module, arrFieldArrName) <> 0 And MIRChildCount(ps, arrFieldBaseNode) = 1 Then
+                Dim arrFieldChainPath As String = MIRArrayFieldChainPath(ps, st.left)
+                If (InStr(arrFieldArrName, ".") = 0 Or MIRIsNamespaceVarName(arrFieldArrName) <> 0) And MIRIsKnownArray(module, arrFieldArrName) <> 0 And MIRChildCount(ps, arrFieldBaseNode) >= 1 AndAlso MIRArrayFieldChainUsable(ps, module, arrFieldArrName, arrFieldChainPath) <> 0 Then
                     Dim arrFieldIdxExpr As Integer
                     arrFieldIdxExpr = MIRChildAt(ps, arrFieldBaseNode, 0)
                     Dim arrFieldIdxName As String
-                    If MIRLowerExprNode(ps, arrFieldIdxExpr, module, fnIdx, blkIdx, tempSeed, arrFieldIdxName, errText) = 0 Then Return 0
+                    ' cok boyutlu kayit dizisi (m(i, j).x): oge indisi INCDEC yoluyla ayni duz indis (MIRLowerFlatArrayIndex)
+                    If MIRLowerFlatArrayIndex(ps, arrFieldBaseNode, arrFieldArrName, module, fnIdx, blkIdx, tempSeed, arrFieldIdxName, errText) = 0 Then Return 0
                     Dim arrFieldMemberName As String
-                    arrFieldMemberName = UCase(Trim(ps.ast.nodes(st.left).value))
+                    arrFieldMemberName = arrFieldChainPath
                     Dim arrFieldElemType As String
                     arrFieldElemType = MIRArrayElementTypeOf(module, arrFieldArrName)
                     Dim arrFieldStoreOffset As Integer
@@ -1345,10 +1531,6 @@ Private Function MIRLowerTopLevelStmtAssignIncDec(ByRef ps As ParseState, ByVal 
                         MIRSetLastInstructionMetadata module, fnIdx, blkIdx, arrFieldStoreType
                         Dim afRhsKind As Integer
                         afRhsKind = MIRInferExprFloatKind(ps, st.right)
-                        If afRhsKind = MIR_UXF_F80 Or UCase(Trim(arrFieldStoreType)) = "F80" Then
-                            errText = "mir: F80 arithmetic not supported"
-                            Return 0
-                        End If
                         Dim afOpcode As String
                         If MIRCompoundAssignOpcode(opText, IIf(MIRTypeNameIsFloat64Family(arrFieldStoreType) <> 0 Or afRhsKind <> MIR_UXF_UNKNOWN, 1, 0), arrFieldStoreType, UXBExprIsU64(ps, st.right), afOpcode) = 0 Then
                             errText = "mir: unsupported assign op " & opText
@@ -1357,6 +1539,7 @@ Private Function MIRLowerTopLevelStmtAssignIncDec(ByRef ps As ParseState, ByVal 
                         afStoreValue = MIRNextTemp(tempSeed)
                         MIRAppendInstruction module, fnIdx, blkIdx, afOpcode, afStoreValue, 2, afCurTmp, rhsName
                         MIRSetLastInstructionMetadata module, fnIdx, blkIdx, arrFieldStoreType
+                        MIRSetCompoundFloatResultType ps, st.left, st.right, opText, module, fnIdx, blkIdx
                         ' Numeric narrowing is not a STRING conversion. The ADD
                         ' result already carries the STRING ownership/type contract.
                         If MIRCanonicalTypeName(arrFieldStoreType) <> "STRING" Then
@@ -1383,10 +1566,29 @@ Private Function MIRLowerTopLevelStmtAssignIncDec(ByRef ps As ParseState, ByVal 
         ElseIf lhsKind = "FIELD_EXPR" Then
             If MIRBuildFieldPath(ps, st.left, assignTarget, errText) = 0 Then Return 0
             If MIRNormalizeFieldPathForAccess(ps, st.left, assignTarget, 1, errText) = 0 Then Return 0
-        ElseIf lhsKind = "CALL_EXPR" And (InStr(ps.ast.nodes(st.left).value, ".") = 0 Or MIRIsNamespaceVarName(ps.ast.nodes(st.left).value) <> 0) And MIRIsKnownArray(module, ps.ast.nodes(st.left).value) <> 0 And MIRChildCount(ps, st.left) >= 1 Then
-            assignTarget = ps.ast.nodes(st.left).value
+        ElseIf lhsKind = "CALL_EXPR" And (InStr(ps.ast.nodes(st.left).value, ".") = 0 Or MIRIsNamespaceVarName(ps.ast.nodes(st.left).value) <> 0) And MIRChildCount(ps, st.left) >= 1 Then
+            Dim inlineRefRootAssign As String, inlineRefFieldAssign As String, inlineRefTypeAssign As String
+            Dim inlineRefOffsetAssign As Integer, inlineRefSizeAssign As Integer, inlineRefLowerAssign As Integer, inlineRefCountAssign As Integer
+            If MIRTryResolveInlineRefSource(ps, ps.ast.nodes(st.left).value, inlineRefRootAssign, inlineRefFieldAssign, inlineRefTypeAssign, inlineRefOffsetAssign, inlineRefSizeAssign, inlineRefLowerAssign, inlineRefCountAssign) <> 0 Then
+                If MIRLowerExprNode(ps, MIRChildAt(ps, st.left, 0), module, fnIdx, blkIdx, tempSeed, assignIndexName, errText) = 0 Then Return 0
+                If opText = "=" Or opText = "=+" Then
+                    MIRAppendInstruction module, fnIdx, blkIdx, "MIR_INLINE_FIELD_ARRAY_STORE", "", 9, inlineRefRootAssign, assignIndexName, inlineRefFieldAssign, rhsName, inlineRefTypeAssign, LTrim(Str(inlineRefOffsetAssign)), LTrim(Str(inlineRefSizeAssign)), LTrim(Str(inlineRefLowerAssign)), LTrim(Str(inlineRefCountAssign))
+                    MIRSetLastInstructionMetadata module, fnIdx, blkIdx, inlineRefTypeAssign
+                    Return 1
+                End If
+            End If
+            ' S-765: rutinin dizi / REF TO parametresi kendi adiyla indislenir; ayni adli kuresel REF'in kaynagina
+            ' baglanmaz (Or kisa devre yapmadigi icin eskiden refAssignSource yine doluyordu).
+            If MIRIsCurrentParamArray(module, fnIdx, ps.ast.nodes(st.left).value) <> 0 Then
+                refAssignSource = ""
+            Else
+                MIRRefSourceArrayFromAst ps, ps.ast.nodes(st.left).value, refAssignSource
+            End If
+            If (MIRIsKnownArray(module, ps.ast.nodes(st.left).value) <> 0 OrElse refAssignSource <> "") Then
+            If refAssignSource <> "" Then assignTarget = refAssignSource Else assignTarget = ps.ast.nodes(st.left).value
             If MIRLowerFlatArrayIndex(ps, st.left, assignTarget, module, fnIdx, blkIdx, tempSeed, assignIndexName, errText) = 0 Then Return 0
             indexedAssign = 1
+            End If
         Else
             errText = "mir: assign lhs must be ident, field, or indexed array": Return 0
         End If
@@ -1456,7 +1658,6 @@ Private Function MIRLowerTopLevelStmtAssignIncDec(ByRef ps As ParseState, ByVal 
             negTmp = MIRNextTemp(tempSeed)
             Dim rkindNeg As Integer
             rkindNeg = MIRInferExprFloatKind(ps, st.right)
-            If rkindNeg = MIR_UXF_F80 Then errText = "mir: F80 arithmetic not supported": Return 0
             MIRAppendInstruction module, fnIdx, blkIdx, IIf(rkindNeg <> MIR_UXF_UNKNOWN, MIR_OP_FNEG, MIR_OP_NEG), negTmp, 1, rhsName
             If lhsKind = "FIELD_EXPR" Then
                 Dim propertySetNeg As Integer
@@ -1477,7 +1678,6 @@ Private Function MIRLowerTopLevelStmtAssignIncDec(ByRef ps As ParseState, ByVal 
             Dim compoundFloat As Integer, lkind As Integer, rkind As Integer
             Dim compoundElemType2 As String
             lkind = MIRInferExprFloatKind(ps, st.left): rkind = MIRInferExprFloatKind(ps, st.right)
-            If lkind = MIR_UXF_F80 Or rkind = MIR_UXF_F80 Then errText = "mir: F80 arithmetic not supported": Return 0
             compoundFloat = IIf(lkind <> MIR_UXF_UNKNOWN Or rkind <> MIR_UXF_UNKNOWN, 1, 0)
             Select Case opText
             Case "+=": compoundOp = IIf(compoundFloat <> 0, MIR_OP_FADD, MIR_OP_ADD)
@@ -1523,6 +1723,16 @@ Private Function MIRLowerTopLevelStmtAssignIncDec(ByRef ps As ParseState, ByVal 
             Dim compoundTargetType As String
             If MIRTryInferExprTypeName(ps, st.left, compoundTargetType) <> 0 Then
                 If UCase(Trim(compoundTargetType)) = "U32" Or UCase(Trim(compoundTargetType)) = "TYPE_U32" Then MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "U32"
+            End If
+            MIRSetCompoundFloatResultType ps, st.left, st.right, opText, module, fnIdx, blkIdx
+            ' Text concatenation keeps its managed STRING carrier. The generic
+            ' compound-result helper only stamps numeric/float families, which
+            ' otherwise leaves indexed STRING += results in the default I64 lane.
+            Dim compoundDeclaredType As String
+            If MIRTryInferExprTypeName(ps, st.left, compoundDeclaredType) <> 0 Then
+                If MIRCanonicalTypeName(compoundDeclaredType) = "STRING" Or MIRCanonicalTypeName(compoundDeclaredType) = "WSTRING" Or MIRCanonicalTypeName(compoundDeclaredType) = "ZSTRING" Then
+                    MIRSetLastInstructionMetadata module, fnIdx, blkIdx, compoundDeclaredType
+                End If
             End If
             ' S-649: operation result must be converted to storage type before
             ' any backend store, including indexed JS/WASM and inline TYPE fields.
@@ -1894,7 +2104,7 @@ Private Function MIRLowerTopLevelStmtBody(ByRef ps As ParseState, ByVal stmtIdx 
             For cp = 0 To caseChildCount - 1
                 Dim cchild As Integer
                 cchild = MIRChildAt(ps, caseNode, cp)
-                If cchild <> -1 And MIRIsStmtKind(ps.ast.nodes(cchild).kind) <> 0 Then
+                If cchild <> -1 AndAlso MIRIsStmtKind(ps.ast.nodes(cchild).kind) <> 0 Then
                     bodyStart = cp
                     Exit For
                 End If
@@ -2045,10 +2255,6 @@ Private Function MIRLowerTopLevelStmtBody(ByRef ps As ParseState, ByVal stmtIdx 
         skind = MIRInferExprFloatKind(ps, startExpr)
         ekind = MIRInferExprFloatKind(ps, endExpr)
         tkind = MIRInferExprFloatKind(ps, stepExpr)
-        If skind = MIR_UXF_F80 Or ekind = MIR_UXF_F80 Or tkind = MIR_UXF_F80 Then
-            errText = "mir: F80 arithmetic not supported"
-            Return 0
-        End If
         If skind <> MIR_UXF_UNKNOWN Or ekind <> MIR_UXF_UNKNOWN Or tkind <> MIR_UXF_UNKNOWN Then
             forFloat = 1
         Else
@@ -2058,9 +2264,23 @@ Private Function MIRLowerTopLevelStmtBody(ByRef ps As ParseState, ByVal stmtIdx 
             End If
         End If
 
+        ' FOR tip kaynagi: artis sonucu dongu degiskeninin bildirilen tipini, kosul gecicileri BOOLEAN tipini tasir
+        ' (eskiden tipsiz uretilip MIRAnnotateModuleResultTypes geri dususuyle I64 damgalaniyordu; I32 dongu tum
+        ' motorlarda 64 bit mantik/artis yapiyordu). Sabit STEP isareti derlemede bilindiginde tek karsilastirma uretilir.
+        Dim forVarType As String
+        If MIRFindNearestDeclaredType(ps, stmtIdx, st.value, forVarType) = 0 Then forVarType = ""
+        forVarType = MIRCanonicalTypeName(forVarType)
+        Select Case forVarType
+        Case "I8", "U8", "I16", "U16", "I32", "U32", "I64", "U64", "F32", "F64"
+        Case Else: forVarType = ""
+        End Select
+        Dim forStepSign As Integer = MIRForConstStepSign(ps, stepExpr)
+
         Dim zeroName As String
-        zeroName = MIRNextTemp(tempSeed)
-        MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_LOAD_CONST, zeroName, 1, IIf(forFloat <> 0, "0.0", "0")
+        If forStepSign = 0 Then
+            zeroName = MIRNextTemp(tempSeed)
+            MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_LOAD_CONST, zeroName, 1, IIf(forFloat <> 0, "0.0", "0")
+        End If
 
         Dim condBlock As Integer, bodyBlock As Integer, incBlock As Integer, loopEnd As Integer
         condBlock = MIRAllocBlock(module, fnIdx)
@@ -2070,23 +2290,38 @@ Private Function MIRLowerTopLevelStmtBody(ByRef ps As ParseState, ByVal stmtIdx 
 
         MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_JMP, "", 1, LTrim(Str(condBlock))
 
-        Dim stepPos As String, cmpLe As String, cmpGe As String
-        Dim notStepPos As String, leftCond As String, rightCond As String, loopCond As String
-        stepPos = MIRNextTemp(tempSeed)
-        cmpLe = MIRNextTemp(tempSeed)
-        cmpGe = MIRNextTemp(tempSeed)
-        notStepPos = MIRNextTemp(tempSeed)
-        leftCond = MIRNextTemp(tempSeed)
-        rightCond = MIRNextTemp(tempSeed)
+        Dim loopCond As String
         loopCond = MIRNextTemp(tempSeed)
-
-        MIRAppendInstruction module, fnIdx, condBlock, MIR_OP_GT, stepPos, 2, stepName, zeroName
-        MIRAppendInstruction module, fnIdx, condBlock, MIR_OP_LE, cmpLe, 2, st.value, endName
-        MIRAppendInstruction module, fnIdx, condBlock, MIR_OP_GE, cmpGe, 2, st.value, endName
-        MIRAppendInstruction module, fnIdx, condBlock, MIR_OP_NOT, notStepPos, 1, stepPos
-        MIRAppendInstruction module, fnIdx, condBlock, MIR_OP_AND, leftCond, 2, stepPos, cmpLe
-        MIRAppendInstruction module, fnIdx, condBlock, MIR_OP_AND, rightCond, 2, notStepPos, cmpGe
-        MIRAppendInstruction module, fnIdx, condBlock, MIR_OP_OR, loopCond, 2, leftCond, rightCond
+        If forStepSign > 0 Then
+            MIRAppendInstruction module, fnIdx, condBlock, MIR_OP_LE, loopCond, 2, st.value, endName
+            MIRSetLastInstructionMetadata module, fnIdx, condBlock, "BOOLEAN"
+        ElseIf forStepSign < 0 Then
+            MIRAppendInstruction module, fnIdx, condBlock, MIR_OP_GE, loopCond, 2, st.value, endName
+            MIRSetLastInstructionMetadata module, fnIdx, condBlock, "BOOLEAN"
+        Else
+            Dim stepPos As String, cmpLe As String, cmpGe As String
+            Dim notStepPos As String, leftCond As String, rightCond As String
+            stepPos = MIRNextTemp(tempSeed)
+            cmpLe = MIRNextTemp(tempSeed)
+            cmpGe = MIRNextTemp(tempSeed)
+            notStepPos = MIRNextTemp(tempSeed)
+            leftCond = MIRNextTemp(tempSeed)
+            rightCond = MIRNextTemp(tempSeed)
+            MIRAppendInstruction module, fnIdx, condBlock, MIR_OP_GT, stepPos, 2, stepName, zeroName
+            MIRSetLastInstructionMetadata module, fnIdx, condBlock, "BOOLEAN"
+            MIRAppendInstruction module, fnIdx, condBlock, MIR_OP_LE, cmpLe, 2, st.value, endName
+            MIRSetLastInstructionMetadata module, fnIdx, condBlock, "BOOLEAN"
+            MIRAppendInstruction module, fnIdx, condBlock, MIR_OP_GE, cmpGe, 2, st.value, endName
+            MIRSetLastInstructionMetadata module, fnIdx, condBlock, "BOOLEAN"
+            MIRAppendInstruction module, fnIdx, condBlock, MIR_OP_NOT, notStepPos, 1, stepPos
+            MIRSetLastInstructionMetadata module, fnIdx, condBlock, "BOOLEAN"
+            MIRAppendInstruction module, fnIdx, condBlock, MIR_OP_AND, leftCond, 2, stepPos, cmpLe
+            MIRSetLastInstructionMetadata module, fnIdx, condBlock, "BOOLEAN"
+            MIRAppendInstruction module, fnIdx, condBlock, MIR_OP_AND, rightCond, 2, notStepPos, cmpGe
+            MIRSetLastInstructionMetadata module, fnIdx, condBlock, "BOOLEAN"
+            MIRAppendInstruction module, fnIdx, condBlock, MIR_OP_OR, loopCond, 2, leftCond, rightCond
+            MIRSetLastInstructionMetadata module, fnIdx, condBlock, "BOOLEAN"
+        End If
         MIRAppendInstruction module, fnIdx, condBlock, MIR_OP_JZ, "", 2, loopCond, LTrim(Str(loopEnd))
         MIRAppendInstruction module, fnIdx, condBlock, MIR_OP_JMP, "", 1, LTrim(Str(bodyBlock))
 
@@ -2105,6 +2340,7 @@ Private Function MIRLowerTopLevelStmtBody(ByRef ps As ParseState, ByVal stmtIdx 
         Dim nextVal As String
         nextVal = MIRNextTemp(tempSeed)
         MIRAppendInstruction module, fnIdx, incBlock, IIf(forFloat <> 0, MIR_OP_FADD, MIR_OP_ADD), nextVal, 2, st.value, stepName
+        If forVarType <> "" Then MIRSetLastInstructionMetadata module, fnIdx, incBlock, forVarType
         MIRAppendInstruction module, fnIdx, incBlock, MIR_OP_STORE_VAR, st.value, 1, nextVal
         MIRAppendInstruction module, fnIdx, incBlock, MIR_OP_JMP, "", 1, LTrim(Str(condBlock))
 

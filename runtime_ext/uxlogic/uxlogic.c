@@ -254,6 +254,18 @@ UX_EXPORT int uxlogic_prolog_query_ex(const char *swiplPath, const char *scriptP
             uxText[used] = '\0';
         }
     }
+    /* S-775 (2026-12-12): swipl writes CRLF on Windows. The text goes into a uXBasic string, where a line
+       break is CHR(10); keeping the CR made native PRINT (text-mode stdout) emit CR CR LF -> an extra empty
+       line only on the native engine. Drop a CR that directly precedes LF. */
+    {
+        size_t src = 0, dst = 0;
+        for (; src < used; ++src) {
+            if (uxText[src] == '\r' && src + 1 < used && uxText[src + 1] == '\n') continue;
+            uxText[dst++] = uxText[src];
+        }
+        used = dst;
+        uxText[used] = '\0';
+    }
     WaitForSingleObject(process.hProcess, INFINITE);
     GetExitCodeProcess(process.hProcess, &exitCode);
     CloseHandle(readPipe);

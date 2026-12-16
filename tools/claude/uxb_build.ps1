@@ -25,11 +25,14 @@ $src = Join-Path $srcRoot 'src\wrappers\uxb_main_wrapper.bas'
 # Frozen historical worktrees can still carry the old layout.
 if (!(Test-Path $src)) { $src = Join-Path $srcRoot 'compiler\wrappers\uxb_main_wrapper.bas' }
 Push-Location (Split-Path $src -Parent)
+# Bayraklar (Mete 21.11 sozlesmesi, compiler\scripts\build_uxb_main_64.ps1): -mt YOK (uxb.exe FB is parcacigi baslatmaz).
+# -exx BILEREK VAR: bu betigin adaylari denetimli derlemedir; 2026-12-11'de uxb.exe'nin kendi sinir disi okumalarini
+# (And/Or kisa devre yapmaz: 'i < 0 Or a(i)') yalniz -exx gorunur kildi (S-762). Surum derlemesi build_64.ps1 -Release ile yapilir.
 # -t 65536: 64 MB ana yigin (S-543). -exx yigin denetimi yalniz bu bayrakla buyuyen ANA is parcacigi yigina uyar;
 # bayraksiz derleme 2 MB yiginla MIR'de derinlik ~50, AST'de ~200 civarinda coker (src/common/uxb_stackdepth.fbs).
 # Deger bir sinir degildir: S-653 (uxffi.dll gercek adres ile belirteci ayiramiyordu) runtime_ext/uxffi/uxffi.c'de cozuldu;
 # S-653 oncesi uxffi.dll ile 128 MB'in ustu VARPTR'li MIR CALL(DLL)'i "stale or invalid pointer handle token" ile dusururdu.
-$o = @(& (Join-Path $fb 'fbc64.exe') -lang fb -gen gas64 -w all -exx -mt -t 65536 -O 2 -strip -o ([IO.Path]::ChangeExtension($out,'.o')) -x $out $src 2>&1)
+$o = @(& (Join-Path $fb 'fbc64.exe') -lang fb -gen gas64 -w all -exx -t 65536 -O 2 -strip -o ([IO.Path]::ChangeExtension($out,'.o')) -x $out $src 2>&1)
 $rc = $LASTEXITCODE
 Pop-Location
 "rc=$rc  exe=$out"

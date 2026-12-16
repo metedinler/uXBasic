@@ -131,7 +131,7 @@ def parse_config(manifest_path: Path) -> Config:
     namespace = _safe_ident(str(raw.get("namespace", library_name)), "namespace")
 
     wrapper_bas = _resolve(project_root, raw.get("wrapper_bas"), f"libsx/{library_name}/{library_name}.bas")
-    wrapper_uxmh = _resolve(project_root, raw.get("wrapper_uxmh"), f"include/modules/{library_name}.uxmh")
+    wrapper_uxmh = _resolve(project_root, raw.get("wrapper_uxmh"), f"include/modules/{library_name}.uxbh")
 
     exports_raw = raw.get("exports")
     if not isinstance(exports_raw, list) or not exports_raw:

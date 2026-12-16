@@ -211,8 +211,12 @@ Private Sub X64TaskEmitThunk(ByRef ps As ParseState, ByVal d As Integer, ByRef c
     Else
         X64EmitText cg, "    mov [rbx], rax"
     End If
-    ' Nested SUB/FUNCTION failures arrive through the common exception state.
-    ' Record the error on this task, once, before the task context is restored.
+    ' Nested SUB/FUNCTION failures arrive through the common thread-local
+    ' exception state.  Always drain it here: a THROW may be below the task
+    ' routine (for example THREAD -> SUB -> THROW), so a direct-body scan is
+    ' insufficient.  The runtime call is a no-op when the task completed
+    ' normally and cannot observe a caller's exception because the state is
+    ' thread-local.
     X64EmitText cg, "    mov ecx, 1"
     X64EmitCall0 cg, "__uxb_rt_exc_uncaught"
     X64EmitText cg, "    xor eax, eax"
@@ -222,15 +226,34 @@ Private Sub X64TaskEmitThunk(ByRef ps As ParseState, ByVal d As Integer, ByRef c
     X64EmitText cg, "    ret"
 End Sub
 
-Private Sub X64TaskCheckException(ByRef cg As X64CodegenContext)
+Private Function X64TaskCheckException(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef cg As X64CodegenContext, ByRef errText As String, ByVal firstText As Integer) As Integer
     Dim saved As Integer = X64EnsureLocalSlot(cg, X64NextLabel(cg, "call_exception_value"), 2, 8)
     X64EmitText cg, "    mov " & X64FormatRbpRef(saved) & ", rax"
     X64EmitText cg, "    movq " & X64FormatRbpRef(saved + 8) & ", xmm0"
     X64EmitCall0 cg, "__uxb_rt_exc_active"
+    ' Cancellation is task state, not a catchable language exception. Unwind
+    ' each caller through its existing owner-cleaning epilogue as well.
+    Dim exceptionLabel As String = X64NextLabel(cg, "call_exception")
     Dim okLabel As String = X64NextLabel(cg, "call_no_exception")
     X64EmitText cg, "    test rax, rax"
-    X64EmitText cg, "    jz " & okLabel
-    If cg.currentRoutineLabel <> "" And cg.currentEpilogLabel <> "" Then
+    X64EmitText cg, "    jnz " & exceptionLabel
+    If X64TaskEmitCancelPoint(ps, nodeIdx, cg, errText) = 0 Then Return 0
+    X64EmitText cg, "    jmp " & okLabel
+    X64EmitLabel cg, exceptionLabel
+    ' A call inside a legacy AST-x64 TRY must enter that TRY handler. The
+    ' task-v2 path previously unwound straight through the routine epilogue,
+    ' bypassing handlers for expression-level calls.
+    Dim tryTarget As String
+    If X64TryCurrentTarget(tryTarget) <> 0 Then
+        ' Exceptional control flow skips the normal call epilogue. Release all
+        ' outstanding STRING argument slots before entering CATCH/FINALLY so a
+        ' failed nested call cannot leak its already-materialized arguments.
+        Dim releaseFirst As Integer = firstText - 1
+        If releaseFirst < 0 Then releaseFirst = 0
+        If gX64CallTextCount > releaseFirst Then X64ReleaseCallText cg, releaseFirst
+        X64EmitText cg, "    jmp " & tryTarget
+    ElseIf cg.currentRoutineLabel <> "" And cg.currentEpilogLabel <> "" Then
+        X64EmitText cg, "    xor eax, eax"
         X64EmitText cg, "    jmp " & cg.currentEpilogLabel
     Else
         X64EmitText cg, "    xor ecx, ecx"
@@ -240,7 +263,8 @@ Private Sub X64TaskCheckException(ByRef cg As X64CodegenContext)
     X64EmitLabel cg, okLabel
     X64EmitText cg, "    mov rax, " & X64FormatRbpRef(saved)
     X64EmitText cg, "    movq xmm0, " & X64FormatRbpRef(saved + 8)
-End Sub
+    Return 1
+End Function
 
 ' Local LIST creation/length/add consume the existing native collection API.
 Private Function X64ListEmitValue(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef cg As X64CodegenContext, ByRef handled As Integer, ByRef errText As String) As Integer
@@ -289,13 +313,32 @@ End Function
 
 ' Cooperative cancellation also covers helpers called by task lanes.
 ' Runtime returns zero outside a task, so ordinary calls keep their behavior.
-Private Sub X64TaskEmitCancelPoint(ByRef ps As ParseState, ByRef cg As X64CodegenContext)
-    If X64TaskUsesV2(ps) = 0 Or cg.currentRoutineLabel = "" Or cg.currentEpilogLabel = "" Then Exit Sub
+Private Function X64TaskEmitCancelPoint(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef cg As X64CodegenContext, ByRef errText As String) As Integer
+    If X64TaskUsesV2(ps) = 0 Or cg.currentRoutineLabel = "" Or cg.currentEpilogLabel = "" Or cg.finallyDepth > 0 Then Return 1
     Dim okLabel As String = X64NextLabel(cg, "task_not_cancelled")
     X64EmitCall0 cg, "__uxb_rt_task_cancel_point"
     X64EmitText cg, "    test rax, rax"
     X64EmitText cg, "    jz " & okLabel
+    ' Reuse the one shared FINALLY, not RETURN's inline copy. In particular,
+    ' cancellation must not make a previously legal labelled FINALLY fail
+    ' with the duplicate-label restriction on inline RETURN cleanup.
+    Dim child As Integer = nodeIdx
+    Dim ancestor As Integer = ps.ast.nodes(child).parent
+    Dim cancelTarget As String = cg.currentEpilogLabel
+    Do While ancestor >= 0 And ancestor < ps.ast.count
+        Dim kindText As String = UCase(ps.ast.nodes(ancestor).kind)
+        If X64RoutineBoundaryKind(kindText) <> 0 Then Exit Do
+        If kindText = "TRY_STMT" And UCase(ps.ast.nodes(child).kind) <> "FINALLY_PART" Then
+            If cg.cancelFinallyLabels(ancestor) <> "" Then
+                cancelTarget = cg.cancelFinallyLabels(ancestor)
+                Exit Do
+            End If
+        End If
+        child = ancestor
+        ancestor = ps.ast.nodes(ancestor).parent
+    Loop
     X64EmitText cg, "    xor eax, eax"
-    X64EmitText cg, "    jmp " & cg.currentEpilogLabel
+    X64EmitText cg, "    jmp " & cancelTarget
     X64EmitLabel cg, okLabel
-End Sub
+    Return 1
+End Function

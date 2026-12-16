@@ -195,7 +195,7 @@ Private Function ExecTryReadDllArgTypeList(ByRef ps As ParseState, ByVal callNod
 
     Dim listNode As Integer
     listNode = ExecChildAt(ps, callNodeIdx, argStartPos)
-    If listNode = -1 Or UCase(ps.ast.nodes(listNode).kind) <> "STRING" Then Return 0
+    If listNode = -1 OrElse UCase(ps.ast.nodes(listNode).kind) <> "STRING" Then Return 0
 
     Dim status As Integer
     status = ExecFfiParseArgTypeList(ps.ast.nodes(listNode).value, argTypes(), argTypeCount, errText)
@@ -227,11 +227,11 @@ Private Function ExecEvalDllArgAsMixedSlot(ByRef ps As ParseState, ByRef es As E
     Case "F64"
         Dim fv As ExecValue
         If ExecEvalExpression(ps, argNode, es, fv, errText) = 0 Then Return 0
-        If fv.valueType = "STRING" Then
+        If fv.valueType = EXEC_VT_STRING Then
             errText = "exec: CALL(DLL) F64 requires numeric argument"
             Return 0
         End If
-        If fv.valueType = "FLOAT" Then
+        If fv.valueType = EXEC_VT_FLOAT Then
             f64Out = fv.floatValue
         Else
             f64Out = CDbl(fv.intValue)
@@ -250,7 +250,7 @@ Private Function ExecEvalDllArgAsMixedSlot(ByRef ps As ParseState, ByRef es As E
     Case Else
         Dim iv As ExecValue
         If ExecEvalExpression(ps, argNode, es, iv, errText) = 0 Then Return 0
-        If iv.valueType = "STRING" Then
+        If iv.valueType = EXEC_VT_STRING Then
             errText = "exec: CALL(DLL) " & t & " requires numeric/pointer argument"
             Return 0
         End If
@@ -260,7 +260,7 @@ Private Function ExecEvalDllArgAsMixedSlot(ByRef ps As ParseState, ByRef es As E
         End If
 
         If t = "PTR" Or t = "U64" Or t = "I64" Or t = "STRPTR" Then
-            If iv.valueType = "U64_PTR" Or iv.valueType = "I64_VALUE" Then
+            If iv.valueType = EXEC_VT_U64_PTR Or iv.valueType = EXEC_VT_I64 Then
                 u64Out = iv.u64Value
             Else
                 u64Out = CULngInt(iv.intValue)
@@ -946,19 +946,19 @@ Private Function ExecValidateDllMarshalArg(ByRef ps As ParseState, ByRef es As E
 
     Select Case sig
     Case "I32"
-        If argValue.valueType <> "INTEGER" And argValue.valueType <> "I64_VALUE" Then
+        If argValue.valueType <> EXEC_VT_INTEGER And argValue.valueType <> EXEC_VT_I64 Then
             errText = "exec: CALL(DLL) " & sig & " requires integer argument"
             Return 0
         End If
 
     Case "I64"
-        If argValue.valueType <> "INTEGER" And argValue.valueType <> "I64_VALUE" And argValue.valueType <> "U64_PTR" Then
+        If argValue.valueType <> EXEC_VT_INTEGER And argValue.valueType <> EXEC_VT_I64 And argValue.valueType <> EXEC_VT_U64_PTR Then
             errText = "exec: CALL(DLL) " & sig & " requires integer argument"
             Return 0
         End If
 
     Case "U32", "U64"
-        If argValue.valueType <> "INTEGER" And argValue.valueType <> "I64_VALUE" And argValue.valueType <> "U64_PTR" Then
+        If argValue.valueType <> EXEC_VT_INTEGER And argValue.valueType <> EXEC_VT_I64 And argValue.valueType <> EXEC_VT_U64_PTR Then
             errText = "exec: CALL(DLL) " & sig & " requires integer argument"
             Return 0
         End If
@@ -968,19 +968,19 @@ Private Function ExecValidateDllMarshalArg(ByRef ps As ParseState, ByRef es As E
         End If
 
     Case "F64"
-        If argValue.valueType = "STRING" Then
+        If argValue.valueType = EXEC_VT_STRING Then
             errText = "exec: CALL(DLL) F64 requires numeric argument"
             Return 0
         End If
 
     Case "PTR"
-        If argValue.valueType <> "INTEGER" And argValue.valueType <> "I64_VALUE" And argValue.valueType <> "U64_PTR" Then
+        If argValue.valueType <> EXEC_VT_INTEGER And argValue.valueType <> EXEC_VT_I64 And argValue.valueType <> EXEC_VT_U64_PTR Then
             errText = "exec: CALL(DLL) PTR requires pointer/integer argument"
             Return 0
         End If
 
     Case "STRPTR"
-        If argValue.valueType <> "STRING" Then
+        If argValue.valueType <> EXEC_VT_STRING Then
             errText = "exec: CALL(DLL) STRPTR requires string argument"
             Return 0
         End If
@@ -1011,7 +1011,7 @@ Private Function ExecTryParseAliasFfiTarget(ByRef targetText As String, ByRef ff
     Dim i As Integer
     i = 0
 
-    While i < lx.tokens.count And (lx.tokens.items(i).kind = "EOL")
+    While i < lx.tokens.count AndAlso (lx.tokens.items(i).kind = "EOL")
         i += 1
     Wend
 
@@ -1021,7 +1021,7 @@ Private Function ExecTryParseAliasFfiTarget(ByRef targetText As String, ByRef ff
     If (headKind <> "KEYWORD" And headKind <> "IDENT") Or UCase(lx.tokens.items(i).lexeme) <> "CALL" Then Return 0
     i += 1
 
-    If i >= lx.tokens.count Or lx.tokens.items(i).kind <> "OP" Or lx.tokens.items(i).lexeme <> "(" Then Return 0
+    If i >= lx.tokens.count OrElse lx.tokens.items(i).kind <> "OP" OrElse lx.tokens.items(i).lexeme <> "(" Then Return 0
     i += 1
 
     If i >= lx.tokens.count Then Return 0
@@ -1032,7 +1032,7 @@ Private Function ExecTryParseAliasFfiTarget(ByRef targetText As String, ByRef ff
     If ffiKindOut <> "DLL" And ffiKindOut <> "API" Then Return 0
     i += 1
 
-    If i >= lx.tokens.count Or lx.tokens.items(i).kind <> "OP" Or lx.tokens.items(i).lexeme <> "," Then Return 0
+    If i >= lx.tokens.count OrElse lx.tokens.items(i).kind <> "OP" OrElse lx.tokens.items(i).lexeme <> "," Then Return 0
     i += 1
 
     dllNameOut = ""
@@ -1044,7 +1044,7 @@ Private Function ExecTryParseAliasFfiTarget(ByRef targetText As String, ByRef ff
     dllNameOut = Trim(dllNameOut)
     If dllNameOut = "" Then Return 0
 
-    If i >= lx.tokens.count Or lx.tokens.items(i).kind <> "OP" Or lx.tokens.items(i).lexeme <> "," Then Return 0
+    If i >= lx.tokens.count OrElse lx.tokens.items(i).kind <> "OP" OrElse lx.tokens.items(i).lexeme <> "," Then Return 0
     i += 1
 
     symbolNameOut = ""
@@ -1056,7 +1056,7 @@ Private Function ExecTryParseAliasFfiTarget(ByRef targetText As String, ByRef ff
     symbolNameOut = Trim(symbolNameOut)
     If symbolNameOut = "" Then Return 0
 
-    If i >= lx.tokens.count Or lx.tokens.items(i).kind <> "OP" Or lx.tokens.items(i).lexeme <> "," Then Return 0
+    If i >= lx.tokens.count OrElse lx.tokens.items(i).kind <> "OP" OrElse lx.tokens.items(i).lexeme <> "," Then Return 0
     i += 1
 
     If i >= lx.tokens.count Then Return 0
@@ -1064,7 +1064,7 @@ Private Function ExecTryParseAliasFfiTarget(ByRef targetText As String, ByRef ff
     signatureOut = UCase(Trim(lx.tokens.items(i).lexeme))
     i += 1
 
-    If ffiKindOut = "DLL" And i < lx.tokens.count And lx.tokens.items(i).kind = "OP" And lx.tokens.items(i).lexeme = "," Then
+    If ffiKindOut = "DLL" AndAlso i < lx.tokens.count AndAlso lx.tokens.items(i).kind = "OP" AndAlso lx.tokens.items(i).lexeme = "," Then
         i += 1
         If i < lx.tokens.count Then
             Dim conv As String

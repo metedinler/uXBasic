@@ -16,7 +16,7 @@ if (-not $SkipGate) {
 $required = @(
     'bin\uxb.exe','bin\uxwasmrt.dll','bin\wasmtime.dll',
     'tools\wabt\bin\wat2wasm.exe','tools\wabt\bin\wasm-validate.exe',
-    'runtime\browser\ux_wasm_bridge.js','include\modules\uxwasmrt.uxmh',
+    'runtime\browser\ux_wasm_bridge.js','include\modules\uxwasmrt.uxbh',
     'libsx\uxwasmrt\uxwasmrt.bas','tests\libraries\uxwasmrt\test_uxwasmrt.py',
     'tests\libraries\uxwasmrt\verify_distribution.py',
     'tests\libraries\uxwasmrt\core_i32_smoke.wasm',

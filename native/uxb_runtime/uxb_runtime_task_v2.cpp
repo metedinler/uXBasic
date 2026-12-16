@@ -97,6 +97,9 @@ struct TaskRunV2 {
     std::string errorText;
     bool errorObserved = false;
     std::atomic<bool> cancelRequested{false};
+    // Only the running lane changes this field. Keep it on the task, rather
+    // than on the worker: WAIT may execute another task on the same worker.
+    int64_t cancelDeferDepth = 0;
     std::vector<std::string> argTexts;   // STRING argumanlarinin gorev omrunce sahibi kopyalari
     UxbRng rng;                          // S-146 madde 9: gorevin kendi RND uretecu
 };
@@ -214,6 +217,57 @@ int configured_worker_count() {
     return hw == 0 ? 4 : static_cast<int>(hw);
 }
 
+// S-160 / S-732 / S-734(a): THROW/ASSERT istisna durumu ile CATCH'in `__ERR_*` ayrintilari is parcacigina ozeldir (kod
+// uretimi her kullanici cagrisindan sonra __uxb_rt_exc_active'i denetler). Ama bir is parcacigi beklerken baska bir
+// gorevi IC ICE calistirabilir (JOIN; FINALLY/yikici icinde bekleme). Ic gorev dis gorevin bekleyen istisnasini ezmesin
+// ve her gorev temiz durumla baslasin diye run_task durumu askiya alir, gorev bitince dis gorevinkini geri koyar.
+// Alan numaralari src/mir/mir_exc_fields.fbs tablosundadir (1..10).
+constexpr int64_t kExcInfoFields = 16;
+thread_local int64_t tl_excActive = 0;
+thread_local int64_t tl_excBits = 0;
+thread_local bool tl_excIsString = false;
+thread_local std::string tl_excText;
+thread_local int64_t tl_excInfoBits[kExcInfoFields] = {};
+thread_local std::string tl_excInfoText[kExcInfoFields];
+
+struct ExcSnapshot {
+    int64_t active = 0;
+    int64_t bits = 0;
+    bool isString = false;
+    std::string text;
+    int64_t infoBits[kExcInfoFields] = {};
+    std::string infoText[kExcInfoFields];
+};
+
+// Gecerli is parcacigi durumunu s'ye tasir ve is parcacigi durumunu temizler.
+void exc_suspend(ExcSnapshot& s) {
+    s.active = tl_excActive;
+    s.bits = tl_excBits;
+    s.isString = tl_excIsString;
+    s.text = std::move(tl_excText);
+    tl_excActive = 0;
+    tl_excBits = 0;
+    tl_excIsString = false;
+    tl_excText.clear();
+    for (int64_t i = 0; i < kExcInfoFields; ++i) {
+        s.infoBits[i] = tl_excInfoBits[i];
+        s.infoText[i] = std::move(tl_excInfoText[i]);
+        tl_excInfoBits[i] = 0;
+        tl_excInfoText[i].clear();
+    }
+}
+
+void exc_resume(ExcSnapshot& s) {
+    tl_excActive = s.active;
+    tl_excBits = s.bits;
+    tl_excIsString = s.isString;
+    tl_excText = std::move(s.text);
+    for (int64_t i = 0; i < kExcInfoFields; ++i) {
+        tl_excInfoBits[i] = s.infoBits[i];
+        tl_excInfoText[i] = std::move(s.infoText[i]);
+    }
+}
+
 // Gorevi calistirir. Kilit TUTULMADAN cagrilir.
 void run_task(TaskRunV2* t) {
     {
@@ -228,7 +282,10 @@ void run_task(TaskRunV2* t) {
         t->state = TS_RUNNING;
     }
     TaskRunV2* previous = tl_current;
+    const int64_t previousValueDepth = __uxb_rt_exc_value_mark();
     tl_current = t;
+    ExcSnapshot suspendedExc;   // S-734(a): dis gorevin (ya da onceki gorevin) bekleyen istisna durumu
+    exc_suspend(suspendedExc);
     std::string failure;
     try {
         t->thunk(t->block.data());
@@ -242,8 +299,13 @@ void run_task(TaskRunV2* t) {
     uxb::console_finish_current_task();
     // S-146: gorev biterken (normal ya da hatayla) hala tuttugu kilitler birakilir.
     uxb::sync_release_all(t->id);
+    // A foreign thunk or an abrupt generated exit may leave private payload
+    // snapshots. They never back user STRING results; discard before publishing
+    // completion, preserving the suspended caller's snapshots below the mark.
+    __uxb_rt_exc_value_discard_to(previousValueDepth);
     // K9: gorevin yarim kalan satiri (PRINT x; ile biten) gorev bitiminde yazilir, baska gorevle karismaz.
     tl_current = previous;
+    exc_resume(suspendedExc);
 
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!failure.empty() && t->errorText.empty()) t->errorText = failure;
@@ -427,13 +489,7 @@ UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_task_fail_i64(int64_t value) {
 
 // S-160: THROW/ASSERT istisna durumu is parcacigina (dolayisiyla calisan goreve) ozeldir; rutin
 // sinirini gecer (kod uretimi her kullanici cagrisindan sonra __uxb_rt_exc_active'i denetler).
-namespace {
-thread_local int64_t tl_excActive = 0;
-thread_local int64_t tl_excBits = 0;
-thread_local bool tl_excIsString = false;
-thread_local std::string tl_excText;
-}  // namespace
-
+// Degiskenler ve ic ice gorev icin askiya alma/geri koyma run_task'in ustunde tanimlidir (S-734(a)).
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_exc_active(void) { return tl_excActive; }
 
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_exc_set_active(int64_t value) {
@@ -455,6 +511,78 @@ UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_exc_set_value(int64_t bits, int64_t isS
     return 0;
 }
 
+// S-734(b): FINALLY girisinde bekleyen istisnanin degeri (sayi ya da metin) is parcacigina ozel bir yigina saklanir;
+// FINALLY normal bittiginde geri konur. FINALLY'nin icindeki ic THROW/CATCH degeri ezse bile yakalanmayan istisna
+// cikisi (ve dis CATCH) ilk istisnanin degerini gorur. Tanitici = yigin derinligi; geri koyma o derinlige kirpar
+// A frame boundary discards abandoned snapshots. Re-entering a FINALLY uses
+// its existing frame slot, so GOTO/CONTINUE cannot accumulate one entry per
+// iteration. Never erase a live prefix: that changes every outstanding handle.
+namespace {
+struct ExcValueSaved {
+    const void* ownerSlot = nullptr;
+    int64_t bits = 0;
+    bool isString = false;
+    std::string text;
+};
+thread_local std::vector<ExcValueSaved> tl_excValueStack;
+constexpr std::size_t kExcValueStackMax = 1024;
+}  // namespace
+
+static int64_t save_exc_value(const void* ownerSlot) {
+    try {
+        ExcValueSaved saved;
+        saved.ownerSlot = ownerSlot;
+        saved.bits = tl_excBits;
+        saved.isString = tl_excIsString;
+        saved.text = tl_excText; // finish the owned copy before changing an entry
+        if (ownerSlot) {
+            for (std::size_t i = tl_excValueStack.size(); i > 0; --i) {
+                if (tl_excValueStack[i - 1].ownerSlot == ownerSlot) {
+                    tl_excValueStack[i - 1] = std::move(saved);
+                    return static_cast<int64_t>(i);
+                }
+            }
+        }
+        if (tl_excValueStack.size() >= kExcValueStackMax)
+            runtime_fatal("native: exception snapshot nesting exceeds 1024");
+        tl_excValueStack.push_back(std::move(saved));
+        return static_cast<int64_t>(tl_excValueStack.size());
+    } catch (const std::bad_alloc&) {
+        runtime_fatal("native: exception snapshot allocation failed");
+    }
+}
+
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_exc_value_save(void) {
+    return save_exc_value(nullptr); // retain the older private ABI
+}
+
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_exc_value_save_into(const void* ownerSlot) {
+    if (!ownerSlot) runtime_fatal("native: exception snapshot owner slot is null");
+    return save_exc_value(ownerSlot);
+}
+
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_exc_value_mark(void) {
+    return static_cast<int64_t>(tl_excValueStack.size());
+}
+
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_exc_value_discard_to(int64_t mark) {
+    if (mark < 0 || static_cast<std::size_t>(mark) > tl_excValueStack.size())
+        runtime_fatal("native: invalid exception snapshot frame mark");
+    tl_excValueStack.resize(static_cast<std::size_t>(mark));
+    return 0;
+}
+
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_exc_value_restore(int64_t handle) {
+    if (handle < 1 || static_cast<std::size_t>(handle) > tl_excValueStack.size())
+        runtime_fatal("native: invalid exception snapshot handle");
+    ExcValueSaved saved = std::move(tl_excValueStack[static_cast<std::size_t>(handle - 1)]);
+    tl_excValueStack.resize(static_cast<std::size_t>(handle - 1));
+    tl_excBits = saved.bits;
+    tl_excIsString = saved.isString;
+    tl_excText = std::move(saved.text);
+    return 0;
+}
+
 // MAIN ya da gorev lane'i donerken: istisna hala aciksa yakalanmamistir. Ana programda deger
 // eskisi gibi yazilir; gorevde gorev kaydina ERROR olarak gecer. 1 = yakalanmamis istisna vardi.
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_exc_uncaught(int64_t inTask) {
@@ -469,8 +597,42 @@ UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_exc_uncaught(int64_t inTask) {
         if (tl_current->errorText.empty()) tl_current->errorText = "native: uncaught THROW " + text;
         return 1;
     }
+    // S-776: stdout is binary now (no CRT LF->CRLF); the line end is written as the platform newline.
+#if defined(_WIN32)
+    uxb::console_write(text + "\r\n");
+#else
     uxb::console_write(text + "\n");
+#endif
     return 1;
+}
+
+// S-732: CATCH'in `__ERR_*` degiskenleri icin istisna ayrintilari da is parcacigina ozeldir.
+// Alan numaralari src/mir/mir_exc_fields.fbs tablosundadir (1..10); THROW/ASSERT noktasi alanlari
+// yazar, CATCH girisi okur. Ayni tablo MIR yorumlayicisi, JS ve WASM'da program geneli degiskendir.
+// Depolama (tl_excInfoBits/Text, kExcInfoFields) run_task'in ustunde tanimlidir (S-734(a)).
+
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_exc_info_set(int64_t field, int64_t bits, int64_t isText) {
+    if (field < 0 || field >= kExcInfoFields) return 0;
+    if (isText) {
+        const char* p = nullptr;
+        std::memcpy(&p, &bits, sizeof(p));
+        tl_excInfoText[field] = uxb::copy_text(p);   // firlatan cercevenin baytlarini koru
+        tl_excInfoBits[field] = 0;
+    } else {
+        tl_excInfoText[field].clear();
+        tl_excInfoBits[field] = bits;
+    }
+    return 0;
+}
+
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_exc_info_get(int64_t field) {
+    if (field < 0 || field >= kExcInfoFields) return 0;
+    return tl_excInfoBits[field];
+}
+
+UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_exc_info_get_text(int64_t field) {
+    if (field < 0 || field >= kExcInfoFields) return hold_task_text(std::string());
+    return hold_task_text(tl_excInfoText[field]);
 }
 
 // S-163: RND / RND(x) -> [0,1) F64 (x < 0 yeniden tohumla, x = 0 son deger, x > 0 yeni deger).
@@ -496,10 +658,28 @@ UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_randomize_seed(int64_t hasSeed, int64_t
 // K6 iptal noktasi: 1 = gorev iptal istendi, lane donmeli (kod uretimi donus yolunu uretir).
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_task_cancel_point(void) {
     TaskRunV2* t = tl_current;
-    if (!t || !t->cancelRequested.load()) return 0;
+    if (!t || t->cancelDeferDepth != 0 || !t->cancelRequested.load()) return 0;
     std::lock_guard<std::mutex> lock(g_mutex);
     if (t->errorText.empty()) t->errorText = "CANCELLED";
     return 1;
+}
+
+// Private codegen protocol. A FINALLY helper must finish its cleanup even
+// when cancellation is pending. The caller restores the returned depth on
+// both the normal call return and its exceptional frame exit.
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_task_cancel_defer_enter(void) {
+    TaskRunV2* t = tl_current;
+    if (!t) return 0;
+    if (t->cancelDeferDepth == INT64_MAX) runtime_fatal("cancellation cleanup nesting overflow");
+    return t->cancelDeferDepth++;
+}
+
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_task_cancel_defer_restore(int64_t depth) {
+    TaskRunV2* t = tl_current;
+    if (!t) return 0;
+    if (depth < 0 || depth > t->cancelDeferDepth) runtime_fatal("invalid cancellation cleanup depth");
+    t->cancelDeferDepth = depth;
+    return 0;
 }
 
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_task_wait(int64_t handle) {

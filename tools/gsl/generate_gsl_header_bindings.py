@@ -327,18 +327,18 @@ def emit_basic_modules(module_dir: Path, module_header_dir: Path, wrappers: list
         (module_dir / f"{stem}.bas").write_text("\n".join(lines) + "\n", encoding="utf-8")
         header_lines = [
             "' Generated public forwarding header for one UXGSL special-function family.",
-            'INCLUDE "include/modules/uxgsl.uxmh"',
+            'INCLUDE "include/modules/uxgsl.uxbh"',
             f'INCLUDE "libsx/uxgsl/generated/modules/{stem}.bas"',
             "",
         ]
-        (module_header_dir / f"{stem}.uxmh").write_text("\n".join(header_lines), encoding="utf-8")
+        (module_header_dir / f"{stem}.uxbh").write_text("\n".join(header_lines), encoding="utf-8")
 
 
 def emit_basic_include(path: Path, wrappers: list[dict[str, object]]) -> None:
     headers = sorted({row["header"] for row in wrappers})
     lines = [
         "' Generated UXGSL all-special-functions umbrella; explicit opt-in only.",
-        "' Prefer a narrow include/modules/uxgsl_generated/<family>.uxmh header.",
+        "' Prefer a narrow include/modules/uxgsl_generated/<family>.uxbh header.",
         *[f'INCLUDE "libsx/uxgsl/generated/modules/{Path(header).stem}.bas"' for header in headers],
         "",
     ]

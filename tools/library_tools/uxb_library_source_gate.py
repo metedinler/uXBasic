@@ -103,7 +103,7 @@ def main() -> int:
         "BUILD_UXB_LIBRARY_SYSTEM.ps1",
         "BUILD_UXB_LIBRARY_SYSTEM.bat",
         "libsx/uxllamax/uxllamax.bas",
-        "include/modules/uxllamax.uxmh",
+        "include/modules/uxllamax.uxbh",
     ]
     for rel in required:
         p = root / rel
@@ -117,15 +117,15 @@ def main() -> int:
             "no inactive implementation marker" if match is None else f"forbidden marker={match.group(0)!r}")
 
     c_style_header_guard = re.compile(r"(?im)^\s*#(?:ifndef|define|endif)\b")
-    for p in sorted((root / "include").rglob("*.uxmh")):
+    for p in sorted((root / "include").rglob("*.uxbh")):
         text = p.read_text(encoding="utf-8", errors="replace")
         match = c_style_header_guard.search(text)
-        add("uxmh-language-syntax", match is None, p,
+        add("uxbh-language-syntax", match is None, p,
             "uses uXBasic header syntax" if match is None else f"invalid C preprocessor line={match.group(0).strip()!r}")
 
-    aggregate_header = root / "include/libs.uxmh"
+    aggregate_header = root / "include/libs.uxbh"
     aggregate_text = aggregate_header.read_text(encoding="utf-8", errors="replace") if aggregate_header.is_file() else ""
-    add("uxllamax-aggregate-forwarder", 'INCLUDE "include/modules/uxllamax.uxmh"' in aggregate_text,
+    add("uxllamax-aggregate-forwarder", 'INCLUDE "include/modules/uxllamax.uxbh"' in aggregate_text,
         aggregate_header, "uxllamax is part of the standard library aggregate")
 
     manifest_path = root / "manifests/uxb_library_system.json"
@@ -246,15 +246,15 @@ def main() -> int:
             add("forbidden-regression", needle not in text, p, f"forbidden={needle!r}")
 
     # Manifest-owned public headers are source forwarders to real wrappers.
-    # uXBasic uses the language-level INCLUDE statement in .uxmh files.
+    # uXBasic uses the language-level INCLUDE statement in .uxbh files.
     for lib in manifest.get("libraries", []) if manifest else []:
         header_rel = str(lib.get("public_header", "") or "")
         wrapper_rel = str(lib.get("wrapper", "") or "")
         if not header_rel or not wrapper_rel:
             continue
         p = root / header_rel
-        if p.suffix.lower() != ".uxmh":
-            add("module-forwarder", False, p, "public_header must be a uXBasic .uxmh forwarder; use native_header for C/C++ headers")
+        if p.suffix.lower() != ".uxbh":
+            add("module-forwarder", False, p, "public_header must be a uXBasic .uxbh forwarder; use native_header for C/C++ headers")
             continue
         text = p.read_text(encoding="utf-8", errors="replace") if p.is_file() else ""
         matches = re.findall(r'(?im)^\s*INCLUDE\s+"([^"]+)"', text)

@@ -30,6 +30,8 @@ UXB_BIG_EXPORT void* __uxb_rt_biginit(const char* kind, const char* value, int p
 UXB_BIG_EXPORT int __uxb_rt_big_to_str(const char* kind, void* handle, char* out, int out_len);
 UXB_BIG_EXPORT void __uxb_rt_big_free(const char* kind, void* handle);
 UXB_BIG_EXPORT const char* __uxb_rt_biginit_text(const char* kind, const char* value, int precision);
+UXB_BIG_EXPORT const char* __uxb_rt_big_binop_text(const char* kind, int op, const char* a, const char* b, int precision);
+UXB_BIG_EXPORT int __uxb_rt_big_cmp_text(const char* kind, const char* a, const char* b, int precision);
 
 #ifdef __cplusplus
 }

@@ -13,4 +13,30 @@ Function UXBStripUtf8Bom(ByRef textIn As String) As String
     Return textIn
 End Function
 
+' Source offsets refer to the BOM-stripped byte stream. Do not normalize
+' CR/LF before constructing source origins. Missing files must not be created.
+Function UXBReadSourceTextFile(ByRef filePath As String, ByRef textOut As String) As Integer
+    textOut = ""
+    Dim fileNumber As Integer = FreeFile
+    Dim opened As Integer = 0
+    On Error GoTo UXBReadSourceTextFile_Error
+    If Open(filePath For Binary Access Read As #fileNumber) <> 0 Then GoTo UXBReadSourceTextFile_Error
+    opened = 1
+    Dim byteCount As Integer = LOF(fileNumber)
+    If byteCount > 0 Then
+        textOut = Space(byteCount)
+        Get #fileNumber, 1, textOut
+    End If
+    Close #fileNumber
+    opened = 0
+    On Error GoTo 0
+    textOut = UXBStripUtf8Bom(textOut)
+    Return 1
+UXBReadSourceTextFile_Error:
+    On Error GoTo 0
+    If opened <> 0 Then Close #fileNumber
+    textOut = ""
+    Return 0
+End Function
+
 #endif

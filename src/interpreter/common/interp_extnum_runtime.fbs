@@ -152,6 +152,12 @@ End Function
 
 Private Function UXBInterpExtNumCoerce(ByRef sourceValue As UXBInterpValue, ByRef peerValue As UXBInterpValue, ByRef errText As String) As UXBInterpValue
     If UXBInterpExtNumIsValue(sourceValue) <> 0 Then Return sourceValue
+    ' S-760: only a machine number (integer/float/boolean) widens to the peer's big kind; a string needs an
+    ' explicit BIGINIT, the same rule as the AST interpreter and native code.
+    If UXBInterpIsMachineNumeric(sourceValue) = 0 Then
+        errText = "MIR external-number arithmetic requires matching kinds or an explicit cast"
+        Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, errText)
+    End If
     Dim kindText As String = UXBInterpExtNormalizeKind(peerValue.typeName)
     Dim precisionValue As Integer = peerValue.externalPrecision
     Return UXBInterpExtNumCreate(kindText, UXBInterpValueToString(sourceValue), precisionValue, errText)

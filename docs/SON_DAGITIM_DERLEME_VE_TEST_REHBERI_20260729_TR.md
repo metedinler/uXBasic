@@ -1,11 +1,731 @@
 # uXBasic araç, derleme ve test kullanım rehberi
 
+### 2026-12-07 S-122 WASM scalar BYREF
+
+WASM B4 sözleşmesinde scalar `BYREF` değer-sonuç olarak çalışır; çağıranın
+değişkeni güncellenir. `tests/wasm_model/neg_byref_refused.uxb` tarihsel ret
+oracle'ından canlı pozitif çıktıya hizalandı. Model koşucusu taşıma boşluklarını
+normalize eder; güncel kabul **57/57 PASS**.
+
+## S-629/M7 AST-x64 CLASS REDIM — 7 Aralık 2026
+
+Legacy AST-x64 codegen, semantic CLASS dizi lowering'ini dinamik descriptor
+yoluna geçirir; gerçek TYPE/STRUCT inline kayıt reddi korunur. `oop_redim`
+altı motorda **114/114 PASS**.
+
+## S-579 Türkçe INCLUDE rolü — 7 Aralık 2026
+
+Türkçe ad içeren gövdeli INCLUDE dosyaları `.uxb` olmalıdır; `.uxbh` yalnız
+declaration header yüzeyidir. `tr16_dahil` altı gerçek motorda **6/6 PASS**.
+
+## S-544 DECLARE kaynak rolü — 7 Aralık 2026
+
+Gövdeli INCLUDE kaynakları `.uxb`, yalnız declaration yüzeyi taşıyan dosyalar
+`.uxbh` olmalıdır. Windows wildcard koşucularında gerçek uzantı filtrelenir;
+`declare_siki` güncel kabulü **180/180 PASS**.
+
+## V2 kapanış koşucusu — 7 Aralık 2026
+
+Windows süreç hostlarında `ArgumentList`/timeout farkları için ortak kontrollü
+koşucu geri dönüşleri aktiftir. `kv_kapanis` doğrulama örnekleri: s301 JS **2/2**,
+s623 kanal **12/12**, s540 uzun native/yorumlayıcı matrisi **6/6** PASS.
+
+## R2 kütüphane header uzantısı — 7 Aralık 2026
+
+Aktif library smoke kaynaklarında INCLUDE hedefleri `.uxmh` yerine R2 kanonik
+`.uxbh` rolünü kullanır. `.uxmh` uzantısının doğrudan/INCLUDE negatif reddi
+bilinçli olarak korunur. Örnek doğrulama: `run_uxgsl_smoke_tests.ps1 -Only
+uxgsl_basic_root_bisection_smoke` **4/4 PASS**.
+
+## S-564 MIR null class/interface parity — 7 Aralık 2026
+
+Doğrulama fixture'ları: `null_interface_param.uxb`,
+`null_object_compare.uxb`, `null_object_param_return.uxb`. Her fixture AST,
+canonical-MIR, x64, AST-x64, JS ve WASM'da beklenen null çıktısını verdi:
+**18/18 PASS**. Bu ölçüm, tüm OOP paketinin yerine geçen dar bir regresyon
+kanıtıdır; geniş parity paketi ayrıca çalıştırılmalıdır.
+
+## R2 structured diagnostic/catalog köprüsü — 7 Aralık 2026
+
+Semantic normalizasyonlarda `UXB_IFF_ARGUMENT_COUNT` marker'ı structured
+diagnostic kodu olarak korunur; structured JSON emission aktif TR/EN catalog
+mesajını kullanır. Doğrulama:
+
+`python tests/compiler_consolidation/run_diagnostic_contract_tests.py --compiler .\\bin\\uxb.exe --report reports/diagnostic_contract_r2_after.json --with-iff`
+
+Beklenen sonuç **26/26 PASS**'tir (IFF negatifleri, custom catalog, parser
+limitleri ve structured record sözleşmesi dahil).
+
+## S-521 STRING bileşik atama kapısı — 7 Aralık 2026
+
+`STRING += numeric` ifadesi artık semantic-step3 aşamasında
+`UXB_MIXED_STRING_NUMERIC` ile açıkça reddedilir. Güncel adayla tüm hedefleri
+çalıştırmak için:
+
+`powershell -NoProfile -File tests/kv_kapanis/run_kv_kapanis_tests.ps1 -Uxb .\\bin\\uxb.exe -Filtre s521`
+
+Beklenen sonuç AST, MIR, x64, AST-x64, JS ve WASM için **6/6 PASS**'tir.
+
+## R2 D-036 float→integer pozitif/negatif testi — 7 Aralık 2026
+
+`float_integer_casts.uxb` geçerli TRUNC ve hedef aralık içi dönüşümleri,
+`float_integer_casts_negative.uxb` ise `I8(255.9)` aralık dışı dönüşümünü
+ölçer. AST, MIR, x64 ve AST-x64 toplam **8/8 PASS**; negatif fixture’ın
+beklenen sonucu 6106 `CONV_RANGE`’dir. Eski sessiz sarma beklentisi R2’de
+geçerli değildir.
+
+## Özel compiler FFI runtime stage — 7 Aralık 2026
+
+Özel `-OutputPath` compiler yalnız `uxb.exe` olarak kopyalanmamalıdır. Temiz
+çalışma dizininde AST/MIR FFI için `uxffi.dll` ve geçişli `libffi-*.dll`
+bağımlılıklarını stage etmek üzere şu komut kullanılır:
+
+`pwsh -NoProfile -ExecutionPolicy Bypass -File build_64.ps1 -OutputPath build/compilers/<aday>/uxb.exe -StageRuntimeOnly`
+
+`ffi_optional_metadata` bu stage ile AST/MIR/x64/AST-x64 **4/4 PASS** verir.
+Manifest `compiler_interpreter_runtime.json` ve DLL hashleri aday klasöründe
+korunur.
+
+## R2 S-061 PEEKQ unsigned — 6 Aralık 2026
+
+`tests/r2_s061/peekq_unsigned.uxb` PEEKQ'nun U64 biçim sözleşmesini doğrular.
+Güncel aday `build/compilers/codex_r2_peekq_u64_20261206/uxb.exe` ile AST,
+MIR, MIR-x64 ve AST-x64 **4/4 PASS**; rapor
+`build/reports/r2_s061_peekq_u64_native_20261206_v2/`. JS/WASM NATIVE çağrısını
+bilinçli olarak reddeder.
+
+## R2 S-092 F80 array payload — 7 Aralık 2026
+
+F80 AST native-scalar dizileri 16 bayt hizalı hücre kullanır. `tests/abi_model`
+güncel adayda **23/23 PASS**; `tests/r2_f80_storage` dört yerel motorda
+**8/8 PASS** ile x87 payload ve `2.25` değerini doğrular. Indexed external-FP
+adresi için dizi adımı 16, yük 10 bayt olarak uygulanır.
+
 Bu belge, komut satırına hiç alışık olmayan bir kullanıcı için hazırlanmıştır.
+
+## R2 S-424 — F80 MIR aritmetik ilerlemesi (7 Aralık 2026)
+
+`tests/r2_s424/f80_arithmetic.uxb` ile AST, MIR, MIR-x64, AST-x64 ve JS
+motorlarında `3.75` ve `3.375` çıktıları doğrulandı (**5/6 PASS**).
+WASM backend extended-FP türünü henüz üretmediği için testte açık ret verir;
+bu durum tam özellik kapanışı değildir. Rapor:
+`build/reports/r2_s424_mir_20261207/`.
+
+Güncel kapsam: F80 unary/INCDEC/compound semantik retleri kaldırıldı; AST-x64
+`+=`/`*=` binary AST şekline normalize edildi. `tests/r2_s424` AST, MIR,
+MIR-x64, AST-x64 ve JS yollarında **10/10 PASS** verdi
+(`build/reports/r2_s424_final_direct_20261207/`). R2 motor matrisi F80/WASM
+F80/WASM için `WASM_UNSUPPORTED` sözleşmesi tanımlar; üç WASM reddi bu nedenle negatif
+capability sonucudur ve S-344/S-408 sağlayıcı işine aittir.
+F80 unary negatifleme için `uxb_f80_neg` runtime ABI'si ve AST-x64 çağrı yolu
+eklendi. `f80_unary.uxb` dahil toplam **15/15 PASS** sonucu
+`build/reports/r2_s424_unary_20261207/` altındadır; aday
+`build/compilers/codex_r2_s424_unary_20261207/uxb.exe` SHA-256
+`06FFA208863B4180973CFB1D4E8F45D0C8F7F790B549F240B5B8D28812CC4645`.
 Komutları uXBasic klasöründe PowerShell açarak çalıştırın.
 
-Güncel çalışma kuralları: 29 Ekim 2026. Bu belge araç kullanımının ortak
+Güncel çalışma kuralları: 31 Ekim 2026. Bu belge araç kullanımının ortak
 başvurusudur; her koşu için yeni bir kullanım belgesi açılmaz. Sonuçlar
 `reports/workspace_maintenance/` veya paketin sonuç klasöründe tutulur.
+
+## R2 AST-x64 kayan radix literal — 6 Aralık 2026
+
+`tests/r2_hex_float` altı motor parity koşusu `F64 = &HFF` ve 64-bit onaltılık sabiti AST, MIR, MIR-x64, AST-x64, JS ve WASM'da **6/6 PASS** doğrular. Aday `build/compilers/codex_r2_hex_float_astx64_20261206/uxb.exe`; rapor `build/reports/r2_hex_float_final_20261206/`.
+
+## R2 S-086 sayısal dönüşüm — 6 Aralık 2026
+
+`tests/r2_s086` fixture'ı `I32/I32` bölme, `CDBL`, `CSNG` ve `U64 -> F64`
+dönüşümünü aynı oracle ile altı motorda **6/6 PASS** doğrular. Kanıt:
+`build/reports/r2_s086_final_20261206/`.
+
+## R2 S-091 F80 native link — 6 Aralık 2026
+
+F80 kullanan native programlardan önce `cmd /c runtime_ext\fp80\build_fp80_dll.bat`
+çalıştırılmalıdır. `tests/r2_s091/f80_print.uxb` AST/MIR/MIR-x64/AST-x64
+yollarında `1.5` çıktısıyla doğrulandı; raporlar `build/reports/s091_probe*`.
+
+## R2 S-077 numeric model — 6 Aralık 2026
+
+`tests/numeric_model` beş fixture ile altı motorda **30/30 PASS** verdi.
+Kanıt: `build/reports/r2_numeric_model_six_20261206/`.
+
+## R2 VAL radix parity — 6 Aralık 2026
+
+İzole güncel runtime ile `python tests/support/run_six_engine_parity.py --compiler build/compilers/codex_r2_wasm_collection_20261206/uxb.exe --suite tests/r2_val_radix --out build/reports/r2_val_radix_all_20261206` komutu `VALF64` radix önekleri için AST/MIR/MIR-x64/AST-x64/JS/WASM **6/6 PASS** verir. Runtime adayı `build/runtime/codex_r2_val_radix_20261206/uxb_runtime.dll` ve eş import kütüphanesidir.
+
+## R2 AST-x64 collection iterator — 6 Aralık 2026
+
+`python tests/support/run_six_engine_parity.py --compiler build/compilers/codex_r2_astx64_collection_v2_20261206/uxb.exe --suite tests/r2_collection_js --out build/reports/r2_collection_all_v2_20261206 --timeout 120` komutu LIST/DICT/SET statik iterator fixture'larını altı motorda **12/12 PASS** doğrular. Mutasyonlu snapshot/lifetime testleri ayrıca izlenir.
+
+Güncel v3 adayında aynı paket `static_mutation.uxb` DO EACH mutasyon fixture'ı
+ile **18/18 PASS** verir: `build/compilers/codex_r2_astx64_collection_v3_20261206/uxb.exe` ve `build/reports/r2_collection_full_v3_20261206/`. STATIC kaynak yazımı ortak semantic gate tarafından reddedilir.
+
+## R2 dosya-rolü doğrulaması — 6 Aralık 2026
+
+### İkinci dilim: başlık gövdesi ve kaynak kökeni
+
+Bu dilimin adayı `build/compilers/codex_r2_header_v5_20261206/uxb.exe`,
+SHA256 `eafbe9885ccb8097ec8c4d7f14903a578234d0af774cc75fd1fe8173aeb9cd2b`.
+Ana `bin/uxb.exe` değiştirilmedi. Başlık/köken paketi 138/138 (48 gerçek
+altı motor çalışması, 84 ret ve 6 köken kontrolü); kaynak haritası probu
+426/426, byte okuyucu probu 15/15. Regresyon sonuçları ve kalan kapsam
+`reports/r2_header_20261206/` içinde izlenir. Genel R2/S-492 açık kalır.
+
+### R2 CLI source-kind/include-path/header-surface
+
+Güncel aday `build/compilers/codex_r2_cli_surface_20261206/uxb.exe` ile:
+
+```powershell
+python tests/r2_cli_surface/run_tests.py build/compilers/codex_r2_cli_surface_20261206/uxb.exe
+python tests/r2_header_policy/run_tests.py --compiler build/compilers/codex_r2_cli_surface_20261206/uxb.exe --out reports/r2_cli_surface_20261206/header_policy --runtime-dir bin
+pwsh -NoProfile -ExecutionPolicy Bypass -File tests/cli_flags/run_cli_flag_tests.ps1 -Uxb build/compilers/codex_r2_cli_surface_20261206/uxb.exe -TestRoot tests/cli_flags
+```
+
+`--source-kind auto|bas|uxb|uxbh|uxh` açık uzantı rolünü doğrular;
+`--include-path` INCLUDE köklerini sıralı olarak ekler; `--emit-header-surface-json-out`
+başlık bildiriminin gerçek `uxb.header_surface.v1` JSON yüzeyini üretir. Bu
+dilimin ölçümü 6/6, 138/138 ve 59/59 PASS'tir; ürünün bütün R2 kapanışı değildir.
+
+Başlıkta sınıf ileri bildirimi için gövdesiz biçim kullanılır:
+
+```basic
+' api.uxbh
+CLASS OpaqueWidget
+```
+
+Bu bildirim `INCLUDE "api.uxbh"` ile altı motorda geçerlidir. `CLASS OpaqueWidget`
+ardından `END CLASS` veya üye gövdesi yazmak header sözleşmesine aykırıdır ve
+`UXB_HEADER_SIDE_EFFECT_NOT_ALLOWED` ile reddedilir. Güncel doğrulama adayı
+`build/compilers/codex_r2_class_forward_v2_20261206/uxb.exe` (SHA256
+`0c4fd7a96072302740f04de8c69d11190a1c3379f45c208d4663154b1b6410ae`) ve
+`python tests/r2_header_policy/run_tests.py --compiler build/compilers/codex_r2_class_forward_v2_20261206/uxb.exe --out reports/r2_header_policy_class_forward_v2_20261206 --runtime-dir bin`
+komutuyla **156/156 PASS** üretir. Boş ve üyeli gövdeler ayrı negatif
+fixture'larla kapsanır.
+
+`uxb/` dizininden, yeni çıktı klasörüyle:
+
+```powershell
+python tests/r2_header_policy/run_tests.py --compiler build/compilers/codex_r2_header_v5_20261206/uxb.exe --out build/r2_header_yeni_kosu
+pwsh -NoProfile -ExecutionPolicy Bypass -File tests/run_all_model_tests.ps1 -Uxb build/compilers/codex_r2_header_v5_20261206/uxb.exe -Only r2_header_policy
+```
+
+`preprocessor_effects/run_effects.py` ile `preprocessor_unified/run_contract.py`
+ürettiği programları ve yardımcı girdileri artık kendi `tests/.../generated/`
+klasöründe tutar. Geçici CWD ve compiler çıktıları ayrıdır. Başarısız PP
+kanıtına EXE/DLL kopyalanmaz. Kaynak dosyası gibi adlandırılması gerekmeyen
+önişlenmiş test artifact'i `.txt` olarak saklanır. Eski bu-sohbet PP girdileri
+değişmeden tests altına taşındı; özgün komut yollarının karşılığı
+`reports/r2_header_20261206/source_relocation.json` içindedir.
+
+PP effects aracı private compiler için `--runtime-dir <klasör>` kabul eder;
+varsayılan `UXB_NATIVE_RUNTIME_DIR`, yoksa repo `bin/` dizinidir. Native
+senaryolar DLL/import-library çiftini doğrular ve SHA kaydeder. Native
+kontrol gerçek build ve execution exit0 ile tam çıktıyı birlikte gerektirir;
+boşluklu EXE yolları korunur. Bu host/test seçeneği compiler dil komutu değildir.
+
+PATH_ALIAS include testi yeni header sözleşmesine uyar: header PP tanımı
+verir, ana kaynak `PRINT ANSWER` kullanır; beklenen genişletilmiş `PRINT 42`
+aynıdır. Bir başlıkta serbest PRINT bekleyen eski fixture korunmuş ham FAIL'dir.
+
+Bu dilimin doğrulanmış ayrı compiler'ı
+`build/compilers/codex_r2_filetypes_v2_20261206/uxb.exe`;
+ana `bin/uxb.exe` değiştirilmedi. Dosya-rolü paketi 212/212 (72 gerçek altı
+motor yürütümü dahil), FB registry/import validator probu 36/36, seçili
+CLI/output-isolation/PP regresyonu 151/151. Sonuçlar `reports/r2_20261206/`.
+Genel R2/S-492 kapanışı değildir; header yan etki/köken politikası, eski
+header göçü ve sınıf yaşam döngüsü dahil diğer R2/V2 dil yüzeyleri açıktır.
+
+### R2 WASM radix metinleri — S-253
+
+`HEX(n)`, `OCT(n)` ve `BIN(n)` artık WASM string-op tablosunda gerçek runtime
+karşılıklarına sahiptir. Güncel aday `build/compilers/codex_r2_wasm_radix_20261206/uxb.exe`
+(SHA256 `e254aab5261465e980fd76a9c2c9f72786f4a7fcc4f02a70c1345f034a347a52`)
+ile doğrulama:
+
+```powershell
+$env:UXB_NATIVE_RUNTIME_DIR = (Resolve-Path bin).Path
+python tests/r2_numeric_surface/run_tests.py `
+  build/compilers/codex_r2_wasm_radix_20261206/uxb.exe `
+  reports/r2_wasm_radix_20261206_v4
+```
+
+Beklenen sonuç **6/6 PASS** ve `FF`, `377`, `1010` çıktısıdır. Bu kabul I32
+taşıyıcıyı kapsar; I64/U64 geniş radix gösterimi ayrı ölçülmelidir.
+
+`uxb/` dizininden:
+
+### WASM STATIC koleksiyon bağları — S-135
+
+```powershell
+python tests/r2_collection_wasm/run_tests.py `
+  build/compilers/codex_r2_wasm_collection_20261206/uxb.exe `
+  reports/r2_collection_wasm_20261206
+```
+
+Beklenen sonuç `WASM collection STATIC: PASS`; LIST/DICT/SET oluşturma,
+ekleme, STATIC snapshot ve dictionary/set üye erişimi gerçek WASM/Node
+yürütmesidir. Aday SHA256
+`c88f0fa0bcaa5612ad248fbbc4dd610bf8276bb4347302d7043e5a5d0b20232e`.
+AST-x64 collection ABI kapanışı bu komutun kapsamı değildir.
+MIR-x64/native karşılığı aynı adayla `bld` üzerinden `5,6,a=1,7,9` çıktısını
+vermiştir; AST-x64 emitter için ayrı geliştirme gerekir.
+
+### JS STATIC koleksiyon bağları — S-135
+
+```powershell
+python tests/r2_collection_js/run_tests.py `
+  build/compilers/codex_r2_js_collection_20261206/uxb.exe `
+  reports/r2_collection_js_20261206
+```
+
+Beklenen sonuç `JS collection STATIC: PASS`; LIST/DICT/SET ve
+`DICTKEYAT`/`DICTVALUEAT`/`SETMEMBERAT` gerçek JS/Node yürütmesidir. Aday
+SHA256 `c8872518e3828bcd43ad62937ce726a674fbd2fdb226645f304b577d8ca860d6`.
+Bu, x64/WASM koleksiyon parity kapanışı değildir.
+
+### R2 FOR EACH STATIC — S-135
+
+```powershell
+$env:UXB_NATIVE_RUNTIME_DIR = (Resolve-Path bin).Path
+python tests/r2_each_static/run_tests.py `
+  build/compilers/codex_r2_each_static_20261206/uxb.exe `
+  reports/r2_each_static_final_20261206
+```
+
+Beklenen sonuç **12/12 PASS**: statik dizi pozitif yürütmesi ve gövde içi
+kaynak değişikliği negatif kapısı, AST/MIR/MIR-x64/AST-x64/JS/WASM. Aday
+SHA256 `294f2034d985864d4519c6cfc875bb8cacbb1d90061a0522931c8f81d272600d`.
+Bu alt kabul genel iterator/collection lifetime kapanışı değildir.
+Normal iterator regresyonu için aynı adayla `tests/iterators/run_iterator_tests.ps1`
+koşusu **44/44 PASS** vermiştir.
+
+I64/U64 geniş taşıyıcılar için güncel aday:
+
+```powershell
+$env:UXB_NATIVE_RUNTIME_DIR = (Resolve-Path bin).Path
+python tests/r2_numeric_surface/run_tests.py `
+  build/compilers/codex_r2_wasm_radix64_20261206/uxb.exe `
+  reports/r2_wasm_radix64_20261206
+```
+
+Beklenen sonuç **18/18 PASS** (`radix.uxb`, `radix_wide.uxb` ve
+`radix_signed.uxb`, altı motor).
+Aday SHA256 `5762936474df0659e8894a5ea60eb8db47a172f1cad67127c7121b731e17335b`.
+Bu sonuç negatif/taşma sınırlarını veya genel R2/V2 kapanışını tek başına
+kanıtlamaz.
+
+```powershell
+python tests/r2_file_types/run_tests.py --compiler build/compilers/codex_r2_filetypes_v2_20261206/uxb.exe --out build/r2_filetypes_yeni_kosu
+pwsh -NoProfile -ExecutionPolicy Bypass -File tests/run_all_model_tests.ps1 -Uxb build/compilers/codex_r2_filetypes_v2_20261206/uxb.exe -Only r2_file_types
+python tools/maintenance/uxb_acceptance_inventory.py --output reports/r2_guncel_envanter --design-root doc/tasarim/UXB_20261201_TASARIM_FINAL_R2
+```
+
+İlk komutun çıktı klasörü önceden bulunmamalıdır. Test kaynakları
+`tests/r2_file_types/generated/<koşu>/` altında kalır. Koşucu native runtime
+DLL/import-library çiftini `--runtime-dir` ile seçer (varsayılan `bin/`);
+hashlerini ve her gerçek çalışma çıkışını JSON'a kaydeder. Disposable program
+ürünleri iş bitince kimlik kaydıyla kaldırılır; test kaynakları ve ham
+FAIL/PASS kanıtı korunur.
+
+Envanter aracı `--design-root` ile 374 korunmuş R2 kararını kimlik, kaynak
+satırı ve SHA ile çıkarır. Bütün hedef hücreleri UNMEASURED başlar; kayıt
+sayısı çalışan özellik veya tamamlanma yüzdesi değildir. Ortak rol kaynağı
+`src/common/file_type_registry.fbs`; güncel ve tarihsel sözleşme ayrımı
+`docs/UXB_FILE_TYPES_AND_INCLUDE_POLICY.md` içindedir.
+
+## Eğitim başvurusu genişletmesi — 6 Aralık 2026
+
+Önceki eğitim belgesi korunup genişletildi:
+`tekdosyaklsoru/egitim/bulut/KILAVUZ_BULUT_EGITIM.md`. Bekçi seçenekleri,
+RAG hatları, modül/CLI ayrımı, parametre okuma, dil/API kaynakları,
+test koşucuları, yama/geri alma ve Colab'a aktarım burada birlikte açıklanır.
+Bu rehber araç komutlarının tek güncel başvurusudur; aşağıdaki otomatik
+CLI dökümü aktif V4 tools/scripts programlarını da kapsar (`--rag-tools`).
+Arşiv ve vendor kopyaları aktif araç sayılmaz.
+
+```powershell
+# uxb/ içinden; hazır SFT/model dosyalarını değiştirmeyen ek başvuru paketi:
+python tools/maintenance/uxb_cloud_training.py --reference-only --inventory-dir reports/egitim_20261206 --reference-output tekdosyaklsoru/egitim/basvuru
+```
+
+Önce belge indeksi ve dil/araç envanteri yenilenmelidir; tam sıra eğitim
+belgesindedir. `--reference-only` compiler/model çalıştırmaz. Diğer mod
+`--compiler` istemeye devam eder. Çıktı `uxbasic_egitim_basvuru.zip` içinde
+birleşik eğitim metni, API kataloğu, kaynaklı JSONL, SHA manifesti ve açık
+kapsam raporudur. JSONL ham başvurudur; pozitif çalışan kod/SFT etiketi
+taşımaz. Model amaçları taslak; eski tasarım/ölçüm tarihli kayıt olarak
+korunur. `KAPSAM.json` açıklama eksiklerini gizlemez. Paket üretimi GPU
+eğitimi veya RAG indeksinin tam güncelliği değildir.
+
+## RAG ve tek dosya sistemi — günlük işletim
+
+Güncelleme: 2 Kasım 2026. Bu bölüm çalışan yerel düzenin ortak kullanım başvurusudur. Aşağıdaki komutlar PowerShell içindir; bu bölümde yazılmaları onları çalıştırmaz. Dış sağlayıcı komutları ayrıca kullanıcı tarafından çalıştırılır.
+
+### 1. Çalışma klasörleri ve ilk hazırlık
+
+Her yeni PowerShell penceresinde önce bu bloğu çalıştırın. Sonraki örnekler bu değişkenleri kullanır; çalışma dizini UXBc köküdür.
+
+```powershell
+$UxBc = 'C:\Users\mete\Downloads\BasicOyunSource\UXBc_Clean\UXBc'
+$UxB = Join-Path $UxBc 'uxb'
+$V4 = Join-Path $UxBc 'UxbRAG\UXB_HYBRID_RAG_V4_YORUMLU_JSON'
+$Config = Join-Path $V4 'config.core.json'
+$Compiler = Join-Path $UxB 'build\compilers\codex33\uxb.exe'
+$Runtime = Join-Path $UxB 'build\runtime\codex7'
+Set-Location -LiteralPath $UxBc
+$env:PYTHONIOENCODING = 'utf-8'
+```
+
+`codex33/codex7` bu çalışmada kullanılan doğrulanmış adaydır. Yeni aday kabul edildiğinde bu iki yol güncellenir.
+
+| Yer | İşlev |
+|---|---|
+| `$UxB` | Aktif derleyici, kütüphaneler, belgeler ve testler |
+| `$V4` | Çalışan RAG araçları, ayarlar, ajan paketi ve vektör indeksi |
+| `$UxB\tekdosyaklsoru` | Güncel paketler, modül kopyaları, analizler ve eğitim verisi |
+| `$UxB\tekdosyaklsoru\paketler` | Kaynak kodun birleştirilmiş metin dosyaları |
+| `$UxB\tekdosyaklsoru\kutuphane_paketleri` | Kütüphane başına kaynak paketleri, INDEX ve SHA-256 manifestleri |
+| `$UxB\tekdosyaklsoru\harita_master_birlesik.txt` | Analizlerin birleşik raporu; kaynak kod paketinden farklıdır |
+| `$UxB\tekdosyaklsoru\egitim\bulut` | Colab veri ZIP'i, defteri ve geri alınan adaptör |
+| `$V4\ajan_paketi` | `rutinler.tsv`, modül amaçları, özetler ve soru-cevaplar |
+| `$V4\index\chroma_db_core` | Çekirdek vektör veritabanı |
+| `$UxB\reports\knowledge_watch` | Canlı bekçi durumu ve günlükleri |
+| `$UxB\reports\knowledge_20261031` | Bu çalışmanın ölçümleri, ham cevapları ve kabul raporu |
+
+Arşiv klasörleri aktif derleyici girdisi değildir. Güncel olan `tekdosyaklsoru` klasörüdür; aynı adlı eski ZIP'ler ayrı tarihli kopyalardır ve kendiliğinden yenilenmez.
+
+### 2. Günlük en kısa kullanım: Ollama ve RAG
+
+```powershell
+ollama list
+ollama ps
+& "$V4\scripts\02_sor.bat"
+```
+
+`02_sor.bat` ve `34_core_sor.bat` aynı güncel çekirdek profili kullanır. Soru kutusuna örneğin `GenerateX64Code hangi kaynakta tanımlı?` yazılabilir.
+
+Komut satırından tek soru:
+
+```powershell
+python "$V4\tools\uxb_hybrid_ask.py" --config "$Config" --q 'GenerateX64Code hangi kaynakta tanımlı?'
+python "$V4\tools\uxb_hybrid_ask.py" --config "$Config" --q 'MIRX64EmitModule ne yapar? Kısa cevap ve kaynak etiketi ver.'
+```
+
+Yalnız bulunan bağlamı görmek için `--only-context` ekleyin. Bu seçenek cevap modelini çağırmaz; semantik arama yerel embedding modelini kullanabilir. Doğrudan modele, RAG kaynakları eklenmeden soru sormak için `ollama run uxb-coder` kullanılabilir.
+
+Ollama bağlantısı yoksa uygulamayı açın. Uygulama hizmeti çalışmıyorsa ayrı bir pencerede `ollama serve` çalıştırılabilir; bu pencere açık kalır. Çalışan sunucunun yanına ikinci sunucu açılmaz.
+
+Çalışan cevap modeli `uxb-coder`, embedding modeli `nomic-embed-text`tir. `config.core.json` günlük profilidir; `rag_pipeline_config.json` bu ayarlardan üretilen açıklayıcı tarif dosyasıdır. Çalışan araçların ana ayarı `config.core.json` olur.
+
+### 3. Tek dosya klasörünü bütünüyle üretmek/güncellemek
+
+Aynı çıktılara yazan bekçi çalışıyorsa önce aşağıdaki durdurma bölümünü kullanın. Bu komut dış yapay zekâya soru göndermez.
+
+```powershell
+$Kaynaklar = ('src','include','libsx','compiler','native','runtime_ext' | ForEach-Object { Join-Path $UxB $_ }) -join ';'
+$Uzantilar = '.bas,.bi,.fb,.c,.cc,.cpp,.cxx,.fbs,.h,.hh,.hpp,.hxx,.inc,.js,.uxb,.uxmh'
+python "$V4\tools\paketleyici3.py" -s 2048 -B -H -P -d "$Kaynaklar" -e "$Uzantilar" -A -j
+```
+
+`-s 2048`, paket başına 2 MiB (2.097.152 bayt) sınırıdır. `-B` (`--kutuphane-paketleri`), aynı sınırla kütüphaneleri `kutuphane_paketleri/<ad>/` altında ayrıca paketler: libsx wrapper'ları, include/modules bildirimleri ve runtime_ext C/C++ kaynakları aynı kütüphane adı altında bağlanır. Ortak native/runtime kaynakları kendi gruplarında durur. Bunlar analiz için kaynak metin paketleridir; DLL derleme işlemi yapılmaz.
+
+`-H` canlı haritayı yeniler, `-P` ajan paketini kurar; `-A` dokuz analizi ve yerel eğitim JSONL hazırlığını çalıştırır. Paketler diskten geri okunarak kaynakla karşılaştırılır. Önceki uzantı listesinde eksik olan 128 `.hh` başlığı yeni listede kapsanır. 31 Ekim ölçümünde 8192 KB sınırıyla 1063 dosya iki pakete sığmıştı; bu tarihsel ölçümdür. Bütün seçilmiş kaynağı tek metinde istiyorsanız `-s 0` kullanılabilir. Boyut sınırı kaynak paketlerine uygulanır; analiz raporları tam olarak korunur.
+
+Kısa eşdeğer komut: `python "$V4\tools\paketleyici3.py" -s 2048 -B -H -P -A -j`. Varsayılan kök ve uzantılar artık aynı kapsamı içerir. Otomatik bekçi de 2048 KB ve `-B` kullanır; `UXB_TEKDOSYA_KB` günlük zincir ayarı 2048'dir. `-k` verilmediğinde modüller bölünmez; sığmayan bir modül varsa program uyarır ve gereken sınırı bildirir.
+
+Bu kapsam yukarıdaki altı kök ve uzantı listesidir. Birleştirilmiş kaynak metinleri `paketler`, ayrı kaynak metinleri `moduller`, analizler `kod_analiz/analiz/haritalar`, RAG dışa aktarımları `rag`, yerel eğitim dosyaları `egitim` altında bulunur.
+
+### 4. RAG vektör indeksini yenilemek ve durumunu görmek
+
+Kod araması canlı `rg` araması ve sembol/ajan haritasıyla yapılır. Vektörler çekirdek profilde `docs` ve `ai_koordinasyon` belgeleri içindir. Harita/paket üretmek ve vektör indekslemek ayrı işlerdir.
+
+Bekçi durdurulmuşken elle16 yeni parça işlemek:
+
+```powershell
+python "$V4\tools\uxb_chroma_index.py" --config "$Config" --max-chunks 16
+python "$V4\tools\uxb_index_status.py" --config "$Config"
+Get-Content "$V4\index\file_manifest_core.json.progress.json"
+```
+
+Aynı indeks komutunu tekrar çalıştırmak kaldığı yerden sürdürür. Bütün kalan parçaları tek çalıştırmada işlemek için `--max-chunks 0` verilir; CPU'da uzun sürebilir. `scripts\31_core_indexle.bat` de bütçesiz tam artımlı yenileme başlatır. `partial` hata değildir; tam bitiş `complete` olarak kaydedilir. Eski genel belgelerdeki `06_temiz_index.bat` günlük yenileme komutu değildir; günlük akış mevcut indeksi silmeden sürer.
+
+### 5. Bekçiyi başlatma, izleme ve durdurma
+
+Bekçi kaynak değişimini izler; kaynak120 saniye sakinleşince paket/harita/analiz/eğitim verisini yeniler. `--compiler` verilirse yeni kaynak parmak izi için bulut veri paketini de hazırlar. Yeni GPU eğitimi yapmaz, dış sağlayıcı çağırmaz ve başka yapay zekâ oturumu açmaz. Yalnız belge değişikliğinde vektör yenilemesi yapılır; paketleme tetikleyicisi altı kaynak kökünün parmak izidir.
+
+Ön planda çalıştırma:
+
+```powershell
+python "$UxB\tools\maintenance\uxb_knowledge_watch.py" --interval 60 --budget 16 --quiet 120 --compiler "$Compiler"
+```
+
+Tek bakım turu için aynı komuta `--once` eklenebilir. İşletim sistemi kilidi ikinci bekçiyi reddeder; `already running` mesajı mevcut bekçinin açık olduğunu gösterir.
+
+Gizli arka plan penceresiyle başlatmak:
+
+```powershell
+$Zaman = Get-Date -Format 'yyyyMMdd_HHmmss'
+$Log = Join-Path $UxB 'reports\knowledge_watch'
+New-Item -ItemType Directory -Force -Path $Log | Out-Null
+$Watch = Join-Path $UxB 'tools\maintenance\uxb_knowledge_watch.py'
+$Argumanlar = @('-u', ('"'+$Watch+'"'), '--interval','60','--budget','16','--quiet','120','--compiler',('"'+$Compiler+'"'))
+Start-Process -FilePath (Get-Command python).Source -ArgumentList $Argumanlar -WorkingDirectory $UxBc -WindowStyle Hidden -RedirectStandardOutput "$Log\watch_$Zaman.out.log" -RedirectStandardError "$Log\watch_$Zaman.err.log"
+```
+
+Bu başlangıç açık Windows oturumu içindir; bilgisayar yeniden açılınca bu komut tekrar çalıştırılır. Bu belge otomatik açılış görevi kurmaz. Eski6 Ekim rehberindeki OpenClaw/başlangıç bekçisi başka düzendir; onun açılış iddiası bu yerel bekçinin otomatik açıldığı anlamına gelmez.
+
+Durumu görmek:
+
+```powershell
+$StatePath = Join-Path $UxB 'reports\knowledge_watch\state.json'
+Get-Content $StatePath
+Get-Content "$UxB\reports\knowledge_watch\mapping.log" -Tail 15
+Get-Content "$UxB\reports\knowledge_watch\rag.log" -Tail 15
+Get-Content "$UxB\reports\knowledge_watch\cloud.log" -Tail 15 -ErrorAction SilentlyContinue
+```
+
+`heartbeat` UTC'dir; Türkiye saati+3'tür. `mapping` harita üretimi, `cloud_training_data` eğitim paketi hazırlığı, `rag_indexing` vektörleme, `idle` tur tamamlandı, `waiting_for_source_quiet` kaynak sakinleşmesi demektir. `waiting_for_chat_idle`, cevap modeli Ollama'da yüklü olduğu için indekslemenin ertelendiğini gösterir; model varsayılan bekleme süresiyle boşalınca sürer. `failed` durumunda `error` ve ilgili günlük okunur. `cloud_snapshot_stale_files: []` izlenen bulut anlık görüntüsünde bayat dosya bulunmadığını gösterir.
+
+Elle paketleme/indeksleme öncesi bekçiyi, boş turdayken durdurmak:
+
+```powershell
+$Durum = Get-Content $StatePath -Raw | ConvertFrom-Json
+if ($Durum.phase -in @('idle','waiting_for_chat_idle','waiting_for_source_quiet')) {
+    $Bekci = Get-CimInstance Win32_Process -Filter "ProcessId=$($Durum.pid)"
+    if ($Bekci.CommandLine -like '*uxb_knowledge_watch.py*') {
+        Stop-Process -Id $Durum.pid
+    }
+} else {
+    Write-Host 'Bakım turu sürüyor; boş duruma geçince bu bloğu tekrar çalıştırın.'
+}
+```
+
+PID'yi eski rapordan kopyalamayın; güncel `state.json` okunur. Ön plandaki bekçi boşken Ctrl+C ile de durdurulabilir. Elle işler tamamlanınca bekçi yeniden başlatılır.
+
+### 6. Gemini ve diğer sağlayıcılarla haritayı doldurmak
+
+Anahtar ve model ayarları proje dışında `C:\Users\mete\.uxb\api_anahtarlari.env` içindedir. Dosyayı yerelde düzenlemek için:
+
+```powershell
+notepad "$env:USERPROFILE\.uxb\api_anahtarlari.env"
+```
+
+Anahtar içeriklerini rapora veya sohbete kopyalamayın. Araçtaki sağlayıcı adları: `gemini`, `gemini2`, `chatgpt`, `claude`, `kimi`, `groq`, `omniroute`. Bunlar API erişimi kullanır; ilgili hesabın anahtarı, seçilen modeli ve kotası gerekir. Model seçimi `UXB_GEMINI_MODEL`, `UXB_CHATGPT_MODEL` gibi ayarlardadır; araçtaki varsayılan adın sağlayıcıda hâlen kullanılabildiği varsayılmaz.
+
+Gönderim yapmadan kalan işleri saymak:
+
+```powershell
+python "$V4\tools\uxb_harita_doldur.py" --saglayici gemini --is hepsi --dry-run
+```
+
+Gemini'ye en fazla bir modül isteği göndermek:
+
+```powershell
+python "$V4\tools\uxb_harita_doldur.py" --saglayici gemini --is modul --max-istek 1 --max-dakika 5
+python "$V4\tools\uxb_ajan_paketi.py"
+```
+
+Başka sağlayıcı için yalnız `--saglayici` değerini değiştirin. `--is amac` rutin amaçları, `modul` dosya özeti+SSS, `ek` tip/global/karar tablosu amaçları, `hepsi` bunların tamamıdır. `--path-filter 'uxb/src/codegen/x64'` gibi bir filtre kapsamı daraltır. Eksik/güncelliği bozulan önbellek işleri seçilir; uygun iş yoksa istek gönderilmez.
+
+Birden fazla iş için sınırlandırılmış örnek:
+
+```powershell
+python "$V4\tools\uxb_harita_doldur.py" --saglayici gemini --is hepsi --max-istek 10 --max-dakika 10
+```
+
+`--saglayici zincir`, ayar dosyasındaki `UXB_ZINCIR` sırasını izler. Sağlayıcı kota/model/anahtar hatasında sıradakini dener; herkese aynı soruyu sorup karşılaştıran bir komut değildir. `--max-istek 0` çalıştırma sınırını kaldırır; ayar dosyasının günlük sınırı yine geçerlidir. `--max-dakika` döngü sınırıdır, sürmekte olan HTTP isteğini tam o saniyede kesmez.
+
+Harita doldurucu kaynak modüllerin TAM metnini seçilen servise gönderir. Sonuçlar `$V4\ajan_paketi\*_onbellek.jsonl`, kota sayaçları `$V4\logs\kota_*.json` altındadır; açıklamalar model taslağıdır. Ajan paketi yenilenince sonuçlar görünür. Kod analizi/eğitim JSONL'ine de işlensin isteniyorsa3. bölümdeki yerel paketleme tekrar çalıştırılır.
+
+`42_harita_doldur.bat` etkileşimli eski kısayoldur; sınırlandırılmış yukarıdaki komut günlük kullanım için daha açıktır. Yerel bekçi bunu kendiliğinden çalıştırmaz. 31 Ekim çalışmasında yalnız bir Gemini isteği tamamlandı; sürekli dış gönderim kurulmadı.
+
+### 7. Kendi sorunuzu kaynak ekleyerek dış modellere sormak
+
+Bu araç belge/kod incelemesine göre yapılandırılmış Türkçe JSON cevabı üretir. Kaynakta değişiklik yapmaz. Önce bir istek metni oluşturun:
+
+```powershell
+$Zaman = Get-Date -Format 'yyyyMMdd_HHmmss'
+$Danisma = Join-Path $UxB "reports\dis_danis\$Zaman"
+New-Item -ItemType Directory -Force -Path $Danisma | Out-Null
+$Istek = Join-Path $Danisma 'istek.md'
+'Ekli kaynakta MIRX64EmitModule yordamını incele. Görevini özetle; kanıtlanabilen hata veya tutarsızlık varsa dosya:satır ile göster. Kaynakta değişiklik yapma.' | Set-Content -LiteralPath $Istek -Encoding utf8
+python "$UxB\tools\kitap\dis_danis.py" --istek "$Istek" --ek 'src/codegen/x64/mir_x64_codegen.fbs' --saglayici gemini --max-token 1500 --cikti "$Danisma\gemini.json"
+```
+
+`--ek` birden fazla verilebilir; göreli ek yolları `uxb` köküne göredir. İstek/çıktı yollarını yukarıdaki gibi mutlak kullanın. Dosya içerikleri satır numaralarıyla servise gönderilir. `--max-token` çıktı sınırıdır.
+
+Yedek sağlayıcı sırası için `--saglayici 'gemini,chatgpt,claude,kimi'` verilebilir; ilk başarılı cevapta durur. Hepsinden ayrı cevap istiyorsanız:
+
+```powershell
+foreach ($Saglayici in @('gemini','chatgpt','claude','kimi')) {
+    python "$UxB\tools\kitap\dis_danis.py" --istek "$Istek" --ek 'src/codegen/x64/mir_x64_codegen.fbs' --saglayici $Saglayici --max-token 1500 --cikti "$Danisma\$Saglayici.json"
+}
+```
+
+Bu son blok dört sağlayıcıya ayrı istek girişimi yapar; tek sağlayıcı/tek istek komutu değildir. Başarı `durum: CEVAP_VAR`, başarısızlık nedeni `denemeler` alanında görülür. Ortak günlük kotalar harita doldurucuyla paylaşılır. Bu belgede örnek verilmesi sürekli gönderim açmaz.
+
+### 8. Eğitim verisini yenilemek ve Colab'a vermek
+
+Önce kaynaklar değiştiyse3. bölümü çalıştırın; sonra:
+
+```powershell
+python "$UxB\tools\maintenance\uxb_cloud_training.py" --compiler "$Compiler" --report-dir "$UxB\reports\knowledge_watch\cloud_training"
+Get-Content "$UxB\tekdosyaklsoru\egitim\bulut\OZET.json"
+```
+
+Çıktı `$UxB\tekdosyaklsoru\egitim\bulut\egitim_bulut.zip` olur. Bu, GPU eğitimi değil; kaynak izleri, semantik kontroller ve ayrık train/valid kümeleriyle veri hazırlığıdır. 31 Ekim kabulü7695 eğitim/379 doğrulama,1192 program kontrolü/1089 geçer;103 ret veri dışı. Semantik kabul altı motorun çalışma kanıtı değildir.
+
+Colab'a `uxb_egitim_bulut.ipynb` ile güncel `egitim_bulut.zip` verilir; GPU seçilir, hücreler sırayla çalıştırılır. `C:\Users\mete\Downloads\uxb_egitim_bulut.py`, Colab defterinin dışa aktarılmış Python sürümüdür; Windows günlük RAG başlatıcısı değildir. Eğitimden çıkan `uxb_adaptor.zip`, eğitimde kullanılan taban/revizyon ve `training_metrics.json` ile birlikte saklanır. Güncel veri ZIP'i hazırlamak eski adaptörü yeni kaynaklarla yeniden eğitmez.
+
+### 9. Eğitilmiş modelin kaydı ve gerektiğinde yeniden birleştirilmesi
+
+Şu an `uxb-coder` zaten kurulu. Kayıt bilgisini görmek veya mevcut doğrulanmış blobdan aynı tanımı tekrar kaydetmek:
+
+```powershell
+$Adaptor = Join-Path $UxB 'tekdosyaklsoru\egitim\bulut\adaptor_qwen3b_20261019'
+ollama show uxb-coder --modelfile
+# Gerektiğinde; FROM satırındaki doğrulanmış blobun mevcut olması gerekir:
+ollama create uxb-coder -f "$Adaptor\Modelfile"
+```
+
+Mevcut445-adım Qwen2.5-Coder-3B adaptörünü yeniden birleştirmek için aşağıdaki blok kullanılabilir. Bu blok başka tabanlı yeni adaptöre olduğu gibi uygulanmaz; onun taban modeli/revizyonu önce eşleştirilir. Doğrudan LoRA aktarımı kurulu Ollama sürümünde desteklenmediği için birleşik GGUF kullanılır.
+
+```powershell
+$EgitimPython = Join-Path $env:USERPROFILE '.uxb\egitim_venv\Scripts\python.exe'
+$Llama = Join-Path $UxB 'tools\third_party\llama_cpp_b12020'
+$ModelIs = Join-Path $UxB ('build\knowledge_models\'+(Get-Date -Format 'yyyyMMdd_HHmmss'))
+New-Item -ItemType Directory -Force -Path $ModelIs | Out-Null
+& $EgitimPython "$Llama\llama.cpp-b12020\convert_lora_to_gguf.py" --base "$Adaptor\base_config" --outfile "$ModelIs\adapter-f16.gguf" --outtype f16 "$Adaptor"
+if ($LASTEXITCODE -ne 0) { throw 'Adaptör dönüşümü başarısız.' }
+$Taban = Join-Path $env:USERPROFILE '.ollama\models\blobs\sha256-4a188102020e9c9530b687fd6400f775c45e90a0d7baafe65bd0a36963fbb7ba'
+& "$Llama\uxb-export-lora.exe" "$Taban" "$ModelIs\adapter-f16.gguf" "$ModelIs\birlesik-f16.gguf"
+if ($LASTEXITCODE -ne 0) { throw 'Model birleştirme başarısız.' }
+& "$Llama\llama-quantize.exe" --leave-output-tensor --tensor-type 'token_embd.weight=q6_k' "$ModelIs\birlesik-f16.gguf" "$ModelIs\uxb-coder-q8.gguf" Q8_0 2
+if ($LASTEXITCODE -ne 0) { throw 'Model sıkıştırma başarısız.' }
+```
+
+Her aşamanın çıkış kodu0 olmalıdır; hata varsa sonraki komuta geçilmez. Araç ve GGUF/Python ortamı bu bilgisayarda hazırlanmış durumdadır. Bu blok yalnız GGUF üretir; kaydetmek için mevcut `Modelfile` şablonunun bir kopyasında ilk `FROM` satırına yeni GGUF'nin tam yolu yazılır ve `ollama create` ile ayrı bir aday adı kullanılır. Ayrı aday kaydı için:
+
+```powershell
+$Aday = 'uxb-coder-aday-'+(Get-Date -Format 'yyyyMMdd_HHmmss')
+$YeniTanim = Join-Path $ModelIs 'Modelfile'
+$Tanim = @(Get-Content -LiteralPath "$Adaptor\Modelfile" -Encoding utf8)
+$GgufYolu = (Join-Path $ModelIs 'uxb-coder-q8.gguf').Replace('\','/')
+$Tanim[0] = 'FROM "'+$GgufYolu+'"'
+$Tanim | Set-Content -LiteralPath $YeniTanim -Encoding utf8
+ollama create $Aday -f "$YeniTanim"
+if ($LASTEXITCODE -ne 0) { throw 'Ollama aday kaydı başarısız.' }
+python "$UxB\tests\knowledge_pipeline\check_trained_model.py" --model $Aday --compiler "$Compiler" --runtime "$Runtime" --output "$UxB\reports\$Aday"
+```
+
+Özgün modeli ve adaptörü doğrulama bitene kadar koruyun. Dönüşüm birkaç GB geçici alan ve CPU süresi kullanır; kaynak belgelerle modelin gerekli runtime blobu silinmez.
+
+### 10. Kabul testleri, sonuçlar ve diğer belgeler
+
+```powershell
+python -m unittest discover -s "$UxB\tests\knowledge_pipeline" -v
+$Zaman = Get-Date -Format 'yyyyMMdd_HHmmss'
+python "$UxB\tests\knowledge_pipeline\check_trained_model.py" --compiler "$Compiler" --runtime "$Runtime" --output "$UxB\reports\knowledge_model_$Zaman"
+```
+
+İlk komut RAG/bekçi sözleşmelerini test eder; son ölçüm13/13. İkinci komut modelden üç yeni program üretir ve mevcut altı motor koşucusunda çalıştırır; cevaplar, hashler ve süreç sonuçları saklanır. Yeni test kaynakları `uxb/tests/knowledge_pipeline/generated_<çıktı-klasörü-adı>` altındadır. İlk model kabulü12/18: toplama ve işlev tüm motorlarda geçti, döngü tümünde reddedildi. Model çıktısı derlenmeden doğru sayılmaz.
+
+| Belge / kayıt | Konumu ve kapsamı |
+|---|---|
+| Bu güncel ortak rehber | `uxb/docs/SON_DAGITIM_DERLEME_VE_TEST_REHBERI_20260729_TR.md`, bu bölüm |
+| Yapılan işin sonucu | `uxb/reports/knowledge_20261031/SONUC.md` |
+| Sayısal kanıt ve model kimlikleri | Aynı klasörde `acceptance.json`, `model_acceptance`, günlükler |
+| Bulut eğitim rehberi | `uxb/tekdosyaklsoru/egitim/bulut/KILAVUZ_BULUT_EGITIM.md` |
+| Canlı durum | `uxb/reports/knowledge_watch/state.json`; PID değişebilir |
+| Eski ayrıntılı hat rehberi | `UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/HATLAR_VE_MODUL_KULLANIM_KILAVUZU.md` |
+| Ayar alanları | Aynı V4 klasöründe `CONFIG_REHBERI.md` |
+| 6 Ekim tarihli anlatım | Aynı V4 klasöründe `GUNCEL_DURUM_VE_SADE_KILAVUZ_20261006.md`; tarihsel durum ve eski bekçi |
+| Mimari yön bulma | `uxb/.claude/skills/uxb-harita/MIMARI.md` |
+| Ortak karar/iş kayıtları | `uxb/ai_koordinasyon/DURUM.md`, `SORULAR_CEVAPLAR.md`, `KARAR_VE_GOREV_DEFTERI.md` |
+
+Eski günlük zincir kaynağı `UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/eski_surumler/uxb_gunluk_zincir.py`, eski OpenClaw bekçisi `UXB_CONTROL_CENTER_V1_1/UXB_CONTROL_CENTER_V1_1/openclaw_uxb/uxb_harita_sonrasi.ps1` altındadır. Bunlar yukarıdaki yerel bakım bekçisinin başlatma komutu yerine kullanılmaz; tarihsel kaynaklar korunur.
+
+## Kod grafı, anlamsal bellek ve kasa — günlük işletim (GitNexus, OpenViking, Obsidian, Zotero)
+
+Güncelleme: 5 Kasım 2026. Bu bölüm, Claude'un uXBasic üzerinde verimli çalışması için kurulan yerel düzeni anlatır. Hepsi bu bilgisayarda çalışır: belge veya kod dış sağlayıcıya gönderilmez, Zotero veritabanına yazılmaz. Komutlar PowerShell içindir. Bölüm 1'deki `$UxB` değişkeni kullanılır.
+
+| Araç | Ne işe yarar | Nerede | Durum (5 Kasım 2026) |
+|---|---|---|---|
+| GitNexus 1.4.5 | Kod grafı: çağıran/çağrılan (`context`), etki analizi (`impact`), anahtar sözcük sorgusu (`query`) | `$UxB\.gitnexus\`, kayıt `~\.gitnexus` | uxb: 1176 dosya, 12.457 sembol, 32.764 ilişki, commit `6b7436e`; 645 FreeBASIC dosyası ve 7.279 rutin dahil |
+| OpenViking 0.2.6 | Koordinasyon ve tasarım belgelerinde anlamsal arama (`find`) ve tam eşleşme (`grep`) | sunucu `http://localhost:1933`, çalışma alanı `C:\Users\mete\openviking_workspace_uxb` | 551 belge, 5.514 parça, 0 hata |
+| Obsidian kasası | Mete-Beyin notları, kaynak kayıtları, Codex analizleri | `C:\Users\mete\Downloads\mete-beyin` | Zotero aynası 1 kayıt |
+| Zotero köprüsü | Zotero → kasa, salt okunur aktarım | kasada `80-Sistem\Betikler\zotero_bridge.py`, yerel API `127.0.0.1:23119` | 5 Kasım'da çalıştı |
+| Claude Code MCP | GitNexus araçlarını yeni oturumlara bağlar | `claude mcp list` | `gitnexus` ve `ruflo` bağlı; `omniroute` bağlanamıyor (sunucu kapalı, `OMNIROUTE_API_KEY` tanımsız) |
+
+### GitNexus: indeksi doğru yöntemle kurmak
+
+Düz `gitnexus analyze` bu depoda **kullanılmaz**. GitNexus 1.4.5'in FreeBASIC dilbilgisi yoktur; düz çözümleme `.fbs` rutinlerini (7.279) görmez ve ayrıca `uxb\AGENTS.md` ile `uxb\CLAUDE.md` dosyalarını üretip Codex'in yönergelerini değiştirir. Doğru araç `tools\maintenance\uxb_gitnexus_index.mjs`: yerel kaynaktan FreeBASIC rutinlerini, `#include` bağlarını ve sözcüksel çağrı adaylarını (güven 0,8 tek eşleşme / 0,4 belirsiz; BYREF, makro ve dinamik çağrı çözülmez) grafa ekler, ajan yapılandırmasına dokunmaz. Araç mevcut indeksi ezmeyi bilerek reddeder; yenilemek için önce eskisi kenara alınır:
+
+```powershell
+$GN = 'C:\Users\mete\Zotero\chlorellaOS_migrated\chlorellaOS_20260222_221441\tools\ai-stack\gitnexus-runtime\node_modules\gitnexus'
+$Yedek = Join-Path $env:TEMP ('gitnexus_yedek_' + (Get-Date -Format yyyyMMdd_HHmmss))
+New-Item -ItemType Directory -Force $Yedek | Out-Null
+Move-Item "$UxB\.gitnexus\lbug" "$Yedek\lbug"
+Move-Item "$UxB\.gitnexus\meta.json" "$Yedek\meta.json"
+node "$UxB\tools\maintenance\uxb_gitnexus_index.mjs" --runtime $GN
+node "$UxB\tools\maintenance\uxb_gitnexus_index.mjs" --runtime $GN --register-only
+gitnexus status
+```
+
+Yaklaşık 1 dakika sürer. `.gitnexusignore` kapsamı `src`, `compiler`, `libsx`, `runtime_ext` ve `native\uxb_runtime` ile sınırlar; `tools`, `tests`, `xtestx`, `include`, `docs`, `ai_koordinasyon`, `tekdosyaklsoru`, `reports`, `build`, `bin` ve `_retired` kapsam dışıdır (bu yüzden test ve araç dosyaları grafta görünmez, onlar için `rg` kullanılır). Sorgular iki depo kayıtlı olduğundan `-r uxb` ister:
+
+```powershell
+gitnexus context X64EmitDimStmt -r uxb      # çağıranlar, çağrılanlar, süreçler
+gitnexus impact  X64EmitDimStmt -r uxb      # değiştirirsem neyi etkiler, risk düzeyi
+gitnexus query "STRING owner release epilog" -r uxb
+gitnexus status                              # indeks güncel mi (commit karşılaştırır)
+```
+
+`query` anahtar sözcük (BM25) aramasıdır; gömme kapalıdır. `impact` yalnızca sözcüksel çağrıları izler; BYREF ile veya makro içinden yapılan çağrılar görünmeyebilir, sonuç kaynak okumasıyla doğrulanır. Claude Code'a bağlamak için (bir kez, yerel kapsam, yalnızca bu çalışma klasörü):
+
+```powershell
+claude mcp add --scope local gitnexus -- cmd /c gitnexus mcp
+claude mcp list
+```
+
+### OpenViking: yerel anlamsal arama
+
+Yapılandırma `~\.openviking\ov.conf` içindedir: gömme sağlayıcısı yerel Ollama (`http://localhost:11434/v1`), model `all-minilm` (384 boyut). Özgün OpenAI yapılandırmasındaki anahtar `SET_ME` yer tutucusuydu; yapılandırma ve istemci ayarı değiştirilmeden önce `ov.conf.yedek_20261105` ve `ovcli.conf.yedek_20261105` olarak saklandı. Model seçimi ölçüme dayanır (sunucu durmuşken, 20 parça × 600 karakter): `nomic-embed-text` 1,0 parça/sn, `all-minilm` 9,2 parça/sn; CPU'da `nomic` ile 5.514 parça yaklaşık 90 dakika, `all-minilm` ile yaklaşık 10 dakika sürer. Özetleme (VLM) bilerek kapalıdır: `qwen2.5:3b` ile 12 KB'lık tek belge 9,5 dakika sürdü; `ov.conf` içinde `vlm` bölümü yoktur, `.abstract.md` ve `.overview.md` içerikleri boş veya varsayılandır. Arama kalitesi belge içeriğinin gömmesine dayanır; Türkçe için sınırlıdır, kesin terimlerde `grep` veya `uxb_context_index.py` kullanılır.
+
+```powershell
+# Sunucu (ayrı pencerede açık kalır; otomatik başlamaz)
+& 'C:\Users\mete\anaconda3\Scripts\openviking-server.exe' --config "$env:USERPROFILE\.openviking\ov.conf"
+ov health
+ov observer queue                                   # gömme kuyruğu: Pending 0 ise bitti
+ov find '"S-722 DIM STRING tüketicisi"' -n 5        # anlamsal arama
+ov grep -u viking://resources/uxb_ai_koordinasyon -i 'S-722'   # tam eşleşme
+ov tree viking://resources/kasa_uxb_tasarimlar
+```
+
+Eklenen kaynaklar: `uxb_ai_koordinasyon` (`ai_koordinasyon\*.md`), `uxb_docs_tasarim` (`docs\tasarim`), `kasa_uxb_tasarimlar` (kasa `10-Projeler\uxbasic\40-Tasarimlar`), `kasa_uxb_rehber` (`00-Rehber`), `kasa_calisma_kaydi`. Yeni belge eklemek:
+
+```powershell
+ov add-resource "$UxB\ai_koordinasyon" --to viking://resources/uxb_ai_koordinasyon_20261110 --reason=uxb_guncelleme --include "*.md"
+ov wait --timeout 900
+```
+
+Kurallar: `--to` mevcut bir adresi kabul etmez; değişen klasörü yenilemek için yeni adla eklenir veya eski kaynak kullanıcı terminalinden `ov rm -r` ile kaldırılır (Claude oturumlarında silme komutları engellidir). Boşluk içeren değerler, `ov.exe` komut satırını kendisi ayırdığı için `'"iki sözcük"'` biçiminde çift tırnakla verilir; `--reason` için tek sözcük kullanılır. Gömme boyutunu veya modeli değiştirmek çalışma alanını geçersiz kılar (`Dense vector dimension mismatch`); boş bir `storage.workspace` yoluna geçilir. Sunucuyu kapatmak: `Get-Process openviking-server | Stop-Process`. Ollama sürecinin önceliği `BelowNormal` yapıldı, derleme ve testlerin zaman aşımına uğramaması için ağır gömme işleri bu önceliğin altında yürütülür.
+
+### Obsidian kasası ve Zotero
+
+Kasa haritası `KASA-HARITASI.md`, uXBasic girişi `10-Projeler\uxbasic\INDEX.md`, çalışma günlüğü `80-Sistem\CALISMA-KAYDI.md` dosyasındadır. `61-Kaynak-Kayitlari` ve `62-Zotero-Sync` otomatik aynadır, elle veya yapay zekâyla düzenlenmez. Zotero'dan kasaya aktarım salt okunurdur (yalnızca `GET`, yalnızca `127.0.0.1`):
+
+```powershell
+Start-Process 'C:\Program Files\Zotero\zotero.exe'     # açık değilse; yerel API 23119 portunda açılır
+python -I 'C:\Users\mete\Downloads\mete-beyin\80-Sistem\Betikler\zotero_bridge.py'
+Get-Content 'C:\Users\mete\Downloads\mete-beyin\80-Sistem\SENKRONIZASYON-DURUMU.md'
+```
+
+Zotero kapalıysa betik `WinError 10061` ile durur ve son başarılı kopyaları korur. Koleksiyon adı `zotero_bridge.json` içindedir (`Mete-Beyin-Test`, 5 Kasım'da 1 kayıt). Zotero bulut eşitlemesi ve Obsidian Sync bu aktarımla doğrulanmış olmaz.
+
+### Tek dosya klasörü ve bağlam indeksi
+
+`tekdosyaklsoru` görüntüsü 2 Kasım 01:38'e aittir; o tarihten sonra `src` altında 24, `native` altında 2 kaynak dosya değişti. Bekçi (`uxb_knowledge_watch.py`) 5 Kasım'da çalışmıyordu. Kod haritası olarak kullanılırken bu fark akılda tutulur; güncel kaynak için GitNexus (canlı) veya `rg` tercih edilir. Yenilemek isteyen, Codex'in kaynak düzenlemesi durduğunda bölüm 3'ün komutunu çalıştırır. Belge arama için `python tools\maintenance\uxb_context_index.py search "sorgu" --chars 4000`, belge güncellemesinden sonra `... build` kullanılır.
 
 ## 0. Komut penceresi ve `.uxcli` dosyası
 
@@ -182,6 +902,31 @@ normal RemoteSigned çağrısında engellendiği için bu açık seçenek kullan
 
 S-325/S-661–S-663 komut dosyası, S-657/S-658 STRING ve önceki adayların
 ayrıntılı ölçümleri SONUC.md ile current_acceptance.json tarihçesinde korunur.
+
+### Yeni çalışma zamanı dışa aktarımı eklenen aday — derleyici + runtime çifti (S-732)
+
+`native/uxb_runtime/*.cpp` içine yeni dışa aktarım eklenince (S-732:
+`__uxb_rt_exc_info_set/get/get_text`) derleyici ve çalışma zamanı birlikte
+seçilir; `bin/uxb_runtime.dll` ortak kurulumdur ve değiştirilmez. Adım adım:
+
+```powershell
+# 1) derleyici adayı (bin\uxb_<ad>.exe; src değişirken başlatma, fbc dosyaları okurken karışık durum olur)
+.\tools\claude\uxb_build.ps1 -Name claude_s732e
+# 2) eşleşen çalışma zamanı (yalnız build\runtime\<ad>\ altına, yayımlamaz)
+powershell -NoProfile -File native\uxb_runtime\build_runtime_dll.ps1 -Variant auto -OutputDirectory build\runtime\claude14 -SkipPublish
+# 3) paket: taze --output dizini ver (var olan dizin eski summary.json'u korur)
+python -I tests\turkce_ad\run_tests.py --uxb bin\uxb_claude_s732e.exe --test-root tests\catch_ozel_degisken --output reports\catch_ozel_degisken_claude_s732e --native-runtime-dir build\runtime\claude14 --jobs 4 --timeout 300
+# 4) genel model paketleri aynı çifti ortam değişkeniyle görür
+$env:UXB_NATIVE_RUNTIME_DIR = (Resolve-Path build\runtime\claude14).Path
+.\tests\run_all_model_tests.ps1 -Uxb .\bin\uxb_claude_s732e.exe -Only task_model,task_native,task_sync,exceptions_cross,js_exceptions -ReportPath build\claude_reports\s732e.md
+```
+
+Tuzak: `UXB_NATIVE_RUNTIME_DIR` olmadan görev paketleri (task_model/task_native/
+task_sync) varsayılan `bin\uxb_runtime.dll` ile derlenir; bu DLL görev
+çalışma zamanı dışa aktarımlarından yoksundur, paket derlemede düşer ve bu bir
+gerileme değil ortam hatasıdır (S-732'nin ilk regresyonu bu yüzden geçersizdi).
+CATCH ayrıntı alanlarının (`__ERR_*`) tek tablosu `src/mir/mir_exc_fields.fbs`,
+altı motorun paritesi `tests/catch_ozel_degisken` paketindedir.
 Bu rehberde eski aday yolunu güncel varsayılan gibi kullanmayın. Native DLL
 paket sözleşmesi için yukarıdaki mevcut StageRuntimeOnly aracını kullanın;
 senkron ret testi gerçek worker kabulünün yerine geçmez.
@@ -395,7 +1140,7 @@ Derleme alt süreci yerel UXB-Common.ps1 imzası nedeniyle staging aşamasında 
 <!-- UXB_TOOL_CATALOG_BEGIN -->
 ## Kaynaktan çıkarılan betik ve CLI dökümü
 
-582 betiğin tam içeriği okunarak Python/PowerShell sözdiziminden çıkarıldı. Bu döküm çalıştırma başarısı değildir. Ayrıntılı kaynak kimlikleri: `reports/acceptance_inventory/tools.json`.
+716 betiğin tam içeriği okunarak Python/PowerShell sözdiziminden çıkarıldı. Bu döküm çalıştırma başarısı değildir. Ayrıntılı kaynak kimlikleri: `reports/egitim_20261206/tools.json`.
 
 Python satırlarında seçenek adları, varsayılanlar, zorunluluk ve choices kaynak ifadeleriyle; PowerShell satırlarında gerçek parametre bildirimleriyle gösterilir. BAT/CMD `%*` seçenekleri çağırdığı araca iletir. Dinamik seçenekler ve alt araçlar ayrıca okunmalıdır.
 
@@ -948,8 +1693,8 @@ YAMA: host compiler build is x64-only by default. Set UXB_BUILD_X86=1 to opt in.
 [switch]$StageRuntimeOnly
 [string[]]$HostLibraries = @('uxgsl.dll','uxraylib.dll','uxsdl3.dll','uxcapi.dll')
 ```
-Rutinler: Resolve-UxbRoot, Get-PeMachine, Invoke-FbcBuild, Copy-InterpreterBridge.
-Çağrı/yol başvuruları: /msys64/ucrt64/bin/objdump.exe, Files/CodeBlocks/MinGW/bin/objdump.exe, UXB-Common.ps1, bin/uxb_x86.exe, bin/win64/objdump.exe, bin\uxb.exe, fbc32.exe, fbc64.exe, objdump.exe, uxb.exe, uxb_x64.new.exe, uxb_x86.exe, uxb_x86.new.exe.
+Rutinler: Resolve-UxbRoot, Assert-UxbGeneratedRuntimeSource, Get-PeMachine, Invoke-FbcBuild, Copy-InterpreterBridge.
+Çağrı/yol başvuruları: /msys64/ucrt64/bin/objdump.exe, Files/CodeBlocks/MinGW/bin/objdump.exe, UXB-Common.ps1, bin/uxb_x86.exe, bin/win64/objdump.exe, bin\uxb.exe, fbc32.exe, fbc64.exe, objdump.exe, tools/js_runtime/generate_js_runtime_fbs.py, tools/maintenance/uxb_embed_guard.py, tools/maintenance/uxb_wasm_value_runtime.py, uxb.exe, uxb_x64.new.exe, uxb_x86.exe, uxb_x86.new.exe.
 
 ### `compiler/scripts/build_uxjsruntime.ps1`
 
@@ -2716,6 +3461,56 @@ Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
 Rutinler: walk, load_nodes, norm, main.
 Çağrı/yol başvuruları: run_yama2_task_tests.bat, tools/tests/check_yama2_task_ast_json.py.
 
+### `tests/claude_val_ref_20261117/js/build_p0p1a.py`
+
+kaynaklari uretilmis .fbs'ten geri kur (kaynak dosyalar S-737'yi kaybetmisti)
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: /.exe.
+
+### `tests/claude_val_ref_20261117/js/build_p1b.py`
+
+1 lexer: NAN / INF tirnaksiz anahtar kelime (TRUE/FALSE gibi) 2 parser: NAN -> VAL(""), INF -> VAL("1e999"); tip F64, alti motorda yeni runtime gerekmez
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: yok.
+
+### `tests/claude_val_ref_20261117/js/extract_val.py`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: yok.
+
+### `tests/claude_val_ref_20261117/js/gen_inputs.py`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: yok.
+
+### `tests/claude_val_ref_20261117/js/lib.py`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: read, write, edit, rev_embed, gen_js, gen_wasm.
+Çağrı/yol başvuruları: /tools/js_runtime/generate_js_runtime_fbs.py, /tools/maintenance/uxb_wasm_value_runtime.py, spec.loader.exe, sys.exe.
+
 ### `tests/cli_flags/run_cli_flag_tests.ps1`
 
 CLI bayrak/fiil testleri (Mete'nin CLI denetim programinin ilk parcasi): her durum uxb'yi verilen argumanlarla calistirir; cikis kodu ve (birlesik stdout+stderr icinde) beklenen metin denetlenir. Sonsuz donguler zaman asimiyla kesilir. Kendi build klasorlerini gecici bir --out-root'a yonlendir (sarmalayici .cmd zaten yapiyorsa ekleme)
@@ -2727,6 +3522,17 @@ CLI bayrak/fiil testleri (Mete'nin CLI denetim programinin ilk parcasi): her dur
 ```
 Rutinler: Invoke-Uxb.
 Çağrı/yol başvuruları: .\bin\uxb.exe, \.cmd.
+
+### `tests/cli_mir_semantic/historical/run_tests_pre_case_normalization.py`
+
+S-024: typed MIR verification must include the semantic gate on every CLI alias.
+
+```text
+parser.add_argument('--uxb', required=True)
+parser.add_argument('--output', required=True)
+```
+Rutinler: main.
+Çağrı/yol başvuruları: yok.
 
 ### `tests/cli_mir_semantic/run_cli_mir_semantic_tests.ps1`
 
@@ -3359,6 +4165,17 @@ Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
 Rutinler: üst düzey komutlar.
 Çağrı/yol başvuruları: .\bin\uxb.exe.
 
+### `tests/diagnostics/run_json_control_byte_tests.py`
+
+Run real interpreter programs; require strict, lossless JSON control-byte reports.
+
+```text
+ap.add_argument('--uxb', required=True)
+ap.add_argument('--output', required=True)
+```
+Rutinler: main, check.
+Çağrı/yol başvuruları: yok.
+
 ### `tests/diagnostics/run_parenless_call_tests.ps1`
 
 Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
@@ -3368,6 +4185,17 @@ Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
 ```
 Rutinler: üst düzey komutlar.
 Çağrı/yol başvuruları: .\bin\uxb.exe.
+
+### `tests/diagnostics/run_report_lifecycle_tests.py`
+
+Do failed invocations replace stale PASS reports without claiming execution success?
+
+```text
+parser.add_argument('--uxb', required=True)
+parser.add_argument('--output', required=True)
+```
+Rutinler: main, check, invoke.
+Çağrı/yol başvuruları: yok.
 
 ### `tests/diagnostics/run_s219_rotate_width_tests.ps1`
 
@@ -3578,6 +4406,31 @@ S-548 / S-549: FREEFILE ve FILE_HANDLE. Her program AST, MIR, native x64 (bld), 
 ```
 Rutinler: Norm, Kos, Motor.
 Çağrı/yol başvuruları: .\bin\uxb.exe, m.exe, tools\wabt\bin\wat2wasm.exe.
+
+### `tests/each_typed_20261116/audit_rejection_json.py`
+
+Audit the existing 78 captured rejections without invoking a compiler.  Terminal JSON, sidecar JSON and source-program oracles are independent inputs. This does not certify positive language support or diagnostic-code specificity.
+
+```text
+parser.add_argument('--results', required=True, type=Path)
+parser.add_argument('--source-oracles', required=True, type=Path)
+parser.add_argument('--compiler-sha256', required=True)
+parser.add_argument('--out', required=True, type=Path)
+```
+Rutinler: digest, json_stream, signature, audit_row, main.
+Çağrı/yol başvuruları: yok.
+
+### `tests/each_typed_20261116/run_assignment_rejections.py`
+
+Measure EACH assignment rejection and structured diagnostics in six frontends.  Reuses the six-engine runner's bounded subprocess/hash helpers. Rejection is never recorded as positive feature support. Inputs and raw JSON are preserved.
+
+```text
+parser.add_argument('--compiler', required=True, type=Path)
+parser.add_argument('--manifest', required=True, nargs='+', type=Path)
+parser.add_argument('--out', required=True, type=Path)
+```
+Rutinler: main.
+Çağrı/yol başvuruları: spec.loader.exe, tests/support/run_six_engine_parity.py, tools/wabt/bin/wat2wasm.exe.
 
 ### `tests/ecosystem/run_ecosystem_hardening.ps1`
 
@@ -3871,6 +4724,39 @@ S-038 iterator sozlesmesi (FOR EACH / DO EACH: LIST, SET, DICT, dizi): her test 
 Rutinler: Norm.
 Çağrı/yol başvuruları: .\bin\uxb.exe.
 
+### `tests/knowledge_pipeline/check_trained_model.py`
+
+Exercise local trained coder; reuse the six-engine acceptance runner.
+
+```text
+parser.add_argument('--model', default='uxb-coder')
+parser.add_argument('--compiler', type=Path, required=True)
+parser.add_argument('--runtime', type=Path, required=True)
+parser.add_argument('--output', type=Path, required=True)
+```
+Rutinler: main.
+Çağrı/yol başvuruları: sys.exe, tests/turkce_ad/run_tests.py.
+
+### `tests/knowledge_pipeline/test_agent_purpose_cache.py`
+
+Legacy/night-review cache interoperability; no provider or model is run.
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: record, test_old_and_new_producer_schemas_remain_drafts, test_malformed_and_uncertain_records_are_not_success, test_valid_flag_is_not_truthy_text, test_unknown_runtime_label_is_not_uncertain_model_answer, test_body_identity_and_full_file_hash_remain_required, test_agent_pack_reports_invalid_record_and_writes_both_schemas.
+Çağrı/yol başvuruları: UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/uxb_ajan_paketi.py, spec.loader.exe, uxb_ajan_paketi.py.
+
+### `tests/knowledge_pipeline/test_cloud_current_references.py`
+
+Current report provenance and real grouped splits, using a tiny isolated corpus.
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: temporary, put, reference_fixture, test_reference_archive_preserves_sft_and_verifies_payloads, test_reference_export_rejects_stale_index, test_reference_export_cannot_overwrite_existing_sft_directory, test_reference_snapshot_reports_concurrent_edit_with_original_hash, test_only_named_documents_enter_as_unverified_dated_references, test_empty_secret_and_overlong_or_unfilled_sections_are_excluded, test_changed_snapshot_is_rejected_without_relabelling_it, prepare_build, validation_answer, test_real_split_keeps_duplicate_reference_response_in_one_group, test_edit_after_reference_read_stops_publication, concurrent_edit, change_after_read.
+Çağrı/yol başvuruları: db.exe, not_an_executable.exe, spec.loader.exe, tools/maintenance/uxb_cloud_training.py.
+
 ### `tests/knowledge_pipeline/test_hybrid_contract.py`
 
 Failure and context-budget contracts; no model quality is inferred here.
@@ -3878,7 +4764,7 @@ Failure and context-budget contracts; no model quality is inferred here.
 ```text
 Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
 ```
-Rutinler: test_definition_location_uses_body_not_forward_declaration, test_behavior_question_keeps_normal_answer_route, test_instructions_survive_large_evidence, test_backend_path_beats_parse_state_hint, test_chat_failure_and_empty_answer_are_not_success.
+Rutinler: test_definition_location_uses_body_not_forward_declaration, test_behavior_question_keeps_normal_answer_route, test_instructions_survive_large_evidence, test_large_routing_plan_cannot_displace_live_evidence, test_priority_context_preserves_original_citation_rank, test_backend_path_beats_parse_state_hint, test_chat_failure_and_empty_answer_are_not_success.
 Çağrı/yol başvuruları: yok.
 
 ### `tests/knowledge_pipeline/test_index_resume.py`
@@ -3888,8 +4774,28 @@ Fault-injection tests for index durability, using an isolated in-memory store.
 ```text
 Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
 ```
-Rutinler: __init__, get, upsert, delete, test_failure_preserves_old_vectors_and_manifest, test_budget_resume_embeds_each_new_chunk_only_once, scenario.
+Rutinler: __init__, get, upsert, delete, test_bounded_refresh_reaches_priority_document_without_dropping_others, test_failure_preserves_old_vectors_and_manifest, test_budget_resume_embeds_each_new_chunk_only_once, scenario, chunks.
 Çağrı/yol başvuruları: yok.
+
+### `tests/knowledge_pipeline/test_night_knowledge.py`
+
+Boundaries for unattended documentation generation (no provider requests).
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: test_deadline_rolls_to_next_morning, test_paid_attempt_cap_falls_back_to_local, test_cooldown, test_chunk_source_ranges, test_credentials_redacted, test_incomplete_answers_rejected.
+Çağrı/yol başvuruları: spec.loader.exe, tools/maintenance/uxb_night_knowledge.py.
+
+### `tests/knowledge_pipeline/test_source_packages.py`
+
+Byte budgets and complete library source packages; no models or compilers run.
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: load, temporary, put, test_library_grouping_preserves_every_source_and_byte_budget, test_non_utf8_source_is_rejected_instead_of_changed, test_full_source_map_includes_cpp_hh_headers, test_requested_analysis_cannot_be_silently_skipped, test_background_refresh_keeps_two_mib_libraries_and_header_coverage.
+Çağrı/yol başvuruları: Moduller/paketleyici31.py, spec.loader.exe, uxb/tools/maintenance/uxb_knowledge_watch.py, uxb_map_system.py.
 
 ### `tests/knowledge_pipeline/test_symbol_query.py`
 
@@ -3900,6 +4806,26 @@ Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
 ```
 Rutinler: test_camel_case_symbol_precedes_slot_expansion.
 Çağrı/yol başvuruları: yok.
+
+### `tests/knowledge_pipeline/test_watch_disk_safety.py`
+
+Disk scarcity must block writers without certifying skipped source work.
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: cycle_fixture, test_skip_mapping_cannot_certify_a_recent_summary_or_run_cloud, test_mapping_shortage_preserves_old_identity_but_smaller_index_can_run, test_explicit_cloud_skip_keeps_old_training_snapshot_with_current_mapping, test_cloud_shortage_never_advances_cloud_source, test_disk_is_rechecked_between_jobs_before_index_writes, test_configured_chroma_volume_is_probed, test_failed_space_probe_blocks_writers_instead_of_assuming_free_space, test_low_space_skip_does_not_mark_missing_mapping_complete, test_cli_negative_disk_limit_is_rejected_before_lock_or_state, test_cli_forwards_skips_and_explicit_byte_budgets.
+Çağrı/yol başvuruları: SPEC.loader.exe, old-compiler.exe, tools/maintenance/uxb_knowledge_watch.py.
+
+### `tests/knowledge_pipeline/test_watch_state.py`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: isolated_cloud_cycle, test_matching_compiler_pin_runs_cloud_and_rag, test_binary_pin_mismatch_blocks_cloud_but_rag_continues, test_unreadable_pinned_compiler_blocks_cloud_but_rag_continues, test_source_pin_mismatch_allows_mapping_and_selected_rag_python, test_unpinned_compiler_keeps_legacy_behavior_and_is_explicit, test_source_change_during_cloud_does_not_advance_certified_source, test_binary_change_during_cloud_does_not_advance_certified_source, test_cli_rejects_incomplete_or_invalid_pins_before_locking, test_cli_accepts_complete_pins_and_normalizes_hex_case, test_rag_step_uses_selected_python, test_cli_uses_configured_rag_python_without_changing_compiler, test_cli_resolves_compiler_before_child_workdir_changes, test_process_lock_excludes_second_watcher_and_releases_on_close, test_empty_and_interrupted_state_can_restart, test_failed_atomic_replace_keeps_last_valid_state, test_index_yields_only_to_the_configured_answer_model, child.
+Çağrı/yol başvuruları: SPEC.loader.exe, compiler.exe, s.loader.exe, sys.exe, tools/maintenance/uxb_knowledge_watch.py.
 
 ### `tests/kv_kapanis/run_kv_kapanis_tests.ps1`
 
@@ -4198,12 +5124,59 @@ parser.add_argument('--out', type=Path)
 Rutinler: fail, assert_type, static_gate, validate_source, validate_runtime_json, run_compiler, main.
 Çağrı/yol başvuruları: yok.
 
+### `tests/native/ffi_contract/p13c_20261118/build_pair.py`
+
+Build an isolated normal/probe bridge pair; never deploy to bin or dist.
+
+```text
+p.add_argument('--out', type=Path, required=True)
+p.add_argument('--source-sha256', required=True)
+p.add_argument('--header-sha256', required=True)
+```
+Rutinler: main, save.
+Çağrı/yol başvuruları: /msys64/ucrt64/bin/gcc.exe, objdump.exe, spec.loader.exe, tests/support/run_six_engine_parity.py.
+
+### `tests/native/ffi_contract/p13c_20261118/historical/run_overlap_baseline.py`
+
+Windows-only P13-c child-process overlap probe. Preparation is not acceptance.  Build test DLL separately with --build-target --out UNIQUE_DIRECTORY; this never builds uxffi. Run with --ffi EXACT_DLL --target TEST_DLL --out UNIQUE_DIRECTORY. Exit 0 means all measured cases passed, 1 an observed violation, 2 setup error, 3 an allocator-lifetime observation that cannot certify a deferred-free lease.
+
+```text
+parser.add_argument('--ffi', type=Path)
+parser.add_argument('--target', type=Path)
+parser.add_argument('--out', type=Path, required=True)
+parser.add_argument('--build-target', action='store_true')
+parser.add_argument('--gcc', type=Path)
+parser.add_argument('--case', choices=['quiescent', 'release_owned', 'shutdown'])
+parser.add_argument('--child-result', type=Path)
+```
+Rutinler: digest, write, child, main, mark, call, require_call, finish, invoke_worker, mutation_worker.
+Çağrı/yol başvuruları: /msys64/ucrt64/bin/gcc.exe, /msys64/ucrt64/bin/x86_64-w64-mingw32-gcc.exe, sys.exe.
+
+### `tests/native/ffi_contract/p13c_20261118/run_overlap.py`
+
+Windows-only P13-c child-process overlap probe. Preparation is not acceptance.  Build test DLL separately with --build-target --out UNIQUE_DIRECTORY; this never builds uxffi. Run with --ffi EXACT_DLL --target TEST_DLL --out UNIQUE_DIRECTORY. Exit 0 means all measured cases passed, 1 an observed violation, 2 setup error, 3 an allocator-lifetime observation that cannot certify a deferred-free lease.
+
+```text
+parser.add_argument('--ffi', type=Path)
+parser.add_argument('--target', type=Path)
+parser.add_argument('--out', type=Path, required=True)
+parser.add_argument('--build-target', action='store_true')
+parser.add_argument('--gcc', type=Path)
+parser.add_argument('--case', choices=['quiescent', 'release_owned', 'shutdown', 'validation_errors', 'reentrant', 'closing_result'])
+parser.add_argument('--require-probes', action='store_true', help='Require paired test-only DLL lease/retired/owned counters; normal ABI unchanged')
+parser.add_argument('--child-result', type=Path)
+```
+Rutinler: digest, write, child, main, mark, call, require_call, finish, snapshot_probes, probes_empty, invoke_worker, mutation_worker, close_before_result, callback_body.
+Çağrı/yol başvuruları: /msys64/ucrt64/bin/gcc.exe, /msys64/ucrt64/bin/x86_64-w64-mingw32-gcc.exe, sys.exe.
+
 ### `tests/native/ffi_contract/test_uxffi_contract.py`
 
 !/usr/bin/env python3
 
 ```text
 ap.add_argument('--root', default='.')
+ap.add_argument('--dll', type=Path, help='Isolated candidate bridge; default stays bin/uxffi.dll')
+ap.add_argument('--target', type=Path, help='Isolated compiled contract fixture DLL')
 ```
 Rutinler: main, call.
 Çağrı/yol başvuruları: yok.
@@ -4230,6 +5203,19 @@ parser.add_argument('--null-slot-probe', action='store_true', help='Internal chi
 ```
 Rutinler: api, check.
 Çağrı/yol başvuruları: sys.exe.
+
+### `tests/native_nul/check_ownership_failure.py`
+
+Exercise production STRING store with real C++ allocation failures.  The baseline is read from Git without changing production source. Generated C++ stays under tests; binaries stay in the explicitly selected build directory.
+
+```text
+parser.add_argument('--gxx', default='C:/msys64/ucrt64/bin/g++.exe')
+parser.add_argument('--build-dir', default='build/runtime/codex8')
+parser.add_argument('--output', default='reports/bss17_s030/allocation_failure_final.json')
+parser.add_argument('--baseline-ref', default='HEAD')
+```
+Rutinler: main.
+Çağrı/yol başvuruları: yok.
 
 ### `tests/native_nul/run_native_nul_tests.ps1`
 
@@ -4360,6 +5346,103 @@ parser.add_argument('--quick', action='store_true')
 Rutinler: norm, main, execute_case, run.
 Çağrı/yol başvuruları: tools/wabt/bin/wat2wasm.exe.
 
+### `tests/p13a_cfg_20261118/run_lightweight.py`
+
+Execute byte-exact compiler helper fragments on the existing graph cases.
+
+```text
+p.add_argument('--out', type=Path, required=True)
+p.add_argument('--helper-sha256', required=True)
+```
+Rutinler: main, extract.
+Çağrı/yol başvuruları: spec.loader.exe, tests/support/run_six_engine_parity.py, tools/FreeBASIC-1.10.1-win64/fbc64.exe, unit.exe.
+
+### `tests/p13a_cfg_20261118/run_unit.py`
+
+Compile and run the helper unit from an immutable materialized source snapshot.
+
+```text
+p.add_argument('--snapshot-dir', type=Path, required=True)
+```
+Rutinler: main, save, drift.
+Çağrı/yol başvuruları: driver.exe, spec.loader.exe, tests/support/run_six_engine_parity.py, tools/FreeBASIC-1.10.1-win64/fbc64.exe.
+
+### `tests/p13a_expanded_20261118/build_host.py`
+
+Build the existing private MIR mutation driver against a pinned source tree.
+
+```text
+p.add_argument('--candidate-dir', required=True, type=Path)
+p.add_argument('--out', required=True, type=Path)
+p.add_argument('--driver', type=Path, default=ROOT / 'tests/p13a_stmtseq_20261117/driver.bas', help='Existing test-only same-translation-unit driver under tests/')
+```
+Rutinler: main, drift.
+Çağrı/yol başvuruları: driver.exe, spec.loader.exe, tests/support/run_six_engine_parity.py, tools/FreeBASIC-1.10.1-win64/fbc64.exe.
+
+### `tests/p13a_expanded_20261118/run_frozen_driver.py`
+
+Run fresh MIR variants with an explicitly pinned test-only host executable.  This measures that host's frozen compiler implementation, never the live tree. No compiler, runtime or production input is built or changed here.
+
+```text
+p.add_argument('--driver', required=True, type=Path)
+p.add_argument('--driver-sha256', required=True)
+p.add_argument('--provenance', required=True, type=Path)
+p.add_argument('--provenance-sha256', required=True)
+p.add_argument('--source', required=True, type=Path)
+p.add_argument('--expected', required=True, type=Path)
+p.add_argument('--out', required=True, type=Path)
+```
+Rutinler: main, save, stage.
+Çağrı/yol başvuruları: program.exe, spec.loader.exe, tests/p13a_stmtseq_20261117/run_targeted_attempt2.py, tests/support/run_six_engine_parity.py.
+
+### `tests/p13a_stmtseq_20261117/historical/run_targeted_attempt1.py`
+
+One isolated P13-a native metadata-boundary test; stop on first real error.  Production source, public CLI/importers, existing fixtures and candidate binaries are read-only inputs. The host driver is a separate test program, not a published compiler. No full suite or runtime rebuild is performed.
+
+```text
+parser.add_argument('--out', required=True, type=Path)
+parser.add_argument('--evidence', required=True, type=Path)
+```
+Rutinler: digest, strip_stmtseq, metadata, main, save, run_stage.
+Çağrı/yol başvuruları: build/compilers/codex_cl01_mirbuiltin_20261117/uxb.exe, driver.exe, fbc64.exe, program.exe, spec.loader.exe, tests/support/run_six_engine_parity.py.
+
+### `tests/p13a_stmtseq_20261117/historical/run_targeted_preparation_snapshot.py`
+
+One isolated P13-a native metadata-boundary test; stop on first real error.  Production source, public CLI/importers, existing fixtures and candidate binaries are read-only inputs. The host driver is a separate test program, not a published compiler. No full suite or runtime rebuild is performed.
+
+```text
+parser.add_argument('--out', required=True, type=Path)
+parser.add_argument('--evidence', required=True, type=Path)
+parser.add_argument('--source-snapshot', type=Path, help='Explicit live-source snapshot for a new backend patch')
+parser.add_argument('--source-snapshot-sha256', help='Required SHA256 pin for the explicit source snapshot')
+```
+Rutinler: digest, strip_stmtseq, metadata, main, save, run_stage.
+Çağrı/yol başvuruları: build/compilers/codex_cl01_mirbuiltin_20261117/uxb.exe, driver.exe, fbc64.exe, program.exe, spec.loader.exe, tests/support/run_six_engine_parity.py.
+
+### `tests/p13a_stmtseq_20261117/run_targeted.py`
+
+One isolated P13-a native metadata-boundary test; stop on first real error.  Production source, public CLI/importers, existing fixtures and candidate binaries are read-only inputs. The host driver is a separate test program, not a published compiler. No full suite or runtime rebuild is performed.
+
+```text
+parser.add_argument('--out', required=True, type=Path)
+parser.add_argument('--evidence', required=True, type=Path)
+```
+Rutinler: digest, strip_stmtseq, metadata, main, save, run_stage.
+Çağrı/yol başvuruları: build/compilers/codex_cl01_mirbuiltin_20261117/uxb.exe, driver.exe, fbc64.exe, program.exe, spec.loader.exe, tests/support/run_six_engine_parity.py.
+
+### `tests/p13a_stmtseq_20261117/run_targeted_attempt2.py`
+
+One isolated P13-a native metadata-boundary test; stop on first real error.  Production source, public CLI/importers, existing fixtures and candidate binaries are read-only inputs. The host driver is a separate test program, not a published compiler. No full suite or runtime rebuild is performed.
+
+```text
+parser.add_argument('--out', required=True, type=Path)
+parser.add_argument('--evidence', required=True, type=Path)
+parser.add_argument('--source-snapshot', type=Path, help='Explicit live-source snapshot for a new backend patch')
+parser.add_argument('--source-snapshot-sha256', help='Required SHA256 pin for the explicit source snapshot')
+```
+Rutinler: digest, strip_stmtseq, metadata, main, save, run_stage.
+Çağrı/yol başvuruları: build/compilers/codex_cl01_mirbuiltin_20261117/uxb.exe, driver.exe, fbc64.exe, program.exe, spec.loader.exe, tests/support/run_six_engine_parity.py.
+
 ### `tests/preprocessor_effects/run_effects.py`
 
 Preprocessor directive effects: every directive that used to be "recorded only" (S-672) must change something observable.  Each case writes a program (plus helper files) into a private scratch directory, runs the compiler on it and checks the effect: text on the terminal, the expanded source, the preprocess-result JSON, or files the compiler wrote below the output root. A directive without an effect cannot pass here. Cases are grouped by the stage the effect happens in:   P  preprocessing time (`lex` verb): diagnostics, source rewriting, templates, sections, path aliases, limits   E  package output time (`jsw --emit-browser`): assets, manifest, shell, JSON/Markdown/WAT files, export tables
@@ -4442,6 +5525,51 @@ S-156: END semantigi -- dort motorlu karsilastirma task_model kosucusuyla ayni (
 Rutinler: üst düzey komutlar.
 Çağrı/yol başvuruları: ..\task_model\run_task_model_tests.ps1, .\bin\uxb.exe.
 
+### `tests/r2_file_types/run_r2_file_type_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[string]$Uxb='.\bin\uxb.exe'
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: .\bin\uxb.exe, \.exe, run_tests.py.
+
+### `tests/r2_file_types/run_tests.py`
+
+R2 file roles: actual six-engine execution, negative admission and output writers.  Fixtures stay under tests; each invocation uses a fresh build directory. JSON contains raw commands, exits, output, hashes and exact oracles. Header body policy/source-kind/migration are separate gates, not inferred from this suite.
+
+```text
+ap.add_argument('--compiler', type=Path, required=True)
+ap.add_argument('--out', type=Path, required=True)
+ap.add_argument('--timeout', type=int, default=90)
+ap.add_argument('--runtime-dir', type=Path, default=ROOT / 'bin')
+```
+Rutinler: main, save, write, tag, check.
+Çağrı/yol başvuruları: spec.loader.exe, sys.exe, tests/support/run_six_engine_parity.py.
+
+### `tests/r2_header_policy/run_header_policy_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[string]$Uxb='.\bin\uxb.exe'
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: .\bin\uxb.exe, \.exe, run_tests.py.
+
+### `tests/r2_header_policy/run_tests.py`
+
+S-492: real header declarations, rejected bodies, and measured source origins.
+
+```text
+ap.add_argument('--compiler', type=Path, required=True)
+ap.add_argument('--out', type=Path, required=True)
+ap.add_argument('--runtime-dir', type=Path, default=Path(os.environ.get('UXB_NATIVE_RUNTIME_DIR', ROOT / 'bin')))
+```
+Rutinler: main, save, write, add, program.
+Çağrı/yol başvuruları: spec.loader.exe, sys.exe, tests/support/run_six_engine_parity.py.
+
 ### `tests/routine_scope/run_routine_scope_tests.ps1`
 
 S-167 (BYREF takma ad) + S-168 (rutin yereli/parametresi globali golgeler): dort motorlu karsilastirma task_model kosucusuyla ayni (expected\_engines.txt, teste ozel expected\<ad>.engines.txt).
@@ -4464,7 +5592,41 @@ Yalnız belirli paketleri koşmak için: -Only oop_parity,iterators Selected pac
 [switch]$KeepBuildFolders
 ```
 Rutinler: üst düzey komutlar.
-Çağrı/yol başvuruları: .\bin\uxb.exe, tests\abi_model\run_abi_model_tests.ps1, tests\array_bounds\run_array_bounds_tests.ps1, tests\array_params\run_array_param_tests.ps1, tests\cli_flags\run_cli_flag_tests.ps1, tests\cli_mir_semantic\run_cli_mir_semantic_tests.ps1, tests\cli_mir_semantic\run_web_report_tests.ps1, tests\compiler_consolidation\run_consolidation_tests.ps1, tests\const_scope\run_const_scope_tests.ps1, tests\declare_siki\run_declare_siki_tests.ps1, tests\diagnostics\run_const_write_tests.ps1, tests\diagnostics\run_parenless_call_tests.ps1, tests\diagnostics\run_s219_rotate_width_tests.ps1, tests\diagnostics\run_s443_magic_tests.ps1, tests\diagnostics\run_s444_js_exception_tests.ps1, tests\diagnostics\run_s445_dll_type_list_tests.ps1, tests\diagnostics\run_s446_f32_tests.ps1, tests\diagnostics\run_s459_mixed_numeric_string_tests.ps1, tests\diagnostics\run_s464_interpreter_compare_tests.ps1, tests\diagnostics\run_s480_ast_regression_tests.ps1, tests\diagnostics\run_s499_libtype_target_gate_tests.ps1, tests\diagnostics\run_s500_libtype_diagnostic_consistency_tests.ps1, tests\diagnostics\run_s502_f32_array_direct_tests.ps1, tests\diagnostics\run_s503_f32_storage_tests.ps1, tests\diagnostics\run_s505_unary_comparison_tests.ps1, tests\diagnostics\run_s506_float_to_integer_tests.ps1, tests\diagnostics\run_s508_fix_type_tests.ps1, tests\diagnostics\run_s510_mir_f32_rounding_tests.ps1, tests\diagnostics\run_union_overlay_tests.ps1, tests\dosya_tutamaci\run_dosya_tutamaci_tests.ps1, tests\exceptions_cross\run_exceptions_cross_tests.ps1, tests\float_text\run_float_text_tests.ps1, tests\iterators\run_iterator_tests.ps1, tests\kv_kapanis\run_kv_kapanis_tests.ps1, tests\language_guards\run_language_guard_tests.ps1, tests\libraries\uxgsl\run_uxgsl_smoke_tests.ps1, tests\libraries\uxraylib\run_uxraylib_smoke_tests.ps1, tests\libraries\uxsdl3\run_uxsdl3_smoke_tests.ps1, tests\library_type_contract\run_library_type_tests.ps1, tests\memory_model\run_memory_model_tests.ps1, tests\memoryref_model\run_memoryref_model_tests.ps1, tests\native_nul\run_native_nul_tests.ps1, tests\numeric_model\run_numeric_model_tests.ps1, tests\oop_class_arrays\run_oop_class_array_tests.ps1, tests\oop_multidim\run_oop_multidim_tests.ps1, tests\oop_parity\run_oop_parity_tests.ps1, tests\oop_redim\run_oop_redim_tests.ps1, tests\oop_remaining\run_oop_remaining_tests.ps1, tests\output_isolation\run_output_isolation_tests.ps1, tests\preprocessor_effects\run_effects_tests.ps1, tests\preprocessor_unified\run_unified_tests.ps1, tests\print_zones\run_print_zone_tests.ps1, tests\program_end\run_program_end_tests.ps1, tests\routine_scope\run_routine_scope_tests.ps1, tests\sadd_model\run_sadd_model_tests.ps1, tests\string_lifetime\run_string_lifetime_tests.ps1, tests\task_legacy_v2\run_task_legacy_v2_tests.ps1, tests\task_model\run_task_model_tests.ps1, tests\task_native\run_task_native_tests.ps1, tests\task_native\run_task_nul_tests.ps1, tests\task_provider_completion\run_aggregate_assign_tests.ps1, tests\task_provider_completion\run_argument_sync_tests.ps1, tests\task_provider_completion\run_loader_and_incdec_tests.ps1, tests\task_provider_completion\run_lvalue_sync_tests.ps1, tests\task_provider_completion\run_scalar_sync_tests.ps1, tests\task_sync\run_task_sync_tests.ps1, tests\turkce_ad\run_turkce_ad_tests.ps1, tests\typed_task_routines\run_typed_task_tests.ps1, tests\wasm_model\run_wasm_model_tests.ps1, tests\wasm_types\run_wasm_types_tests.ps1, tests\x86_emeklilik\run_x86_emeklilik_tests.ps1, uxb_wrap.cmd.
+Çağrı/yol başvuruları: .\bin\uxb.exe, tests\abi_model\run_abi_model_tests.ps1, tests\array_bounds\run_array_bounds_tests.ps1, tests\array_params\run_array_param_tests.ps1, tests\cli_flags\run_cli_flag_tests.ps1, tests\cli_mir_semantic\run_cli_mir_semantic_tests.ps1, tests\cli_mir_semantic\run_web_report_tests.ps1, tests\compiler_consolidation\run_consolidation_tests.ps1, tests\const_scope\run_const_scope_tests.ps1, tests\declare_siki\run_declare_siki_tests.ps1, tests\diagnostics\run_const_write_tests.ps1, tests\diagnostics\run_parenless_call_tests.ps1, tests\diagnostics\run_s219_rotate_width_tests.ps1, tests\diagnostics\run_s443_magic_tests.ps1, tests\diagnostics\run_s444_js_exception_tests.ps1, tests\diagnostics\run_s445_dll_type_list_tests.ps1, tests\diagnostics\run_s446_f32_tests.ps1, tests\diagnostics\run_s459_mixed_numeric_string_tests.ps1, tests\diagnostics\run_s464_interpreter_compare_tests.ps1, tests\diagnostics\run_s480_ast_regression_tests.ps1, tests\diagnostics\run_s499_libtype_target_gate_tests.ps1, tests\diagnostics\run_s500_libtype_diagnostic_consistency_tests.ps1, tests\diagnostics\run_s502_f32_array_direct_tests.ps1, tests\diagnostics\run_s503_f32_storage_tests.ps1, tests\diagnostics\run_s505_unary_comparison_tests.ps1, tests\diagnostics\run_s506_float_to_integer_tests.ps1, tests\diagnostics\run_s508_fix_type_tests.ps1, tests\diagnostics\run_s510_mir_f32_rounding_tests.ps1, tests\diagnostics\run_union_overlay_tests.ps1, tests\dosya_tutamaci\run_dosya_tutamaci_tests.ps1, tests\exceptions_cross\run_exceptions_cross_tests.ps1, tests\float_text\run_float_text_tests.ps1, tests\iterators\run_iterator_tests.ps1, tests\kv_kapanis\run_kv_kapanis_tests.ps1, tests\language_guards\run_language_guard_tests.ps1, tests\libraries\uxgsl\run_uxgsl_smoke_tests.ps1, tests\libraries\uxraylib\run_uxraylib_smoke_tests.ps1, tests\libraries\uxsdl3\run_uxsdl3_smoke_tests.ps1, tests\library_type_contract\run_library_type_tests.ps1, tests\memory_model\run_memory_model_tests.ps1, tests\memoryref_model\run_memoryref_model_tests.ps1, tests\native_nul\run_native_nul_tests.ps1, tests\numeric_model\run_numeric_model_tests.ps1, tests\oop_class_arrays\run_oop_class_array_tests.ps1, tests\oop_multidim\run_oop_multidim_tests.ps1, tests\oop_parity\run_oop_parity_tests.ps1, tests\oop_redim\run_oop_redim_tests.ps1, tests\oop_remaining\run_oop_remaining_tests.ps1, tests\output_isolation\run_output_isolation_tests.ps1, tests\preprocessor_effects\run_effects_tests.ps1, tests\preprocessor_unified\run_unified_tests.ps1, tests\print_zones\run_print_zone_tests.ps1, tests\program_end\run_program_end_tests.ps1, tests\r2_file_types\run_r2_file_type_tests.ps1, tests\r2_header_policy\run_header_policy_tests.ps1, tests\routine_scope\run_routine_scope_tests.ps1, tests\sadd_model\run_sadd_model_tests.ps1, tests\string_lifetime\run_string_lifetime_tests.ps1, tests\task_legacy_v2\run_task_legacy_v2_tests.ps1, tests\task_model\run_task_model_tests.ps1, tests\task_native\run_task_native_tests.ps1, tests\task_native\run_task_nul_tests.ps1, tests\task_provider_completion\run_aggregate_assign_tests.ps1, tests\task_provider_completion\run_argument_sync_tests.ps1, tests\task_provider_completion\run_loader_and_incdec_tests.ps1, tests\task_provider_completion\run_lvalue_sync_tests.ps1, tests\task_provider_completion\run_scalar_sync_tests.ps1, tests\task_sync\run_task_sync_tests.ps1, tests\turkce_ad\run_turkce_ad_tests.ps1, tests\typed_task_routines\run_typed_task_tests.ps1, tests\wasm_model\run_wasm_model_tests.ps1, tests\wasm_types\run_wasm_types_tests.ps1, tests\x86_emeklilik\run_x86_emeklilik_tests.ps1, uxb_wrap.cmd.
+
+### `tests/s227_declared_20261118/historical/run_tests_pre_carrier_oracle.py`
+
+S-024: typed MIR verification must include the semantic gate on every CLI alias.
+
+```text
+parser.add_argument('--uxb', required=True)
+parser.add_argument('--output', required=True)
+```
+Rutinler: main.
+Çağrı/yol başvuruları: yok.
+
+### `tests/s227_declared_20261118/run_export_probe.py`
+
+Verify production bridge/JSON export metadata; never claim product import.
+
+```text
+parser.add_argument('--host-manifest', required=True, type=Path)
+parser.add_argument('--out', required=True, type=Path)
+```
+Rutinler: digest, main.
+Çağrı/yol başvuruları: host/driver.exe, spec.loader.exe, tests/support/run_six_engine_parity.py.
+
+### `tests/s734_snapshot_lifecycle/check_runtime.py`
+
+Private native snapshot ABI lifecycle checks, including fatal diagnostics.
+
+```text
+p.add_argument('--dll', type=Path, required=True)
+p.add_argument('--output', type=Path)
+p.add_argument('--child', default='')
+```
+Rutinler: fn, worker.
+Çağrı/yol başvuruları: sys.exe.
 
 ### `tests/sadd_model/run_sadd_model_tests.ps1`
 
@@ -4680,6 +5842,17 @@ Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
 Rutinler: üst düzey komutlar.
 Çağrı/yol başvuruları: ..\turkce_ad\run_tests.py, .\bin\uxb.exe, \.exe.
 
+### `tests/task_provider_completion/ownership_cleanup/build_probe.py`
+
+Build an isolated std runtime with test-only STRING ownership queries.  Reuse the production build_runtime_dll.ps1/check_ownership_failure.py source list and options. Nothing is published to bin/dist or to the runtime8 folder. ProbeOwnedCount/Bytes are only present in this separately named test build.
+
+```text
+parser.add_argument('--gxx', default='C:/msys64/ucrt64/bin/g++.exe')
+parser.add_argument('--build-dir', default='build/runtime/ownership_probe')
+```
+Rutinler: digest, main.
+Çağrı/yol başvuruları: build_runtime_dll.ps1/check_ownership_failure.py, sys.exe.
+
 ### `tests/task_provider_completion/run_aggregate_assign_tests.ps1`
 
 Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
@@ -4729,9 +5902,10 @@ Real package execution and fault injection; never modify installed DLLs.
 parser.add_argument('--uxb', required=True)
 parser.add_argument('--baseline')
 parser.add_argument('--runtime-dir', help='Native runtime package; defaults to UXB_NATIVE_RUNTIME_DIR, then the compiler directory')
+parser.add_argument('--dynamic-runtime-dll', type=Path, help='Existing full/TBB runtime for the real missing C++ export fault when the selected runtime is static')
 parser.add_argument('--output', required=True)
 ```
-Rutinler: digest, run, main, build.
+Rutinler: digest, stage_runtime, staged_dll_hashes, run, main, build.
 Çağrı/yol başvuruları: cmd.exe, link_program.bat, uxb_loader_probe.exe.
 
 ### `tests/task_provider_completion/run_lvalue_sync_tests.ps1`
@@ -4766,6 +5940,17 @@ The aggregate runner reads the first Toplam line. Only publish the
 Rutinler: üst düzey komutlar.
 Çağrı/yol başvuruları: ..\turkce_ad\run_tests.py, .\bin\uxb.exe, \.exe.
 
+### `tests/task_provider_completion/s030_handoff/check_cancel_metadata.py`
+
+Verify cancellation edges in the compiler's exported real MIR graph.
+
+```text
+p.add_argument('--uxb', required=True, type=Path)
+p.add_argument('--output', required=True, type=Path)
+```
+Rutinler: functions.
+Çağrı/yol başvuruları: yok.
+
 ### `tests/task_sync/run_task_sync_tests.ps1`
 
 S-146 Model D (otomatik senkron, LOCK, MUTEX, ATOMIC, UNSAFE): her test AST, canonical-MIR, native x64 (bld) ve legacy AST-x64 motorlarinda calistirilir (koşucu tests/task_model ile ayni). expected/_engines.txt  : motor basina durum, "MOTOR=run" veya "MOTOR=reject" (S-030 faz durumu; tek yerde tutulur). run    -> cikti expected/<ad>.txt ile birebir ayni olmali (ya da <ad>.contains.txt'deki o motor satirini icermeli). reject -> motor TEMIZ reddetmeli: sonuc "ERROR:" icermeli ve "Execution completed successfully" icermemeli (sessiz yanlis sonuc yasak). Red metni kasten sabitlenmez; acik red iletileri Faz 1B/2'de eklenince _engines.txt "MOTOR=reject:<metin>" bicimiyle o metni zorunlu kilabilir.
@@ -4787,6 +5972,31 @@ S-624: TIMER = yerel gece yarisindan beri gecen saniye (F64, kesirli), altı yol
 ```
 Rutinler: Norm, Kos, Motor.
 Çağrı/yol başvuruları: .\bin\uxb.exe, m.exe, tools\wabt\bin\wat2wasm.exe.
+
+### `tests/tip_p0_p1_20261118/check_generated_guard.ps1`
+
+Load only the exact production guard definition. Do not run the build script.
+
+```text
+[string]$OutDirectory='build/tip_generated_guard_20261118'
+```
+Rutinler: Check-Guard.
+Çağrı/yol başvuruları: compiler/scripts/build_uxb_main_64.ps1.
+
+### `tests/tip_p0_p1_20261118/run_val_reference.py`
+
+Windows-ready direct VAL helper comparison. Execution belongs to the verifier.  No compiler product build, production rewrite, network, model or package install. The supplied Mode1 C oracle and generator are preserved. JS/WASM checks execute extracted generated-host helpers under Node, not a complete compiler/WASM module.
+
+```text
+parser.add_argument('--out', type=Path, help='New, absent directory below uxb/build')
+parser.add_argument('--gcc', type=Path, default=Path('C:/msys64/ucrt64/bin/gcc.exe'))
+parser.add_argument('--fbc', type=Path, default=ROOT / 'tools/FreeBASIC-1.10.1-win64/fbc64.exe')
+parser.add_argument('--node', default=shutil.which('node'))
+parser.add_argument('--timeout', type=int, default=180)
+parser.add_argument('--native-runtime-dll', type=Path, help='Optional isolated production DLL: compare the real VAL F64 export too')
+```
+Rutinler: sha, identity, snapshot, reserve, extract_val, output_lines, main, save, command, compare.
+Çağrı/yol başvuruları: /msys64/ucrt64/bin/gcc.exe, extract_val.py, js/gen_inputs.py, sys.exe, tools/FreeBASIC-1.10.1-win64/fbc64.exe, tools/maintenance/uxb_wasm_value_runtime.py, val_fb_probe.exe.
 
 ### `tests/trace/trace_smoke_compile.bat`
 
@@ -4819,7 +6029,7 @@ artifacts.add_argument('--temp-builds', dest='temp_builds', action='store_true',
 artifacts.add_argument('--keep-builds', dest='temp_builds', action='store_false', help='Retain diagnostic artifacts under build/test_outputs; never deploy binaries into reports')
 parser.add_argument('--resume-sha256', help='Recorded compiler hash for recovering a run predating identity files')
 ```
-Rutinler: norm, raw_stdout, main, run, run_case, partial.
+Rutinler: norm, raw_stdout, main, kill_tree, run, run_case, partial.
 Çağrı/yol başvuruları: program.exe, tools/wabt/bin/wat2wasm.exe.
 
 ### `tests/turkce_ad/run_turkce_ad_tests.ps1`
@@ -5374,6 +6584,88 @@ Bir uXBasic programini AST, canonical-MIR ve native x64 (bld) motorlarinda calis
 Rutinler: Clean.
 Çağrı/yol başvuruları: .\bin\uxb.exe, .\bin\uxb_claude1_f2f.exe, .\tools\claude\uxb_run3.ps1, program.exe.
 
+### `tools/claude/uxb_wine_alti.py`
+
+uXBasic alti motor koşucusu (Wine; hedef Windows x64). tests/turkce_ad/run_tests.py vaka sözleşmesinin aynısı: cases.json ya da expected/<ad>.txt, .engines.txt (ENGINE=run/reject[:metin]), .contains.txt, .stdin.txt. Kullanim: alti.py <aday> <test_klasoru> [--engines AST,MIR,...] [--jobs N] [--only a,b]
+
+```text
+ap.add_argument('comp')
+ap.add_argument('tdir')
+ap.add_argument('--engines')
+ap.add_argument('--jobs', type=int, default=4)
+ap.add_argument('--only')
+ap.add_argument('--json')
+ap.add_argument('--kv', action='store_true')
+```
+Rutinler: w, norm, raw_stdout, run, load_cases_kv, load_cases, native_build, run_case, main, harita.
+Çağrı/yol başvuruları: /link_program.bat, /program.exe, /tools/wabt/bin/wat2wasm.exe, /uxb.exe, alti.py, link_program.bat, program.exe, tests/kv_kapanis/run_kv_kapanis_tests.ps1, tests/turkce_ad/run_tests.py, uxb_loader_probe.exe.
+
+### `tools/claude/uxb_wine_bench.py`
+
+Motor basina calisma suresi (derleme haric), en iyi N: python3 bench.py <comp_dir> <src.uxb> <ENG,...> [N]
+
+```text
+positional: sys.argv[2]
+positional: sys.argv[1]
+positional: sys.argv[4]
+positional: sys.argv[3]
+positional: sys.argv[1]
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: /tools/wabt/bin/wat2wasm.exe, /uxb.exe, bench.py.
+
+### `tools/claude/uxb_wine_difftest.py`
+
+Fark testi: iki derleyicinin ayni kaynaklarda (motor basina) cikti+rc karsilastirmasi. Beklenen dosya gerekmez.
+
+```text
+positional: sys.argv[1]
+positional: sys.argv[2]
+positional: sys.argv[3]
+positional: sys.argv[5]
+positional: sys.argv[4]
+```
+Rutinler: one.
+Çağrı/yol başvuruları: /uxb.exe.
+
+### `tools/claude/uxb_wine_kos.py`
+
+uXBasic motor kosucusu (Wine). Kullanim: kos.py <derleyici_klasoru> <test_klasoru> [motorlar]
+
+```text
+positional: sys.argv[1]
+positional: sys.argv[2]
+positional: sys.argv[3]
+```
+Rutinler: w, run, clean, engine.
+Çağrı/yol başvuruları: /uxb.exe, kos.py.
+
+### `tools/claude/uxb_wine_ret_kos.py`
+
+Ret (reddetme) kosucusu: cases.json'daki her vaka icin beklenen mesaj + kaynak satir/sutun kontrolu. Kullanim: ret_kos.py <derleyici> <ret_klasoru> [AST,MIR,JS]
+
+```text
+positional: sys.argv[1]
+positional: sys.argv[2]
+positional: sys.argv[3]
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: /uxb.exe, ret_kos.py.
+
+### `tools/claude/uxb_wine_sampler.py`
+
+Yigin taramali ornekleyici: ana is parcacigi yigininda .text'e dusen adresleri sembollestirir (dahil-sayim, ornek basina bir kez).
+
+```text
+positional: sys.argv[1]
+positional: sys.argv[2]
+positional: sys.argv[3]
+positional: sys.argv[4]
+positional: sys.argv[5]
+```
+Rutinler: name.
+Çağrı/yol başvuruları: yok.
+
 ### `tools/control/apply_adim44_remaining_gaps.py`
 
 Idempotently repair the ADIM36/44 negative-test fail-close runner.  The historical copy of this tool was truncated. This implementation either verifies that the active runner already contains the ADIM44 contract or copies the complete fixed runner retained beside it.
@@ -5504,13 +6796,13 @@ Rutinler: squash, strip_source, top_level_statements, split_top_level, normalize
 
 ### `tools/js_runtime/generate_js_runtime_fbs.py`
 
-!/usr/bin/env python3
+JS calisma zamanini derleyiciye gomer: runtime/js/common/ux_runtime_core.js -> js_runtime_embedded_generated.fbs    python tools/js_runtime/generate_js_runtime_fbs.py [--root .] [--check] [--force]  Koruma kurallari ve cikis kodlari: tools/maintenance/uxb_embed_guard.py.
 
 ```text
-ap.add_argument('--root', default='.')
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
 ```
-Rutinler: üst düzey komutlar.
-Çağrı/yol başvuruları: tools/js_runtime/generate_js_runtime_fbs.py.
+Rutinler: _render, targets.
+Çağrı/yol başvuruları: tools/js_runtime/generate_js_runtime_fbs.py, tools/maintenance/uxb_embed_guard.py.
 
 ### `tools/kitap/arac_dogrula.py`
 
@@ -6174,7 +7466,9 @@ Source-derived registration inventory. Registration never implies acceptance.
 ```text
 parser.add_argument('--output', default='reports/acceptance_inventory')
 parser.add_argument('--tools', action='store_true', help='Inventory script sources and update the existing tool guide; do not execute tools.')
+parser.add_argument('--rag-tools', action='store_true', help='With --tools, include active V4 tools/scripts, excluding archived versions and source copies.')
 parser.add_argument('--guide', default='docs/SON_DAGITIM_DERLEME_VE_TEST_REHBERI_20260729_TR.md')
+parser.add_argument('--design-root', type=Path, help='R2 design directory; extract normative IDs as UNMEASURED requirements, never infer implementation')
 ```
 Rutinler: tool_catalog, read, add, case_function.
 Çağrı/yol başvuruları: yok.
@@ -6194,9 +7488,24 @@ Rutinler: md, code.
 Build a traceable cloud training package from current, grouped source data.
 
 ```text
-p.add_argument('--compiler', type=Path, required=True)
+p.add_argument('--compiler', type=Path)
+p.add_argument('--reference-only', action='store_true', help='Export source-traced education references; preserve existing SFT/model artifacts; no compiler/model execution')
+p.add_argument('--reference-output', type=Path, default=DATA / 'basvuru', help='Reference artifact directory, under tekdosyaklsoru/egitim')
+p.add_argument('--inventory-dir', type=Path, default=ROOT / 'reports/egitim_20261206', help='Current acceptance/tool inventory directory')
+p.add_argument('--report-dir', type=Path)
+p.add_argument('--semantic-workers', type=int, choices=range(1, 5), default=1, help='Concurrent semantic checks (default: 1 for background use).')
 ```
-Rutinler: sha, dump, build, admit, precheck, find, union.
+Rutinler: sha, dump, current_reference_records, export_reference_package, build, load, admit, admit, precheck, find, union.
+Çağrı/yol başvuruları: db.exe.
+
+### `tools/maintenance/uxb_collect_history_evidence.py`
+
+Read local project conversation logs for a dated synthesis; never executes them.
+
+```text
+parser.add_argument('--output', type=Path, required=True)
+```
+Rutinler: evidence_kind, lines, message_text, main.
 Çağrı/yol başvuruları: yok.
 
 ### `tools/maintenance/uxb_context_index.py`
@@ -6236,6 +7545,19 @@ ap.add_argument('--skip', action='append', default=[], help='yolunda bu parca ge
 Rutinler: strip_line, walk_sources, parse, main, resolve_inc.
 Çağrı/yol başvuruları: tools/maintenance/uxb_dead_code_scan.py, uxb_dead_code_scan.py.
 
+### `tools/maintenance/uxb_embed_guard.py`
+
+Gomulu calisma zamani ureticileri icin ortak koruma (tek dogruluk kaynagi: okunur kaynak dosya).  Uretilen her .fbs'nin basinda bir damga satiri bulunur:     ' uxb-embed: source=<goreli yol> source-sha256=<hex> body-sha256=<hex>   * body-sha256  : damga satiri haric uretilmis metnin ozeti -> elle duzenleme tespiti   * source-sha256: hedefin hangi kaynak iceriginden uretildigi -> eski kaynakla ezme tespiti  Yazma karari (hedef baska icerige donusecekse):   1. hedef yok                                        -> yaz   2. icerik ayni (satir sonu LF'ye normalize)         -> dokunma   3. damgali hedefin govdesi damgayla uyusmuyor       -> RET (elle duzenlenmis)   4. hedef kaynaktan YENI (mtime) ve baska kaynaktan  -> RET (eski kaynak yeni hedefi ezerdi)      uretilmis (damga source-sha256 farkli ya da damga yok)   5. aksi halde                                       -> yaz --force 3/4'u gecer; uzerine yazilan hedefin kopyasi once _work/embed_yedek/<yol>.<zaman> altina alinir. --check hic yazmaz; eski ya da elle duzenlenmis hedef varsa cikis kodu 3. Cikis kodlari: 0 tamam, 2 ret, 3 check basarisiz.  Uretilen dosya LF yazilir (.gitattributes: *.fbs eol=lf).
+
+```text
+ap.add_argument('--root', default=str(default_root))
+ap.add_argument('--target', default='all', help='hedef adi ya da all')
+ap.add_argument('--check', action='store_true', help='yazmadan dogrula; eskiyse cikis 3')
+ap.add_argument('--force', action='store_true', help='korumalari gec; ustune yazilan hedefin kopyasi alinir')
+```
+Rutinler: _sha, _norm, _split_stamp, basic_string_lines, run, main_for, build.
+Çağrı/yol başvuruları: generate_js_runtime_fbs.py, uxb_wasm_value_runtime.py.
+
 ### `tools/maintenance/uxb_knowledge_watch.py`
 
 Local source-map/RAG maintenance. Never launches an AI coding agent.
@@ -6245,9 +7567,38 @@ parser.add_argument('--once', action='store_true')
 parser.add_argument('--interval', type=int, default=60)
 parser.add_argument('--budget', type=int, default=64)
 parser.add_argument('--quiet', type=int, default=120)
+parser.add_argument('--skip-mapping', action='store_true', help='Do not regenerate full maps/packages/raw training data; never advances mapped_source')
+parser.add_argument('--skip-cloud', action='store_true', help='Do not generate cloud training packages; never advances cloud_source')
+parser.add_argument('--reserve-bytes', type=nonnegative_bytes, default=DEFAULT_RESERVE_BYTES, help='Free disk bytes reserved for other work (default 512 MiB)')
+parser.add_argument('--mapping-required-bytes', type=nonnegative_bytes, default=DEFAULT_MAPPING_REQUIRED_BYTES, help='Additional estimated free space required before full mapping (default 1 GiB)')
+parser.add_argument('--cloud-required-bytes', type=nonnegative_bytes, default=DEFAULT_CLOUD_REQUIRED_BYTES, help='Additional estimated free space required before cloud data generation (default 1 GiB)')
+parser.add_argument('--index-required-bytes', type=nonnegative_bytes, default=DEFAULT_INDEX_REQUIRED_BYTES, help='Additional estimated free space required before bounded RAG indexing (default 128 MiB)')
+parser.add_argument('--compiler', type=Path, help='Validated compiler for refreshing cloud training packages')
+parser.add_argument('--compiler-sha256', type=sha256_pin, help='Optional compiler SHA256 pin; requires --compiler-source-fingerprint and --compiler')
+parser.add_argument('--compiler-source-fingerprint', type=sha256_pin, help='Optional source snapshot pin paired with --compiler-sha256')
+parser.add_argument('--rag-python', type=Path, default=os.environ.get('UXB_RAG_PYTHON'), help='Python compatible with the existing Chroma DB; overrides config.chroma_python')
 ```
-Rutinler: snapshot, write, command, cycle, main.
-Çağrı/yol başvuruları: sys.exe, tools/Moduller/paketleyici31.py, tools/uxb_chroma_index.py.
+Rutinler: snapshot, write, read_state, acquire_watch_lock, command, answer_model_loaded, sha256_pin, nonnegative_bytes, disk_job_allowed, rag_storage_target, cloud_compiler_allowed, cycle, main.
+Çağrı/yol başvuruları: sys.exe, tools/Moduller/paketleyici31.py, tools/maintenance/uxb_cloud_training.py, tools/uxb_chroma_index.py.
+
+### `tools/maintenance/uxb_night_knowledge.py`
+
+Bounded overnight source/design review; reuses the existing provider client.  Never edits compiler sources or authoritative design decisions. Provider answers are dated drafts, with source hashes and separate target/implementation fields. No coding agent or browser automation is launched. Paid generation is limited to Kimi/Gemini; the default fallback is installed local Ollama, not a router whose billing policy is unknown.
+
+```text
+p.add_argument('--output', type=Path, default=ROOT / 'reports/knowledge_night/20261106')
+p.add_argument('--stop-hour', type=int, default=8, choices=range(24))
+p.add_argument('--max-jobs', type=int, default=2000)
+p.add_argument('--paid-cap', type=int, default=8)
+p.add_argument('--max-output-tokens', type=int, default=700)
+p.add_argument('--request-timeout', type=int, default=120)
+p.add_argument('--chunk-chars', type=int, default=6500)
+p.add_argument('--seed', type=int, default=20261106)
+p.add_argument('--dry-run', action='store_true')
+p.add_argument('--probe', action='store_true', help='One small request per enabled provider, no source sent')
+```
+Rutinler: stamp, sha, append, atomic, stop_time, redact, chunks, mix_jobs, collect_jobs, validate_answer, get_json, discover, choose_provider, query, store_answer, main, add.
+Çağrı/yol başvuruları: yok.
 
 ### `tools/maintenance/uxb_toolchain_probe.py`
 
@@ -6262,13 +7613,13 @@ Rutinler: inspect_pe, main.
 
 ### `tools/maintenance/uxb_wasm_value_runtime.py`
 
-Embed the readable WASM value runtime without changing JavaScript bytes.
+WASM calisma zamani kaynaklarini derleyiciye gomer (okunur kaynak -> *_generated.fbs).    python tools/maintenance/uxb_wasm_value_runtime.py [--target value|string|all] [--check] [--force]  Koruma kurallari ve cikis kodlari: tools/maintenance/uxb_embed_guard.py.
 
 ```text
-parser.add_argument('--check', action='store_true')
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
 ```
-Rutinler: generate.
-Çağrı/yol başvuruları: tools/maintenance/uxb_wasm_value_runtime.py.
+Rutinler: _fn, targets, render.
+Çağrı/yol başvuruları: tools/maintenance/uxb_embed_guard.py, tools/maintenance/uxb_wasm_value_runtime.py.
 
 ### `tools/memory_runtime_snapshot.ps1`
 
@@ -6804,25 +8155,6 @@ parser.add_argument('--json-out', default='')
 Rutinler: main, check.
 Çağrı/yol başvuruları: run_uxwasmrt_gate.ps1, runtime_ext/uxwasmrt/build_uxwasmrt.ps1, runtime_ext/uxwasmrt/fetch_wasm_deps.ps1, tests/libraries/uxwasmrt/test_uxwasmrt.py, tests/libraries/uxwasmrt/verify_distribution.py, tools/package_uxwasm_distribution.ps1.
 
-### `tools/tools/library_tools/uxb_c_full_bindgen.py`
-
-Generate complete raw uXBasic bindings from a public C header surface.  The generator does not hand-pick convenience methods.  It scans every public FunctionDecl matching the library manifest, verifies the actual PE DLL export table, emits one uXBasic routine per C function, and emits C shims for public static-inline functions.  Private symbols and function-like preprocessor macros are outside the DLL function surface.  Variadic functions are represented by their original name plus a final uxcapi Args handle.
-
-```text
-parser.add_argument('--root', required=True)
-parser.add_argument('--manifest', required=True)
-parser.add_argument('--clang', required=True)
-parser.add_argument('--objdump', required=True)
-parser.add_argument('--include-root', required=True)
-parser.add_argument('--dll', required=True)
-parser.add_argument('--profile', choices=['stable', 'experimental'], default='stable')
-parser.add_argument('--target', default='x86_64-w64-windows-gnu')
-parser.add_argument('--report-dir', required=True)
-parser.add_argument('--allow-no-exports', action='store_true')
-```
-Rutinler: run, walk, matches_any, sanitize_identifier, clean_type, format_define, is_const_char_pointer, is_wchar_pointer, map_c_type, extract_return_type, parse_exports, enum_value, parse_simple_macros, clang_ast, build_typedef_map, resolve_typedef, safe_type_name, find_owned_record_id, build_record_map, lookup_record, function_from_node, default_value, emit_failure, emit_indirect_return_function, emit_function, c_parameter_declaration, c_shim_parameter, indirect_types, emit_inline_shim, emit_u64_zero_arg_call, field_memory_methods, emit_type_helpers, emit_module, main, make_info.
-Çağrı/yol başvuruları: yok.
-
 ### `tools/uxb_local_patch_agent.py`
 
 Local, API-key-free patch agent for Python, FreeBASIC and C sources.  Dry-run is the default.  The model may propose only a unified diff; this tool validates paths, applies through ``git apply`` and keeps timestamped backups.
@@ -7061,4 +8393,1463 @@ Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
 Rutinler: üst düzey komutlar.
 Çağrı/yol başvuruları: .\bin\uxb.exe, .\build_64.bat, xtestx\_runners\run_xtestx_project_packs.py.
 
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/scripts/00_klasorleri_olustur.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+--config
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: tools\uxb_workspace_setup.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/scripts/00_kucuk_model_indir.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: yok.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/scripts/00_model_indir.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: yok.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/scripts/00_model_kontrol.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: yok.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/scripts/01_indexle.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+--config
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: tools\uxb_chroma_index.py, tools\uxb_symbol_scan.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/scripts/01_indexle_tam_sifirdan.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+--config
+--rebuild
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: tools\uxb_chroma_index.py, tools\uxb_symbol_scan.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/scripts/02_sor.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+--config
+--q
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: tools\uxb_hybrid_ask.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/scripts/03_sadece_rg_ara.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+--config
+--q
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: tools\uxb_rg_search.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/scripts/04_sadece_chroma_ara.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+--config
+--q
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: tools\uxb_chroma_search.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/scripts/05_katman_kontrol.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+--config
+--symbol
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: tools\uxb_layer_check.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/scripts/06_temiz_index.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: yok.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/scripts/07_context_uret_model_cagirma.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+--config
+--only-context
+--q
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: tools\uxb_hybrid_ask.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/scripts/08_kaynak_topla_robocopy.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: tools\uxb_collect_sources.ps1.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/scripts/09_index_durum.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+--config
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: tools\uxb_index_status.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/scripts/10_hepsi_sirali.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+--config
+--hat
+--q
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: tools\uxb_pipeline_runner.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/scripts/11_kucuk_model_test.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+--q
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: tools\uxb_small_ask.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/scripts/12_soru_kelimelere_indir.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+--q
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: tools\uxb_question_reducer.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/scripts/13_kucuk_is_sor.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+--q
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: tools\uxb_small_ask.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/scripts/14_model_router_test.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+--list-installed
+--q
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: tools\uxb_model_router.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/scripts/15_model_sec.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+--config
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: tools\uxb_model_select.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/scripts/16_model_goster.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+--config
+--show
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: tools\uxb_model_select.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/scripts/20_hat_menu.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+--config
+--hat
+--legacy-dir
+--q
+--size
+--symbol
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: scripts\08_kaynak_topla_robocopy.bat, tools\uxb_pipeline_runner.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/scripts/21_hat_1_kurulum_index_sor.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+--config
+--hat
+--q
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: tools\uxb_pipeline_runner.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/scripts/22_hat_2_arama_teshis.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+--config
+--hat
+--q
+--symbol
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: tools\uxb_pipeline_runner.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/scripts/23_hat_3_legacy_analiz_yama.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+--config
+--hat
+--legacy-dir
+--size
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: tools\Moduller\YamaMotoru.py, tools\uxb_pipeline_runner.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/scripts/24_hat_context_only.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+--config
+--hat
+--q
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: tools\uxb_pipeline_runner.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/scripts/31_core_indexle.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+--config
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: scripts\41_ajan_paketi_yenile.bat, tools\uxb_chroma_index.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/scripts/32_core_index_durum.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+--config
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: tools\uxb_index_status.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/scripts/33_core_context_only.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+--config
+--only-context
+--q
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: tools\uxb_hybrid_ask.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/scripts/34_core_sor.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+--config
+--q
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: tools\uxb_hybrid_ask.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/scripts/40_amac_uret.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+--max-minutes
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: scripts\41_ajan_paketi_yenile.bat, tools\uxb_purpose_fill.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/scripts/41_ajan_paketi_yenile.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+--full-inventory
+--roots
+--skip-modules
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: tools\uxb_ajan_paketi.py, tools\uxb_map_system.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/scripts/42_harita_doldur.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+--dry-run
+--is
+--max-dakika
+--saglayici
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: tools\uxb_ajan_paketi.py, tools\uxb_harita_doldur.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/scripts/install_requirements.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+--upgrade
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: yok.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/Moduller/__init__.py`
+
+===================================================================    uXBasic ANALİZ MODÜLLERİ - PAKET BAŞLANGIÇ DOSYASI =================================================================== Bu paket, FreeBasic (.fbs) kaynak kodlarını analiz eden tüm modülleri içerir.  Modüller:     - StatikAnalizor    : Sembol tablosu & bağımlılık grafiği     - DavranissalAnalizor : State mutasyon & type coupling & guard     - CLIAnalizor       : CLI flow & deprecated & exit code     - TopolojikAnalizor : SCC & layer & merkez noktalar     - KaliteAnalizor    : Complexity & metrics & maintainability     - GuvenlikAnalizor  : Taint & buffer overflow & SQL injection     - RAGVeriHazirlayici : Embedding & context & JSON export
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: yok.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/Moduller/CLIAnalizor.py`
+
+===================================================================    CLI ANALİZÖR - KONTROL AKIŞI, DEPRECATED & EXIT CODE ANALİZİ =================================================================== Mimar: Zühtü Mete Dinler & Gemini PRO Sürüm: 3.1  Bu modül, FreeBasic (.fbs) kaynak kodlarının CLI (Command Line Interface) özelliklerini analiz eder:      - CLI Kontrol Akışı Analizi (Hangi CLI anahtarları hangi kodları tetikliyor)     - Deprecated (Eski) Anahtar Tespiti     - Exit Code Analizi (Program sonlandırma kodları)     - CLI Bağımlılık Grafiği     - Komut Satırı Argüman Validasyonu (YENİ)     - CLI Kullanım İstatistikleri (YENİ)     - Önerilen CLI Değişiklikleri (YENİ)  NOT: State mutasyon, type coupling ve guard clause analizleri bu modülden  çıkarılmıştır. (DavranissalAnalizor'a taşındı)
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: cli_analiz_yap, _analyze_cli_in_file, _detect_cli_flags, _detect_getarg_usage, _detect_conditional_cli, _detect_exit_codes, _detect_cli_dependencies, _collect_triggered_functions, _collect_triggered_functions_from_scope, _generate_recommendations, _write_cli_report, _create_summary.
+Çağrı/yol başvuruları: yok.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/Moduller/DavranissalAnalizor.py`
+
+===================================================================    DAVRANIŞSAL ANALİZÖR - STATE, COUPLING & GUARD ANALİZİ =================================================================== Mimar: Zühtü Mete Dinler & Gemini PRO Sürüm: 3.1  Bu modül, FreeBasic (.fbs) kaynak kodlarının davranışsal özelliklerini analiz eder:      - State Mutasyon Analizi (Read/Write - Veri akışı)     - Type Coupling Analizi (ByRef/ByVal - Tip bağlılığı)     - Guard Clause Tespiti (Hata kontrol kapıları)     - Layer Skorlama ve Kategorilendirme     - Modül Kohezyon Analizi (YENİ - LCOM hesaplama)     - Fonksiyon Çağrı Derinliği Analizi (YENİ)     - Değişken Yaşam Süresi Analizi (YENİ)  NOT: CLI analizi bu modülden çıkarılmıştır. (CLIAnalizor'a taşındı)
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: davranissal_analiz_yap, _analyze_behavioral, _categorize_layer, _analyze_state_mutation, _analyze_type_coupling, _analyze_error_handling, _analyze_local_vars, _analyze_global_vars, _analyze_control_flow, _analyze_shadowing, _update_var_lifetimes, _calculate_cohesion, _analyze_call_depth, _write_behavioral_report, _create_behavioral_report, _create_summary, dfs.
+Çağrı/yol başvuruları: yok.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/Moduller/gh.py`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: yok.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/Moduller/ghz.py`
+
+uXBasic Teknik Kitap - Bolum 2: Bolum 1-7 icerigi (Giris, Mimari, Preprocess/Lexer, Parser, Semantic, HIR/Layout, MIR)
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: chapter_1, chapter_2, chapter_3.
+Çağrı/yol başvuruları: yok.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/Moduller/GuvenlikAnalizor.py`
+
+===================================================================    GÜVENLİK ANALİZÖR - TAINT, BUFFER OVERFLOW & SQL INJECTION =================================================================== Mimar: Zühtü Mete Dinler & Gemini PRO Sürüm: 3.1  Bu modül, FreeBasic (.fbs) kaynak kodlarının güvenlik açıklarını analiz eder:      - Taint Analizi (Kullanıcı girdilerinin akışı)     - Buffer Overflow Riski     - SQL Injection Potansiyeli     - Güvensiz Fonksiyon Kullanımı     - Format String Vulnerabilities (YENİ)     - Command Injection Riski (YENİ)     - Path Traversal (YENİ)     - Hardcoded Credentials (YENİ)     - Güvenlik Skoru (YENİ)  NOT: Bu modül, StatikAnalizor ve DavranissalAnalizor çıktılarını  kullanarak daha derin güvenlik analizi yapar.
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: guvenlik_analiz_yap, _find_user_inputs, _find_unsafe_functions, _find_buffer_overflow, _find_sql_injection, _find_command_injection, _find_path_traversal, _find_hardcoded_credentials, _find_format_string, _analyze_taint_flow, _calculate_security_metrics, _get_context, _generate_recommendations, _write_security_report, _create_summary.
+Çağrı/yol başvuruları: yok.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/Moduller/init_.py`
+
+===================================================================    uXBasic ANALİZ MODÜLLERİ - PAKET BAŞLANGIÇ DOSYASI =================================================================== Bu paket, FreeBasic (.fbs) kaynak kodlarını analiz eden tüm modülleri içerir.  Modüller:     - StatikAnalizor    : Sembol tablosu & bağımlılık grafiği     - DavranissalAnalizor : State mutasyon & type coupling & guard     - CLIAnalizor       : CLI flow & deprecated & exit code     - TopolojikAnalizor : SCC & layer & merkez noktalar     - KaliteAnalizor    : Complexity & metrics & maintainability     - GuvenlikAnalizor  : Taint & buffer overflow & SQL injection     - RAGVeriHazirlayici : Embedding & context & JSON export
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: yok.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/Moduller/KaliteAnalizor.py`
+
+===================================================================    KALİTE ANALİZÖR - COMPLEXITY, METRICS & MAINTAINABILITY =================================================================== Mimar: Zühtü Mete Dinler & Gemini PRO Sürüm: 3.1  Bu modül, FreeBasic (.fbs) kaynak kodlarının kalite metriklerini analiz eder:      - Cyclomatic Complexity (McCabe) - Kod karmaşıklığı     - Halstead Metrikleri - Software Science     - Maintainability Index - Bakım kolaylığı     - Kod Tekrarı Analizi (Duplication)     - Dead Code Tespiti (Kullanılmayan kod)     - Yorum Oranı ve Dokümantasyon Kalitesi (YENİ)     - Kod Kokusu Tespiti (Code Smells) (YENİ)     - Derin İç İçe Geçmişlik (Nesting Depth) (YENİ)     - Modül Bağımsızlık Skoru (YENİ)  NOT: Bu modül, StatikAnalizor ve DavranissalAnalizor çıktılarını  kullanarak daha derin kalite analizi yapar.
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: kalite_analiz_yap, _calculate_basic_metrics, _calculate_cyclomatic_complexity, _calculate_halstead_metrics, _calculate_maintainability_index, _calculate_comment_ratio, _detect_code_smells, _detect_duplications, _detect_dead_code, _calculate_nesting_depth, _calculate_independence_score, _generate_recommendations, _write_quality_report, _create_summary.
+Çağrı/yol başvuruları: yok.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/Moduller/KodAnalizor.py`
+
+uXBasic derin kod analizcisi  (Moduller\KodAnalizor.py; orkestratör: paketleyici31.py -K)  Amaç: .fbs / .bas / .bi / .inc / .uxmh / .uxb kaynaklarının tamamından, doğrulanabilir biçimde   - her rutinin (FUNCTION, SUB, CONSTRUCTOR, DESTRUCTOR, PROPERTY, OPERATOR, METHOD) imzasını, girdisini, çıktısını,     yerel değişkenlerini, çağırdığı rutinleri, okuduğu/yazdığı global değişkenleri, kullandığı tipleri;   - her TYPE / UNION / ENUM / CLASS / INTERFACE'in alanlarını, metotlarını, miras zincirini;   - global değişken ve sabitleri, makroları;   - dosyalar arası #include ağını (döngüler, katmanlar), rutinler arası çağrı ağını;   - SELECT CASE ve IF/ELSEIF zincirlerinden oluşan karar tablolarını çıkarır; rutin/modül amaçlarını varsa ajan_paketi önbelleklerinden ekler.  Kaynak koda DOKUNMAZ; yalnız okur. Çıktı: tek dosya klasörünün altında kod_analiz\ (uxb\tekdosyaklsoru\kod_analiz). Orkestratör arayüzü: kod_analiz_yap(all_files, target_dir) — diğer analiz modülleriyle aynı imza. Sınırlar (bilerek, raporda da yazılı): satır tabanlı çözümleme (tam bir derleyici ayrıştırıcısı değil); koşullu derleme (#if) dallarının hepsi çözümlenir; çağrılar ada göre çözülür (aşırı yüklemede adaylar listelenir); ByRef argümanla dolaylı yazma ve işaretçi takma adları izlenmez.
+
+```text
+ap.add_argument('-d', '--dir', default=';'.join((str(WORKSPACE / r) for r in DEFAULT_ROOTS)), help="kaynak kökleri, ';' ile")
+ap.add_argument('-o', '--out', default=str(TEK_DOSYA / 'kod_analiz'), help='çıktı klasörü (varsayılan: tek dosya klasörü\\kod_analiz)')
+ap.add_argument('-n', '--no-dogrula', action='store_true', help='ctags / rutinler.tsv çapraz doğrulamasını atla')
+```
+Rutinler: scan_line, lex_file, split_stmts, split_top, match_paren, squash, parse_params, parse_header, _first_top_char, _name_dims_type_init, parse_declarators, new_routine, parse_structure, rhs_assign_info, describe_case, classify_table, analyze_body, pick_defs, visible, type_has_field, resolve_method, read_text, iter_source_files, build_all, build_ctx, analyze_all, resolve_include, module_graph, load_purposes, attach_purposes, _sha, ek_oge_listesi, attach_ek, link_inheritance, qname, fmt_params, routine_lines, type_lines, var_lines, module_call_graph, module_text, tables_text, jsonable, write_jsonl, write_tsv, routine_row, write_outputs, network_md, summary_md, cross_check, c_cpp_analiz, calistir, kod_analiz_yap, main, __init__, __init__, __init__, active_cases, pop_to, finalize, new_case, lay.
+Çağrı/yol başvuruları: Moduller\\KodAnalizor.py, Moduller\\paketleyici31.py, paketleyici31.py, uxb_harita_doldur.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/Moduller/paketleyici31.py`
+
+===================================================================    uXBasic PAKETLEYICI 3.1 - TÜM SİSTEMİN ORKESTRATÖRÜ (RAG MASTER ORCHESTRATOR) =================================================================== Mimar: Zühtü Mete Dinler & Gemini PRO & DeepSeek Sürüm: 3.1 (2026-10-06: tek dosya klasörü, modül başına txt, bayt sınırlı paketler, tek harfli anahtarlar, tüm analiz ve         doldurma adımları bu programın anahtarı)  Tek dosya klasörü (sistemin TEK yeri): uxb\tekdosyaklsoru.  Başka hiçbir klasör "tek dosya klasörü" olarak kullanılmaz.
+
+```text
+p.add_argument('-d', '--dir', type=str, default=None)
+p.add_argument('-s', '--size', type=int, default=None)
+p.add_argument('-o', '--out', type=str, default=None)
+p.add_argument('-e', '--ext', type=str, default=None)
+p.add_argument('-m', '--modules', type=str, default=None)
+p.add_argument('-k', '--kes', action='store_true')
+p.add_argument('-n', '--modul-yok', action='store_true')
+p.add_argument('-B', '--kutuphane-paketleri', action='store_true')
+p.add_argument('-j', '--json', action='store_true')
+p.add_argument('-h', '--help', action='store_true')
+p.add_argument(f'-{harf}', f'--{ad}', action='store_true')
+p.add_argument(f'-{harf}', action='store_true')
+```
+Rutinler: modulleri_import_et, duz_ad, dosya_listesi, _oku, _baslik, harita_yaz, _eskileri_tasi, modul_txt_yaz, paketle, dogrula, kutuphane_paketleri_yaz, main, yeni_paket, yaz, __init__, help_metni_bas, argumanlari_ayarla, _env_kb, dosyalari_listele, dosyalari_tara, _sinir_raporu_yaz, analiz_zincirini_calistir, _master_rapor_birlestir, _json_export, _oku_beni_yaz, adim, sistem_adimi, _ek_satir, calistir, js, checked.
+Çağrı/yol başvuruları: paketleyici3.py, paketleyici31.py, sys.exe, tools/uxb_ajan_paketi.py, tools/uxb_harita_doldur.py, tools/uxb_map_system.py, tools/uxb_token_manager.py, uxb_ajan_paketi.py, uxb_harita_doldur.py, uxb_map_system.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/Moduller/RAGVeriHazirlayici.py`
+
+===================================================================    RAG VERİ HAZIRLAYICI - EMBEDDING, CONTEXT & VECTOR EXPORT =================================================================== Mimar: Zühtü Mete Dinler & Gemini PRO Sürüm: 3.1  Bu modül, tüm analiz sonuçlarını birleştirerek RAG (Retrieval-Augmented Generation) ve LLM sistemleri için optimize edilmiş veri hazırlar:      - Tüm Analiz Sonuçlarını Birleştirme     - Embedding için Metin Normalizasyonu     - Context Window Optimizasyonu     - JSON/JSONL Export     - Chunking ve Batching (YENİ)     - Metadata Zenginleştirme (YENİ)     - Vektör Database Hazırlığı (YENİ)     - Sorgu Optimizasyonu (YENİ)     - RAG Pipeline Konfigürasyonu (YENİ)  NOT: Bu modül, StatikAnalizor, DavranissalAnalizor, CLIAnalizor, TopolojikAnalizor, KaliteAnalizor ve GuvenlikAnalizor çıktılarını kullanır.
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: rag_verisi_hazirla, _load_all_analysis, _build_rag_data, _parse_static_analysis, _add_behavioral_data, _add_cli_data, _add_topological_data, _add_quality_data, _add_security_data, _generate_embeddings, _create_embedding_text, _get_function_context, _optimize_context_windows, _module_to_text, _enrich_metadata, _export_data, _generate_pipeline_config, _collect_recommendations, _calculate_statistics, _create_summary, _extract_section, _parse_list, _egitim_negatif_program, _egitim_kaynak_adi, _egitim_calisma_agaci, _egitim_bolum, _egitim_oku, _egitim_bas_aciklama, _egitim_kesim_noktalari, _dk_kayit_tablolari, _dk_kilavuz_bloklari, _dk_dogrulanmis_ornekler, _dk_test_parcalari, dil_kartlari_ekle, egitim_verisi_uret, govde, sozluk, yaz, satirlar_of.
+Çağrı/yol başvuruları: yok.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/Moduller/RAGVeriHazirlayici_TAM_SURUM.py`
+
+===================================================================    RAG VERİ HAZIRLAYICI - EMBEDDING, CONTEXT & VECTOR EXPORT =================================================================== Mimar: Zühtü Mete Dinler & Gemini PRO Sürüm: 3.1  Bu modül, tüm analiz sonuçlarını birleştirerek RAG (Retrieval-Augmented Generation) ve LLM sistemleri için optimize edilmiş veri hazırlar:      - Tüm Analiz Sonuçlarını Birleştirme     - Embedding için Metin Normalizasyonu     - Context Window Optimizasyonu     - JSON/JSONL Export     - Chunking ve Batching (YENİ)     - Metadata Zenginleştirme (YENİ)     - Vektör Database Hazırlığı (YENİ)     - Sorgu Optimizasyonu (YENİ)     - RAG Pipeline Konfigürasyonu (YENİ)  NOT: Bu modül, StatikAnalizor, DavranissalAnalizor, CLIAnalizor, TopolojikAnalizor, KaliteAnalizor ve GuvenlikAnalizor çıktılarını kullanır.
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: rag_verisi_hazirla, _load_all_analysis, _build_rag_data, _parse_static_analysis, _add_behavioral_data, _add_cli_data, _add_topological_data, _add_quality_data, _add_security_data, _generate_embeddings, _create_embedding_text, _get_function_context, _optimize_context_windows, _module_to_text, _enrich_metadata, _export_data, _generate_pipeline_config, _collect_recommendations, _calculate_statistics, _create_summary, _extract_section, _parse_list.
+Çağrı/yol başvuruları: yok.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/Moduller/RaporBirlestirici.py`
+
+===================================================================    RAPOR BİRLEŞTİRİCİ - TÜM ANALİZ RAPORLARINI BİRLEŞTİRİR =================================================================== Mimar: Zühtü Mete Dinler & Gemini PRO Sürüm: 3.1  Bu modül, tüm analiz modüllerinin çıktılarını tek bir kapsamlı rapor altında birleştirir ve çeşitli formatlarda sunar.  Özellikler:     - Tüm raporları tek bir HTML sayfasında birleştirme     - PDF export (opsiyonel)     - Dashboard görselleştirme     - Özet istatistikler     - Modül bazlı detaylı görünüm     - Filtreleme ve arama     - Responsive tasarım  Kullanım:     python RaporBirlestirici.py --dir <target_dir> --format html
+
+```text
+parser.add_argument('--dir', '-d', type=str, default='.', help='Analiz çıktılarının bulunduğu dizin')
+parser.add_argument('--format', '-f', type=str, default='html', choices=['html', 'md', 'all'], help='Rapor formatı')
+parser.add_argument('--output', '-o', type=str, default=None, help='Çıktı dosyası adı')
+```
+Rutinler: main, __init__, _verileri_yukle, _modulleri_cikar, _istatistikleri_hesapla, html_rapor_olustur, _html_header, _html_ozet_kartlari, _html_istatistikler, _html_modul_listesi, _html_guvenlik, _html_kalite, _html_kalite_metrikleri, _html_cli, _html_cli_oneriler, _html_topolojik, _html_saglik_skoru, _html_footer, md_rapor_olustur, rapor_kaydet.
+Çağrı/yol başvuruları: RaporBirlestirici.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/Moduller/StatikAnalizator.py`
+
+===================================================================    STATİK ANALİZÖR - SEMBOL TABLOSU & BAĞIMLILIK GRAFİĞİ =================================================================== Mimar: Zühtü Mete Dinler & Gemini PRO Sürüm: 3.1  Bu modül, FreeBasic (.fbs) kaynak kodlarını analiz ederek:     - Sembol tablosu (functions, subs, types, declares, globals, locals)     - Include bağımlılık grafiği     - Scope Shadowing (gölgeleme) analizi     - Call graph (çağrı grafiği)     - State read/write analizi     - Type coupling analizi     - Error handling gates analizi     - Layer skorlama ve sınıflandırma  çıktılarını üretir.
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: statik_analiz_yap, _first_pass_structural_analysis, _second_pass_deep_analysis, _build_reverse_graph, _calculate_layer_scores, _analyze_shadowing, _write_dependency_graph, _write_master_report, _create_module_report, _create_summary, get_all, get_all_descendants, get_all_ancestors, get_all_descendants, get_all_ancestors.
+Çağrı/yol başvuruları: yok.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/Moduller/TestModulu.py`
+
+===================================================================    TEST MODÜLÜ - TÜM ANALİZ MODÜLLERİNİN TEST EDİLMESİ =================================================================== Mimar: Zühtü Mete Dinler & Gemini PRO Sürüm: 3.1  Bu modül, tüm analiz modüllerini test etmek için kullanılır.  Özellikler:     - Unit test (Birim test)     - Entegrasyon testi     - Performans testi     - Mock veri oluşturma     - Test raporu oluşturma     - Hata yakalama ve raporlama  Kullanım:     python TestModulu.py --module all     python TestModulu.py --module statik     python TestModulu.py --module davranissal --verbose
+
+```text
+parser.add_argument('--module', '-m', type=str, default='all', help='Test edilecek modül (statik, davranissal, cli, topolojik, kalite, guvenlik, rag, entegrasyon, all)')
+parser.add_argument('--verbose', '-v', action='store_true', help='Detaylı çıktı')
+parser.add_argument('--list', '-l', action='store_true', help='Mevcut modülleri listele')
+```
+Rutinler: main, __init__, add_pass, add_fail, add_error, add_skip, total, success_rate, to_dict, __init__, _setup_test_env, _cleanup_test_env, _assert_equal, _assert_true, _assert_contains, _assert_greater, test_statik_analizor, test_davranissal_analizor, test_cli_analizor, test_topolojik_analizor, test_kalite_analizor, test_guvenlik_analizor, test_rag_veri_hazirlayici, test_entegrasyon, calistir, _rapor_olustur.
+Çağrı/yol başvuruları: TestModulu.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/Moduller/TopolojikAnalizor.py`
+
+===================================================================    TOPOLOJİK ANALİZÖR - SCC, LAYER & MERKEZ NOKTA ANALİZİ =================================================================== Mimar: Zühtü Mete Dinler & Gemini PRO Sürüm: 3.1  Bu modül, FreeBasic (.fbs) projelerinin mimari topolojisini analiz eder:      - Tarjan SCC (Strongly Connected Components) - Döngüsel bağımlılıklar     - Topolojik Derinlik Hesaplama (Layer analizi)     - Fan-In / Fan-Out Analizi     - Kritik Merkez Noktaları (Risk analizi)     - Modül Etki Alanı Analizi (YENİ)     - Bağımlılık Zinciri Optimizasyonu (YENİ)     - Paralel Derleme Önerileri (YENİ)  NOT: Bu modül, StatikAnalizor'un çıktısı olan harita_zincir.txt dosyasını kullanır. Paketleyici3.1 önce StatikAnalizor'u çalıştırmalıdır.
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: topolojik_analiz_yap, _verileri_yukle, _tarjan_scc, _topolojik_derinlik_hesapla, _layer_grupla, _fan_analizi, _kategori_belirle, _kritik_merkezler, _etki_alani_analizi, _paralel_derleme_sirasi, _write_topolojik_report, _calculate_health_score, _create_summary, strong_connect, get_depth, get_all_descendants, get_all_ancestors.
+Çağrı/yol başvuruları: yok.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/Moduller/YamaMotoru.py`
+
+===================================================================    YAMA MOTORU - KOD DEĞİŞİKLİKLERİNİ GÜVENLİ UYGULAMA =================================================================== Mimar: Zühtü Mete Dinler & Gemini PRO Sürüm: 3.1  Bu modül, LLM tarafından oluşturulan kod değişikliklerini güvenli bir  şekilde uygulamak, geri almak ve yönetmek için tasarlanmıştır.  Özellikler:     - Garantili LIFO Geri Alma (Rollback)     - Atomik İşlem (Tüm emirler başarılı olmalı)     - $.i.$ Esnekliği (Değişken satır aralığı)     - Hafıza Yeteneği (ayarlar.json)     - Geliştirilmiş Loglama  Kullanım:     1) LLM'den gelen kod değişikliklerini emir.txt'ye yapıştırın     2) Programı çalıştırın     3) Geri alma seçenekleri ile hatalı değişiklikleri geri alın
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: main, __init__, _klasorleri_hazirla, _oturum_bilgilerini_yukle, _ayarlari_yukle, _ayarlari_kaydet, _log_yaz, _kaynak_dosya_bul, _satirlara_ayir, _eslesme_kontrolu, geri_al, emirleri_isles, calistir, _geri_alma_menusu.
+Çağrı/yol başvuruları: yok.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/OllamaAsistan.py`
+
+Ollama Ayarları Yalnızca bu uzantılara sahip dosyaları okur (Büyük binary dosyaların okunmasını engeller)
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: main, __init__, dosya_ekle, klasor_ekle, baglami_goster, baglami_temizle, ollama_sor, harita_ekle.
+Çağrı/yol başvuruları: yok.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/paketleyici3.py`
+
+paketleyici3.py — ADI KORUNUR; HER ŞEYİ Moduller\paketleyici31.py (tüm sistemin orkestratörü) yapar. Eski anahtarlar çevrilir: -d, -s, -o, -h aynen; -m <source|cwd|script|custom> (eski çıkış modu) YOK SAYILIR çünkü sistemin tek dosya klasörü vardır (uxb\tekdosyaklsoru); -m <liste> (analiz listesi) aynen geçer. Analiz anahtarı verilmezse eskisi gibi statik + davranışsal analiz de yapılır (-S -D). Yeni anahtarlar için: python paketleyici3.py -h
+
+```text
+positional: sys.argv[i]
+positional: sys.argv[i + 1]
+positional: sys.argv[i + 1]
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: Moduller\\paketleyici31.py, paketleyici3.py, paketleyici31.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/paketleyici3_01.py`
+
+paketleyici3_01.py — paketleyici3.py ile AYNI programdır (eskiden yalnız yardım metnindeki ad farklıydı). Adı korunur.
+
+```text
+positional: sys.argv[1:]
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: paketleyici3.py, paketleyici3_01.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/uxb_ajan_paketi.py`
+
+UXBc ajan paketi kurucusu (Claude ve Codex için "tekdosya" düşük-token paketi).  Girdi : en son harita envanteri (symbol_inventory_full.json) + amaç önbelleği (uxb_purpose_fill.py) Çıktı : ajan_paketi/  -> OKU_BENI.md, kapsam.md, rutinler.tsv, modul_dizini.tsv,                          moduller/M*.md (boyut sınırlı paketler), tipler/T*.md  Amaç cümlelerinin kaynağı her satırda etiketlenir:   [yorum]      kaynak kodda rutinin hemen üstündeki yorum satırı (doğruluğu garanti değil)   [llm]        yerel modelin taslağı (DOĞRULANMADI; kullanmadan önce kaynağı oku)   [tanimdan:x] prototipin (declare) adı aynı olan tanımdan miras aldığı amaç  Örnek:   python tools\uxb_ajan_paketi.py   python tools\uxb_ajan_paketi.py --size 48
+
+```text
+ap.add_argument('--out', default=str(V4 / 'ajan_paketi'))
+ap.add_argument('--size', type=int, default=64, help='Modül/tip paketlerinin hedef üst sınırı (KB).')
+ap.add_argument('--cache', default=str(pf.DEFAULT_CACHE))
+```
+Rutinler: load_layer_rules, layer_of, tsv, group_chunks, slug, cached_purpose, main, latest_by_file.
+Çağrı/yol başvuruları: scripts\\40_amac_uret.bat, scripts\\41_ajan_paketi_yenile.bat, scripts\\42_harita_doldur.bat, tools\\uxb_ajan_paketi.py, uxb_gemini_fill.py, uxb_purpose_fill.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/uxb_chroma_index.py`
+
+-*- coding: utf-8 -*- ============================================================================= V4 YORUMLU NOT: CHROMADB INDEX Kaynak dosyaları okur, make_chunks ile parçalara böler, Ollama embedding üretir, ChromaDB PersistentClient ile index/chroma_db altına kalıcı olarak yazar. ids/docs/metas listeleri Chroma upsert işlemine gider. =============================================================================
+
+```text
+ap.add_argument('--config', default='config.json')
+ap.add_argument('--rebuild', action='store_true', help='Eski revizyon korunarak yeniden vektörleştirir.')
+ap.add_argument('--max-chunks', type=int, default=0)
+```
+Rutinler: batched, get_or_create_collection, load_old_manifest, build_index, main.
+Çağrı/yol başvuruları: scripts\\install_requirements.bat.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/uxb_chroma_search.py`
+
+-*- coding: utf-8 -*- ============================================================================= V4 YORUMLU NOT: SEMANTIC SEARCH Soru embedding'e çevrilir, ChromaDB'de benzer chunklar aranır. Dönen sonuçta source=file:line, layer, score, text ve metadata alanları bulunur. =============================================================================
+
+```text
+ap.add_argument('--config', default='config.json')
+ap.add_argument('--q', required=True)
+ap.add_argument('--top-k', type=int, default=None)
+```
+Rutinler: chroma_search, main, authority.
+Çağrı/yol başvuruları: scripts\01_indexle.bat, scripts\\install_requirements.bat.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/uxb_collect_sources.ps1`
+
+Bu dosya config.json icindeki collector_profiles bolumunu kullanir. Hedef: istedigin klasorden istedigin dosya tiplerini kaynaklar/ altina guvenli kopyalamak.
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: Read-JsonFile, To-Array, Show-Profiles, Ask-YesNo.
+Çağrı/yol başvuruları: cmd.exe, scripts\01_indexle.bat.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/uxb_common.py`
+
+-*- coding: utf-8 -*- ============================================================================= V4 YORUMLU NOT: ORTAK ALT YAPI Bu modül config okuma, dosya tarama, dosya okuma, chunk üretme ve katman tahmini gibi bütün araçların ortak kullandığı fonksiyonları içerir. cfg: dict; config.json ayarlarıdır. Path: pathlib.Path dosya/klasör yoludur. Chunk sözlüğü: text, line_start, line_end, char_start, char_end alanlarını taşır. =============================================================================
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: load_config, abs_from_root, rel_to_root, ensure_dirs, is_excluded, iter_source_files, read_text_file, sha1_text, detect_language_by_ext, detect_layer, line_number_at_offset, make_chunks, safe_json_dump, now_stamp.
+Çağrı/yol başvuruları: yok.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/uxb_egitim.py`
+
+uxb_egitim.py — yerel kodlayıcı modeli (Qwen2.5-Coder) uXBasic verisiyle LoRA ile ince ayarlar. CPU'da çalışır.  Veri: uxb\tekdosyaklsoru\egitim\{train,valid}.jsonl  (paketleyici31.py -F ile üretilir). Eğitim ortamı: %USERPROFILE%\.uxb\egitim_venv  (torch-cpu + transformers + peft). Bu betik o ortamın python'uyla çalıştırılır:    %USERPROFILE%\.uxb\egitim_venv\Scripts\python.exe tools\uxb_egitim.py dene            3 adımlık hız ölçümü (adım/sn raporlar)   ...python.exe tools\uxb_egitim.py egit --adim 600   eğitimi başlatır / kaldığı adımdan sürdürür (kontrol noktası her 25 adımda)   ...python.exe tools\uxb_egitim.py degerlendir        valid kümesinde kayıp (loss) ölçer   ...python.exe tools\uxb_egitim.py birlestir          LoRA'yı modele gömer, Ollama'ya 'uxb-coder' olarak kaydeder  Not: CPU eğitimi yavaştır (4 çekirdek dizüstü). Bu yüzden varsayılan model 0.5B; --model ile 1.5B/3B seçilebilir (RAM ve süre artar). Güvenli: çıktılar yalnız <UxbRAG V4>\egitim_cikti altına yazılır; Ollama'daki mevcut modellere dokunulmaz (yeni ad: uxb-coder).
+
+```text
+ap.add_argument('komut', choices=['dene', 'egit', 'degerlendir', 'birlestir'])
+ap.add_argument('--model', default=VARSAYILAN_MODEL)
+ap.add_argument('--ad', default='qwen05_uxb_v1', help='çıktı alt klasörü')
+ap.add_argument('--tur', default=VARSAYILAN_TURLER)
+ap.add_argument('--ornek', type=int, default=2000, help='en çok örnek (0 = hepsi)')
+ap.add_argument('--uzunluk', type=int, default=768)
+ap.add_argument('--adim', type=int, default=600)
+ap.add_argument('--birikim', type=int, default=8, help='gradyan birikimi (etkin batch)')
+ap.add_argument('--lr', type=float, default=0.0002)
+ap.add_argument('--is-parcacigi', type=int, default=6)
+ap.add_argument('--ollama-adi', default='uxb-coder')
+```
+Rutinler: veri_yukle, tokenle, model_kur, batch_kayip, egit, degerlendir, birlestir, main.
+Çağrı/yol başvuruları: ...python.exe, \\.uxb\\egitim_venv\\Scripts\\python.exe, paketleyici31.py, tools\\Moduller\\paketleyici31.py, tools\\uxb_egitim.py, uxb_egitim.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/uxb_emir_izleyici.py`
+
+Emir İzleyici — Opera eklentisinden gelen soruları işle
+
+```text
+parser.add_argument('--watch', action='store_true', help='Sürekli izle')
+parser.add_argument('--interval', type=int, default=5, help='Kontrol süresi (sn)')
+```
+Rutinler: __init__, process.
+Çağrı/yol başvuruları: yok.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/uxb_emir_openclaw.py`
+
+Emir Patch Engine — OpenClaw ile test ve rapor
+
+```text
+parser.add_argument('--order-id', required=True)
+parser.add_argument('--code', required=True)
+```
+Rutinler: __init__, test_and_report.
+Çağrı/yol başvuruları: yok.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/uxb_groq.py`
+
+uXBasic Groq API Client — Ücretsiz, sınırsız LLM erişimi  Groq'un mixtral-8x7b-32768 modeli ücretsiz API sunuyor. Token limitı yok; rate limit dakikada 30 istek.  Kullanım:   python uxb_groq.py --prompt "KOD" --model mixtral-8x7b-32768   python uxb_groq.py --validate purpose_cache.jsonl --output groq_verified.jsonl
+
+```text
+parser.add_argument('--prompt', type=str, help='Soru gönder')
+parser.add_argument('--model', type=str, default=None, help='Model adı (boşsa GROQ_MODEL ya da varsayılan)')
+parser.add_argument('--temperature', type=float, default=0.3)
+parser.add_argument('--max-tokens', type=int, default=150)
+parser.add_argument('--validate', type=str, help='Amaçları doğrula (input JSONL)')
+parser.add_argument('--output', type=str, help='Çıktı dosyası')
+parser.add_argument('--status', action='store_true', help='Groq durumunu kontrol et')
+```
+Rutinler: verify_purposes, main, __init__, _rate_limit, generate, batch_process.
+Çağrı/yol başvuruları: uxb_groq.py, uxb_purpose_fill.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/uxb_harita_doldur.py`
+
+UXBc harita belgelerini dışarıdaki bir yapay zekâ ile doldurur: Gemini, ChatGPT (OpenAI), Claude (Anthropic), Kimi (Moonshot). Mete'nin kararı (2026-09-27/28): kaynak kod bu amaçla seçilen sağlayıcıya gönderilebilir; anahtarları Mete kendisi girer.  İşler (--is):   amac   Rutinlerin tek cümlelik Türkçe amacı.   modul  Her kaynak dosyası için TEK istekte: 2-4 cümlelik özet + derleme hattındaki rolü + önemli rutinler + haritayı          kullanacak ajanın soracağı 4-6 soru-cevap (SSS).   hepsi  amac -> modul.  Gönderim (her istekte modülün TAMAMI gider; satır numaralı "dosya.txt" metni olarak):   --gonderim modul   (varsayılan) istekte hedef modül(ler)in tam metni. Küçük modüller aynı isteğe birlikte girer.   --gonderim paket   Kaynaklar klasör başına tek txt paketlerine (ajan_paketi/gonderim/*.txt; büyük klasörler ≤300 bin                      karakterlik parçalara) toplanır. Gemini ve Claude'a her parça BİR KERE yüklenir (Files API) ve                      sonraki isteklerde yalnız dosya kimliğiyle anılır; ChatGPT/Kimi'de parça metni istekle gider.   Paketleri yalnız üretmek (başka araç/eklenti ile elle yüklemek için): --paket-uret  Sağlayıcı:   --saglayici gemini|chatgpt|claude|kimi   tek sağlayıcı   --saglayici zincir                       UXB_ZINCIR sırasıyla (varsayılan gemini,gemini2,kimi,chatgpt,claude): biri günlük                                            sınırına ya da anahtar/model hatasına ulaşınca sıradaki kaldığı yerden devam eder. Sonuçlar `ajan_paketi/*_onbellek.jsonl`'a `source=<sağlayıcı>` ile yazılır; ardından: python tools\uxb_ajan_paketi.py  Anahtarlar ve ayarlar: %USERPROFILE%\.uxb\api_anahtarlari.env (proje DIŞINDA). Aynı adlı ortam değişkeni dosyanın önüne geçer. Anahtar URL'ye konmaz, istek başlığında gider.
+
+```text
+ap.add_argument('--saglayici', default='', help='gemini | chatgpt | claude | kimi | zincir')
+ap.add_argument('--is', dest='is_', choices=['amac', 'modul', 'ek', 'hepsi'], default='hepsi', help='amac = rutin amaçları; modul = dosya özeti + SSS; ek = tip/global/karar tablosu amaçları; hepsi = üçü')
+ap.add_argument('--gonderim', choices=['modul', 'paket'], default='modul')
+ap.add_argument('--paket-uret', action='store_true', help='Yalnız klasör paketlerini üret (ajan_paketi/gonderim) ve çık.')
+ap.add_argument('--model', default='')
+ap.add_argument('--rpm', type=float, default=0)
+ap.add_argument('--rpd', type=int, default=-1, help='Günlük en fazla istek (0 = sınırsız, -1 = ayar dosyası).')
+ap.add_argument('--max-istek', type=int, default=0, help='Bu çalıştırmada sağlayıcı başına en fazla istek.')
+ap.add_argument('--max-dakika', type=float, default=0)
+ap.add_argument('--path-filter', default='')
+ap.add_argument('--parti-rutin', type=int, default=40, help='Bir istekte en fazla rutin (amac).')
+ap.add_argument('--parti-karakter', type=int, default=120000, help='Küçük modülleri birleştirirken istek başına üst sınır.')
+ap.add_argument('--min-rutin', type=int, default=3)
+ap.add_argument('--llm-yenile', type=int, default=1)
+ap.add_argument('--dry-run', action='store_true')
+```
+Rutinler: ayarlari_oku, file_sha, load_jsonl, mimari_ozeti, modul_metni, json_coz, slug, paketleri_uret, gemini_semasi, http_json, cerceve_metni, kopru_baglam_metni, bolumlu_cevabi_coz, dur_mesaji, amac_isleri, modul_isleri, ek_isleri, istemci_kur, main, __init__, bekle, say, __init__, walk, __init__, yukle, sor, _http_sor, _kopru_gonder, _kopru_baglam, _kopru_sor, _claude_sdk, _claude_sor, __init__, hazirla, __init__, hata, basari, yaz.
+Çağrı/yol başvuruları: Moduller\KodAnalizor.py, paketleyici31.py, tools\\Moduller\\paketleyici31.py, tools\\uxb_ajan_paketi.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/uxb_hybrid_ask.py`
+
+-*- coding: utf-8 -*- ============================================================================= V4 YORUMLU NOT: ANA HIBRIT RAG HATTI Bu ana komuttur: soru -> reducer -> rg -> Chroma -> merge -> Ollama chat_model. build_context modelin okuyacağı bağlamı hazırlar; ask tüm hattı çalıştırır. latest_hybrid_context.json hata analizi için son bağlamı kaydeder. =============================================================================
+
+```text
+ap.add_argument('--config', default='config.json')
+ap.add_argument('--q', required=True)
+ap.add_argument('--only-context', action='store_true')
+```
+Rutinler: _short, build_prompt, source_definition_answer, ask_hybrid, main.
+Çağrı/yol başvuruları: yok.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/uxb_hybrid_ask_yeni.py`
+
+-*- coding: utf-8 -*- ============================================================================= V4 YORUMLU NOT: ANA HIBRIT RAG HATTI Bu ana komuttur: soru -> reducer -> rg -> Chroma -> merge -> Ollama chat_model. build_context modelin okuyacağı bağlamı hazırlar; ask tüm hattı çalıştırır. latest_hybrid_context.json hata analizi için son bağlamı kaydeder. =============================================================================
+
+```text
+ap.add_argument('--config', default='config.json')
+ap.add_argument('--q', required=True)
+ap.add_argument('--only-context', action='store_true')
+```
+Rutinler: _short, build_prompt, ask_hybrid, main.
+Çağrı/yol başvuruları: yok.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/uxb_index_status.py`
+
+-*- coding: utf-8 -*- ============================================================================= V4 YORUMLU NOT: DURUM RAPORU Kaç kaynak dosya var, Chroma klasörü var mı, symbol_index yazılmış mı, config hangi modelleri kullanıyor ve Ollama hangi modelleri görüyor gösterir. =============================================================================
+
+```text
+ap.add_argument('--config', default='config.json')
+```
+Rutinler: main.
+Çağrı/yol başvuruları: scripts\\01_indexle.bat, tools\\uxb_chroma_index.py, tools\\uxb_symbol_scan.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/uxb_layer_check.py`
+
+-*- coding: utf-8 -*- ============================================================================= V4 YORUMLU NOT: KATMAN KONTROLU Bir sembol/komut hangi katman dosyalarında geçiyor hızlıca gösterir. Örn CALL API için lexer/parser/MIR/runtime/test bulgularını ayırmaya yarar. =============================================================================
+
+```text
+ap.add_argument('--config', default='config.json')
+ap.add_argument('--symbol', required=True)
+```
+Rutinler: layer_check, main.
+Çağrı/yol başvuruları: yok.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/uxb_map/grammar_src/tree-sitter-freebasic-main/bindings/python/tests/test_binding.py`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: test_can_load_grammar.
+Çağrı/yol başvuruları: yok.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/uxb_map/grammar_src/tree-sitter-freebasic-main/bindings/python/tree_sitter_freebasic/__init__.py`
+
+FreeBasic grammar for tree-sitter
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: _get_query, __getattr__, __dir__.
+Çağrı/yol başvuruları: yok.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/uxb_map/grammar_src/tree-sitter-freebasic-main/setup.py`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: run, get_tag.
+Çağrı/yol başvuruları: yok.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/uxb_map_lookup.py`
+
+UXBc harita çıktılarını düşük-token biçimde sorgular.  Bu araç büyük JSON envanterlerini LLM'e komple vermek yerine yalnız istenen sembolü veya dil yüzeyi maddesini küçük bir metin çıktısı olarak gösterir.
+
+```text
+parser.add_argument('--out', default='', help='Belirli bir harita çıktı dizini. Boşsa latest_summary.json kullanılır.')
+sym.add_argument('name')
+sym.add_argument('--kind', default='')
+sym.add_argument('--contains', action='store_true')
+sym.add_argument('--limit', type=int, default=20)
+surf.add_argument('name')
+surf.add_argument('--category', choices=['keywords', 'preprocessor_commands', 'operators', 'types', 'data_structures', 'builtin_candidates'], default='')
+surf.add_argument('--contains', action='store_true')
+surf.add_argument('--limit', type=int, default=20)
+```
+Rutinler: read_json, latest_output_dir, short_purpose, print_symbol, print_surface, print_summary, main.
+Çağrı/yol başvuruları: yok.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/uxb_map_system.py`
+
+Etkin UXBc çalışma ağacında mevcut UxbRAG Moduller analizlerini çalıştırır ve az tokenla gezinmek için kompakt yüzey/sembol envanteri üretir.  Bu dosya ince bir orkestratördür: var olan analiz modüllerini yeniden kullanır, derleyici kaynaklarını değiştirmeden tüm çıktıları reports/uxb_map_system altına yazar.
+
+```text
+parser.add_argument('--workspace', default=str(WORKSPACE_ROOT))
+parser.add_argument('--out', default='')
+parser.add_argument('--roots', default=','.join(DEFAULT_ROOTS))
+parser.add_argument('--modules', default='statik,topolojik,davranissal,cli,kalite,guvenlik,rag')
+parser.add_argument('--max-file-kb', type=int, default=1024)
+parser.add_argument('--skip-modules', action='store_true', help='Sadece yüzey/sembol envanteri üretir; analiz modüllerini çalıştırmaz.')
+parser.add_argument('--dashboard', action='store_true', help='RaporBirlestirici HTML panosunu da üretir. Büyük projelerde yavaş olabilir.')
+parser.add_argument('--full-inventory', action='store_true', help='Tam düz sembol listesini ayrıca symbol_inventory_full.json olarak yazar.')
+parser.add_argument('--all-code-symbols', action='store_true', help='Sembol taramasına C/Python/Markdown gibi tüm kod uzantılarını da dahil eder.')
+```
+Rutinler: rel, read_text, iter_files, make_all_files, prior_comment, parse_params, collect_symbols, make_symbol_lookup, collect_surface, write_markdown, json_dump, compact_surface_counts, compact_module_status, run_existing_modules, write_master_report, main, add_limited.
+Çağrı/yol başvuruları: yok.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/uxb_merge_results.py`
+
+-*- coding: utf-8 -*- ============================================================================= V4 YORUMLU NOT: SONUC BIRLESTIRME rg_results ve chroma_results tek listeye alınır. Aynı source tekrar edilmez. İleride layer bonusu, karar/iptal önceliği ve skor ağırlığı buraya eklenir. =============================================================================
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: merge_results.
+Çağrı/yol başvuruları: yok.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/uxb_model_router.py`
+
+-*- coding: utf-8 -*- ============================================================================= V4 YORUMLU NOT: MODEL ROUTER Sorunun küçük iş mi ana RAG işi mi olduğunu tahmin eder. Config değiştirmez, sadece öneri verir. Gerçek seçim tools/uxb_model_select.py ile yapılır. =============================================================================
+
+```text
+ap.add_argument('--config', default='config.json')
+ap.add_argument('--q', default='')
+ap.add_argument('--task', default='auto')
+ap.add_argument('--json', action='store_true')
+ap.add_argument('--list-installed', action='store_true')
+```
+Rutinler: _has_any, choose_model, main.
+Çağrı/yol başvuruları: tools/uxb_model_select.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/uxb_model_select.py`
+
+-*- coding: utf-8 -*- ============================================================================= UXB HYBRID RAG V4 - MODEL SECIM ARACI ============================================================================= Bu dosya Mete abi'nin "model secimi nerede?" sorusunun calisan cevabidir.  GERCEK MODEL AYARLARI: config.json / embed_model  -> ChromaDB embedding modeli. config.json / chat_model   -> Ana RAG cevap modeli. config.json / small_model  -> Soru indirgeme ve kucuk is modeli.  ONEMLI VERI TIPLERI: cfg      : dict[str, Any]  -> config.json ayarlari. models   : list[str]       -> Ollama'da kurulu model adlari. key      : str             -> degisecek alan: embed_model/chat_model/small_mo
+
+```text
+ap.add_argument('--config', default='config.json')
+ap.add_argument('--show', action='store_true')
+ap.add_argument('--set', dest='set_key', choices=['embed_model', 'chat_model', 'small_model'])
+ap.add_argument('--value')
+```
+Rutinler: _clean_config, save_config, show_current, _unique, choose, interactive, set_direct, main.
+Çağrı/yol başvuruları: scripts\\01_indexle.bat, scripts\\06_temiz_index.bat, tools\uxb_model_select.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/uxb_ollama.py`
+
+-*- coding: utf-8 -*- ============================================================================= V4 YORUMLU NOT: OLLAMA BAGLANTI KATMANI Bu modül yerel Ollama API ile konuşur. list_models model listesini alır, embed_texts Chroma için vektör üretir, chat_with_model cevap modeli çağırır. Model seçimi config.json içindeki embed_model/chat_model/small_model alanlarıdır. =============================================================================
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: _base, list_models, model_installed, embed_texts, chat_with_model, chat.
+Çağrı/yol başvuruları: yok.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/uxb_pipeline_runner.py`
+
+UXB Hybrid RAG V4 - Hat Runner  Bu araç tek tek BAT dosyaları yerine ana kullanım hatlarını sırayla çalıştırır. Kaynak toplama hâlâ `scripts/08_kaynak_topla_robocopy.bat` ile yapılır; çünkü kaynak klasörü kullanıcıdan güvenli şekilde sorulmalıdır.
+
+```text
+ap.add_argument('--config', default='config.json')
+ap.add_argument('--hat', required=True, choices=['kurulum', 'index', 'rag', 'context', 'arama', 'legacy', 'tam', 'durum'])
+ap.add_argument('--q', default=None, help='Soru / arama cümlesi')
+ap.add_argument('--symbol', default=None, help='Katman kontrolünde kullanılacak özel sembol')
+ap.add_argument('--legacy-dir', default=None, help='Legacy Paketleyici 3.1 için kaynak klasör')
+ap.add_argument('--size', type=int, default=4096, help='Legacy paket boyutu KB')
+ap.add_argument('--modules', default='statik,davranissal,cli,topolojik,kalite,guvenlik,rag')
+```
+Rutinler: root_dir, run_step, py, ask_if_missing, make_log, hat_kurulum, hat_index, hat_rag, hat_arama, hat_context, hat_legacy, hat_tam, main.
+Çağrı/yol başvuruları: scripts/08_kaynak_topla_robocopy.bat, sys.exe, tools/Moduller/paketleyici31.py, tools/uxb_chroma_index.py, tools/uxb_chroma_search.py, tools/uxb_hybrid_ask.py, tools/uxb_index_status.py, tools/uxb_layer_check.py, tools/uxb_model_select.py, tools/uxb_question_reducer.py, tools/uxb_rg_search.py, tools/uxb_symbol_scan.py, tools/uxb_workspace_setup.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/uxb_purpose_fill.py`
+
+UXBc amaç cümlesi üretici (yerel Ollama, kaldığı yerden devam eder).  Codex'in harita envanterindeki (symbol_inventory.json) FUNCTION/SUB/METHOD kayıtları için, kaynak koddan gövdeyi okuyup yerel modele TEK cümlelik Türkçe amaç yazdırır. Sonuçlar yalnız-ekleme (append-only) JSONL önbelleğine yazılır; kod değişmediyse aynı rutin bir daha üretilmez. Modelin ürettiği cümleler her zaman kaynak="llm" etiketi taşır; kesin gerçek sayılmamalıdır.  Örnek:   python tools\uxb_purpose_fill.py --dry-run   python tools\uxb_purpose_fill.py --limit 50   python tools\uxb_purpose_fill.py --max-minutes 120
+
+```text
+ap.add_argument('--model', default=DEFAULT_MODEL)
+ap.add_argument('--cache', default=str(DEFAULT_CACHE))
+ap.add_argument('--limit', type=int, default=0, help='Bu çalıştırmada en fazla kaç rutin (0 = sınırsız).')
+ap.add_argument('--max-minutes', type=float, default=0, help='Bu kadar dakika sonra kendiliğinden dur (0 = sınırsız).')
+ap.add_argument('--path-filter', default='', help='Yalnız yolu bu metni içeren dosyalar (örn. uxb/src/parser).')
+ap.add_argument('--dry-run', action='store_true', help='Model çağırmadan planı ve öncelik listesini göster.')
+```
+Rutinler: raise_to_background_priority, usable_comment, load_all_symbols, load_inventory, extract_body, shorten, body_key, load_cache, ask_ollama, clean_answer, is_uncertain, looks_english, main, __init__, lines.
+Çağrı/yol başvuruları: tools\\uxb_purpose_fill.py, uxb_map_system.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/uxb_query_planner.py`
+
+-*- coding: utf-8 -*- ============================================================================= V4 YORUMLU NOT: KURAL TABANLI QUERY PLANNER İnsan sorusunu keyword, symbol, layer ve regex_patterns alanlarına çevirir. Bu bölüm LLM değildir; hızlı ve denetlenebilir Python kurallarıdır. Kritik düzeltme: CALL API / CALL DLL / DECLARE LIB gibi birleşik semboller önce yazılır; max_regex kırpması değerli birleşik regexleri dışarı atmaz. =============================================================================
+
+```text
+ap.add_argument('--q', required=True)
+```
+Rutinler: _dedupe, _term_in_question, detect_layers, symbol_variants, regex_for_symbol, extract_symbols, _special_regexes, plan_query.
+Çağrı/yol başvuruları: yok.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/uxb_question_reducer.py`
+
+-*- coding: utf-8 -*- ============================================================================= V4 YORUMLU NOT: SORU INDIRGEME rule_reduce önce kesin Python kurallarıyla plan üretir. small_model_reduce isterse small_model kullanarak ek regex/keyword önerisi alır. Küçük model hata verirse sistem durmaz, kurallı planla devam eder. =============================================================================
+
+```text
+ap.add_argument('--config', default='config.json')
+ap.add_argument('--q', required=True)
+ap.add_argument('--use-small', action='store_true', help='Config kapalı olsa bile küçük modeli kullan.')
+ap.add_argument('--no-small', action='store_true', help='Küçük modeli kesin kapat.')
+```
+Rutinler: _uniq, rule_reduce, small_model_reduce, reduce_question, main.
+Çağrı/yol başvuruları: yok.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/uxb_rg_search.py`
+
+-*- coding: utf-8 -*- ============================================================================= V4 YORUMLU NOT: RG / REGEX SEARCH Query planner regex üretir. rg varsa hızlı arama yapılır, yoksa Python regex fallback çalışır. Bu taraf TOKEN_CALL/MIR_CALL gibi birebir sembolleri yakalar. =============================================================================
+
+```text
+ap.add_argument('--config', default='config.json')
+ap.add_argument('--q', required=True)
+ap.add_argument('--top-k', type=int, default=None)
+```
+Rutinler: _glob_args, fallback_regex_search, run_rg, rg_search_question, main.
+Çağrı/yol başvuruları: yok.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/uxb_small_ask.py`
+
+-*- coding: utf-8 -*- ============================================================================= V4 YORUMLU NOT: KUCUK MODEL ARACI small_model ile kısa özet, regex fikri, soru sadeleştirme gibi küçük işler yapılır. Büyük uXBasic mimari/yama işleri için scripts/02_sor.bat kullanılmalıdır. =============================================================================
+
+```text
+ap.add_argument('--config', default='config.json')
+ap.add_argument('--q', required=True)
+ap.add_argument('--model', default=None)
+```
+Rutinler: main.
+Çağrı/yol başvuruları: scripts/02_sor.bat.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/uxb_symbol_scan.py`
+
+-*- coding: utf-8 -*- ============================================================================= V4 YORUMLU NOT: SYMBOL INDEX Büyük harfli keywordleri, TOKEN_/NODE_/MIR_ sembollerini ve parse_/emit_ fonksiyonlarını tarar. Varsayılan index/symbol_index.json mini sembol atlasıdır. =============================================================================
+
+```text
+ap.add_argument('--config', default='config.json')
+```
+Rutinler: scan_symbols, main.
+Çağrı/yol başvuruları: yok.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/uxb_token_manager.py`
+
+uxb_token_manager.py — dış model sağlayıcılarının kota ve kullanım durumu (GERÇEK sayaçlardan).  Veri kaynağı: logs\kota_<sağlayıcı>.json — uxb_harita_doldur.py'nin istemcisi (ve onu kullanan uxb_harita_doldur.py --is ek, dis_danis.py) her istekte buraya yazar; yani gösterilen sayılar gerçekten yapılan isteklerdir. Sınırlar %USERPROFILE%\.uxb\api_anahtarlari.env içindeki UXB_<SAĞLAYICI>_RPD / _RPM değerlerinden (yoksa varsayılandan) okunur.  Sayaç yalnız o günün istek sayısını tutar; geçmiş için logs\kullanim_gecmisi.jsonl'e günlük kayıt alınır (`--kaydet`; günlük zincir bunu başta ve sonda çalıştırır). Geçmiş kaydı bugünden başlar; öncesi bilinmiyor. Token: sağlayıcılar günlük sınırı İSTEK sayısıyla koyar; token yalnız dakikalık sınır içindir. `--tahmin` bir metnin yaklaşık girdi tokenını (karakter/3,2 — istemcinin kullandığı tahminle aynı) ve hangi sağlayıcıya sığdığını gösterir.    python tools\uxb_token_manager.py                  durum tablosu (bugün / sınır / kalan / toplam)   python tools\uxb_token_manager.py --kaydet         bugünkü sayaçları geçmişe işle   python tools\uxb_token_manager.py --tahmin dosya   dosyanın yaklaşık token sayısı ve uygun sağlayıcılar   python tools\uxb_token_manager.py --csv cikti.csv  tablo + geçmiş toplamı CSV
+
+```text
+ap.add_argument('--kaydet', action='store_true', help='bugünkü sayaçları kullanım geçmişine işle')
+ap.add_argument('--tahmin', metavar='DOSYA', help='dosyanın yaklaşık token sayısı ve hangi sağlayıcıya sığdığı')
+ap.add_argument('--csv', metavar='DOSYA', help="tabloyu CSV'ye yaz")
+```
+Rutinler: sinirlar, sayac, gecmis_oku, kaydet, tablo, main.
+Çağrı/yol başvuruları: dis_danis.py, tools\\uxb_token_manager.py, uxb_harita_doldur.py, uxb_token_manager.py.
+
+### `../UxbRAG/UXB_HYBRID_RAG_V4_YORUMLU_JSON/tools/uxb_workspace_setup.py`
+
+-*- coding: utf-8 -*- ============================================================================= V4 YORUMLU NOT: CALISMA KLASORLERI kaynaklar/, calisma/, index/, logs/ klasörlerini kurar. Bu script çalışmadan kaynak toplama/indexleme düzenli olmaz. =============================================================================
+
+```text
+ap.add_argument('--config', default='config.json')
+```
+Rutinler: setup.
+Çağrı/yol başvuruları: yok.
+
 <!-- UXB_TOOL_CATALOG_END -->
+
+
+### STRING sahipliği allocator hata denetimi — 4 Kasım 2026
+
+`python tests/native_nul/check_ownership_failure.py --baseline-ref 6b7436e707f001b9651e27e6fd1bbf09aef0358f` üretim STRING store yolunda C++ ayırma hatasını gerçekten enjekte eder; önce/sonra karşılaştırması `reports/bss17_s030/allocation_failure_final.json` içine yazılır. `--gxx`, `--build-dir`, `--output`, `--baseline-ref` seçenekleri vardır. Eski kaynak fixture'ı `tests/native_nul` altında, ikililer belirtilen build dizininde kalır. Runtime ABI denetimi mevcut `tests/native_nul/check_native_span.py --dll <aday.dll> --output <rapor.json>` aracıdır. Tam kullanılan commit ve compiler/runtime kimlikleri `reports/bss17_s030/manifest.json` içindedir; bu dar doğrulama genel S-030 kapanışı değildir.
+
+
+BSS17/S-722 adayı: `build/compilers/codex34/uxb.exe` + `build/runtime/codex8`. Günlük launcher33/runtime7 olarak korunur. DIM STRING senkron okuma/kopya kabulü için mevcut `tests/turkce_ad/run_tests.py --uxb build/compilers/codex34/uxb.exe --native-runtime-dir build/runtime/codex8 --test-root tests/task_provider_completion/expression_reads --jobs 3 --output <yeni-rapor-dizini>` kullanılır. Önce/sonra ve eski S-160-L kapısı ayrımı: `reports/bss17_s030_next/SONUC.md`.
+
+
+### S030 frame ömrü ve rapor yaşamı — 5 Kasım
+
+Aday `build/compilers/codex37/uxb.exe`, üretim DLL `build/runtime/codex8`; günlük launcher33/runtime7 korunur. Probe yalnız testbuild'dir: `python tests/task_provider_completion/ownership_cleanup/build_probe.py`. Mevcut ortak koşucu `--test-root tests/task_provider_completion/ownership_cleanup --native-runtime-dir build/runtime/ownership_probe` ile registrydelta ölçer; bu DLL dağıtım için değildir. `tests/string_lifetime/cases.json` ortak koşucu için altı-motor manifestidir; bir legacyS159Lret destekli feature sayılmaz. JSONaraçları: `python tests/diagnostics/run_json_control_byte_tests.py --uxb <compiler> --output <yeni-dizin>` ve `python tests/diagnostics/run_report_lifecycle_tests.py --uxb <compiler> --output <yeni-dizin>`. Dosyalar ezilmez; yeni output gerekir. RUNNING/incomplete başarı değildir; terminalexit/diagnostics esas alınır. Tam kaynak/komut/hash/sınır: reports/bss17_s030_cleanup/SONUC.md ve manifest.json.
+
+STRING hata/iptal odağı (S726): yeni aday build/compilers/codex38/uxb.exe. Aynı ownership_cleanup ve expression_reads paketleri mevcut ortak koşucuyla kullanılır; ölçüm DLL'i yalnız build/runtime/ownership_probe altında test içindir. after38 ve regression38 raporları reports/bss17_s030_expression altında. Tek canlı takip notu kasada CANLI-ILERLEME.md; genel S030 açık. Önceki37 JSON ve geniş test kimlikleri tarihsel kalır; yeniden çalıştırılmış sayılmaz.
+
+
+### Önceki52 S-030 dizi kabulü — tarihsel kanıt
+
+Son izole aday `build/compilers/codex52/uxb.exe`, üretim runtime `build/runtime/codex12/uxb_runtime.dll`. Üretim runtime bu tur değişmedi. Günlük launcher33/runtime7; aday seçilecekse UXB_EXE ve UXB_NATIVE_RUNTIME_DIR birlikte ayarlanır.
+
+PowerShell: `$env:UXB_EXE = (Resolve-Path build/compilers/codex52/uxb.exe).Path`, `$env:UXB_NATIVE_RUNTIME_DIR = (Resolve-Path build/runtime/codex12).Path`, sonra `./uxb.cmd help`.
+
+Dizi blok sayacı test DLLi `build/runtime/ownership_probe/frame_blocks13` altındadır; üretime dağıtılmaz. Yeni ölçüm derlemesi için mevcut aracı kullanın: `python tests/task_provider_completion/ownership_cleanup/build_probe.py --build-dir build/runtime/ownership_probe/yeni_benzersiz_blok_olcumu`. Daha önceki kanıt DLLinin üzerine derlemeyin.
+
+Mevcut ortak koşucu örneği: `python tests/turkce_ad/run_tests.py --uxb build/compilers/codex52/uxb.exe --native-runtime-dir build/runtime/ownership_probe/frame_blocks13 --test-root tests/task_provider_completion/frame_array_cleanup --jobs 2 --timeout 90 --output reports/yeni_benzersiz_dizi_omru`.
+
+Özyineleme kökü `tests/task_provider_completion/frame_array_cleanup/recursive`; STRING kökü `tests/task_provider_completion/ownership_cleanup`. Sayaçsız üretim regresyonlarında `--native-runtime-dir build/runtime/codex12` kullanılır. Üretim değer kontrolünü ayırmak için frame_array_cleanup kökünde `--only numeric_values` verilir. Yeni output dizini zorunludur; eski raporlar ezilmez.
+
+Son52: dizi ömrü16/16 (15çalışma+1legacyret), özyineleme2/2, STRING38/38 (34çalışma+4ret), dizi parametresi67/67 ve CLASS-array24/24 karışık kontrol. Aynı değer örneği üretim runtimeıyla altı motorda6/6. Gerçek blok payload sayacı RSS ölçümü değildir. GenelS030 açık. Kanıt `reports/bss17_s030_frame_arrays/SONUC.md` ve `manifest.json`.
+
+Önceki S227 record_return_gate ana model koşucusunda korunur; bu tur o özellikte imalat yapılmadı. Asıl kayıt dönüşü açık, fail-closed kabulü gerçek özellik çalışması sayılmaz. Eski38/49/51 raporları tarihsel kimlikleriyle yerinde kalır.
+
+
+### Güncel birleşik aday — compiler58/runtime15 (6 Kasım)
+
+Son aday `build/compilers/codex58/uxb.exe` + `build/runtime/codex15`; yeni FINALLY snapshot private ABI nedeniyle eski runtime16/14 ile karıştırmayın. Günlük launcher33/runtime7 korunur. Dönüşüm ve seçili S030 kabulü91/91motorhücresi; geniş S030 kapanışı değildir. Tam sınır, hash ve sonuç `reports/type_conversion_20261106/manifest.json` ve `SON_KANIT.md`; aile açıklaması `docs/control/TIP_DONUSUM_AILELERI_20261106.md`.
+
+```powershell
+$env:UXB_EXE = (Resolve-Path build/compilers/codex58/uxb.exe).Path
+$env:UXB_NATIVE_RUNTIME_DIR = (Resolve-Path build/runtime/codex15).Path
+./uxb.cmd help
+```
+
+Ölçüm DLL'si `build/runtime/ownership_probe/s734_lifecycle15` yalnız test içindir. `python tests/s734_snapshot_lifecycle/check_runtime.py --dll build/runtime/codex15/uxb_runtime.dll --output build/yeni_snapshot_abi.json` özel snapshot ömrünü/fatal yolları sınar. `tests/turkce_ad/run_tests.py` aynı runner'dır; yeni output dizini kullanın.
+
+Gece inceleme aracı `tools/maintenance/uxb_night_knowledge.py`: `--stop-hour 8 --paid-cap 8 --max-jobs 2000 --output reports/knowledge_night/20261106`. Kimi/Gemini deneme üst sınırları başarısız istekleri de sayar; aynı gece yeniden başlatmada korunur. Durum `state.json`, hatalar `errors.jsonl`, başarılar `reviews.jsonl`; kurulmuş/başlatılmış olmak başarılı üretim değildir. `python tests/knowledge_pipeline/test_night_knowledge.py` ağ isteği yapmadan6 sınır testi çalıştırır. Taslaklar otoriter tasarım veya çalıştırılmış compiler testi sayılmaz.
+
+### Önceki S-030 tam dar-kapsam kabulü — compiler56/runtime14
+
+Son doğrulanan çift `build/compilers/codex56/uxb.exe` + `build/runtime/codex14`. Günlük launcher33/runtime7 korunur. Son56 sonrası canlı JS VAL(S736) dosyası değişti;56 dondurulmuş kaynak ve test kimliği manifestte ayrıdır.
+
+PowerShell aday kullanımı:
+```powershell
+$env:UXB_EXE = (Resolve-Path build/compilers/codex56/uxb.exe).Path
+$env:UXB_NATIVE_RUNTIME_DIR = (Resolve-Path build/runtime/codex14).Path
+./uxb.cmd help
+```
+
+İptal kabulü: mevcut `tests/turkce_ad/run_tests.py`, kök `tests/task_provider_completion/s030_handoff`; üretim runtime ile `--only catch_payload cancel_finally cancel_nested_helpers cancel_finally_lock cancel_after_normal_finally cancel_finally_label`. `cancel_finally_owned` yalnız testprobe `build/runtime/ownership_probe/cancel_finally14` ister. Probe çıktısını üretime dağıtmayın. `--output` benzersiz yeni dizin olmalı. Toplam94/94 (89 çalışma+5 eski ret), tam kimlik/komut/sonuç `reports/s030_handoff_20261105/manifest.json`.
+
+MIR JSON hedef doğrulaması: `python tests/task_provider_completion/s030_handoff/check_cancel_metadata.py --uxb build/compilers/codex56/uxb.exe --output reports/yeni_benzersiz_metadata`.
+
+Bekçi Windows kilidi ham byte0 kilididir; iki süreç aynı anda çalışamaz. Uzun ilk taramadan önce `phase=starting` ve PID yazılır. Son başlatma PID25224,8 parça RAG bütçesi; asıl durum `reports/knowledge_watch/state.json`. Önceki eğitim dosyaları rapor ZIP'inde yedeklendi. Eğitim verisi hazırlama, Chroma indeksleme ve GPU/model eğitimi ayrı durumlardır. OpenViking CLI için doğrudan `C:/Users/mete/anaconda3/Lib/site-packages/openviking/bin/ov.exe health` gerçek yanıtı gösterir; shim çıkış0 tek başına sağlık kanıtı değildir.
+
+<!-- UXB_EDUCATION_REFERENCE_BEGIN -->
+## Eğitim başvurusunun RAG tarafından okunabilen tam eki
+
+Kaynak: `tekdosyaklsoru/egitim/bulut/KILAVUZ_BULUT_EGITIM.md`. Bu ek aynı belgenin eğitim açıklamalarını canlı docs aramasına açar; ayrı araç kılavuzu değildir.
+
+## 6 Aralık genişletmesi: eğitimde kaynak, karar ve kanıt ayrımı
+
+Bu genişletme önceki belgeyi korur. Çalışan derleyicinin kaynakları `uxb/` altındadır. ZIP, `github_publish`, `UxbRAG/.../kaynaklar` ve eski tek dosya paketleri aktif compiler girdisi değildir. Eğitim veri hazırlığı, RAG vektör indeksleme ve GPU ile model ağırlığı eğitimi üç ayrı işlemdir. Bu başvuru paketi GPU eğitimi yapmaz, kurulu `uxb-coder` modelini değiştirmez.
+
+Öncelik: Mete'nin en yeni açık kararı → `doc/tasarim/UXB_20261201_TASARIM_FINAL_R2` → çelişmeyen destek tasarımları → tarihli uygulama/ölçüm kayıtları. `TEMEL_R1`, `TARIHSEL` ve eski kılavuzlar geçmişi açıklar. Bir belgede “çalışır” yazması yeni compiler için kabul kanıtı değildir. Aktif kaynak bildirimi de tek başına çalışan DLL, doğru ABI veya bütün motorlarda parity kanıtı değildir.
+
+`basvuru.jsonl` satırları `source`, `source_sha256`, `start_line`, `end_line`, `kind`, `authority`, `validation` ve `text` taşır. Bu dosya ham başvuru bilgisidir; hazır pozitif program/SFT veri kümesi değildir. `generated_snapshot_unverified_description` sınıfı eski tek dosya analizidir; model amaçları ve ada dayalı çağrı adayları bu sınıfta taslak kalır. Yeni eğitim yanıtlarında her iddia kaynak/karar/ölçüm türüyle belirtilmelidir.
+
+Paket dosya başına okuma anının tarihli görüntüsüdür; tek atomik compiler/build snapshot değildir. Başka yetkili geliştirme sürerken, okumadan mühürleme kontrolüne kadar değişen kaynaklar `KAPSAM.json/changed_since_read` içinde dışa aktarılan SHA ve kontrol anındaki SHA ile birlikte tutulur. İlgili JSONL satırı `read_snapshot_changed_before_seal` diye işaretlenir. Eski metne yeni hash verilmez; bütün dosyaların en son sürüm olduğu iddia edilmez. Başlangıçta belge indeksi veya araç envanteri zaten bayatsa üretim yine reddedilir.
+
+## 1. Bekçi ve tek dosya üretim sistemi
+
+Tek çıktı kökü `uxb/tekdosyaklsoru`dur. `paketleyici3.py` mevcut kullanıcı girişidir; `tools/Moduller/paketleyici31.py` uygulamaya iletir. Harita ve analiz kaynakta değişiklik yapmadan okur. Ortak rehberdeki PowerShell değişkenleri `$UxB`, `$V4`, `$Config` kurulduktan sonra:
+
+```powershell
+python "$V4/tools/paketleyici3.py" -s 2048 -B -H -P -A -j
+```
+
+`-s 2048` kaynak paketi başına 2048 KiB sınırı; `-s 0` bütününü tek metin; `-B` kütüphane başına ayrıca paket; `-H` harita; `-P` ajan paketi; `-A` analiz/eğitim hazırlığı; `-j` JSON çıktı seçeneğidir. Tam gerçek seçenek bildirimleri ortak rehberin kaynak CLI dökümündedir. Modüllerin bölünmesi, özel kök ve uzantı seçimi için aynı dökümdeki `-k`, `-d`, `-e` açıklamalarını okuyun; boyut sınırı analiz raporlarının eksiksizliği anlamına gelmez.
+
+`moduller`: kaynak başına metin; `paketler`: birleşik kaynak; `kutuphane_paketleri`: wrapper/header/adaptör grupları; `envanter`: özgün yol ve paket eşlemesi; `kod_analiz`: imza, çağrı, tip, global ve karar tabloları; `haritalar/analiz`: fiziksel/topolojik/davranışsal/CLI/kalite raporları; `rag`: RAG hazırlık çıktısı; `egitim`: ham eğitim, bulut ve bu başvuru. `OKU_BENI.txt`, `SINIR_RAPORU.txt`, SHA manifestleri ve `kod_analiz/saglik.txt` birlikte okunur. Başlıktaki üretim tarihi canlı kaynakla eşitlik garantisi değildir.
+
+Bekçi `tools/maintenance/uxb_knowledge_watch.py` dosyasıdır. `--once` bir tur; `--interval` turlar arası saniye; `--quiet` kaynak değişiminden sonra beklenen sakinlik saniyesi; `--budget` tur başına yeni RAG parça bütçesi; `--skip-mapping` paket/haritayı atlar; `--skip-cloud` Colab veri hazırlığını atlar. Bu iki seçenek varken Bekçi çalışıyor olsa bile kaynak paketi/eğitim verisi kendiliğinden yenilenmez. `--compiler` doğrulanmış compiler yolu; `--compiler-sha256` ve `--compiler-source-fingerprint` birlikte compiler/kaynak kimliği sabitler; `--rag-python` mevcut Chroma veritabanıyla uyumlu Python'ı seçer. Pinler birlikte ve compiler ile verilmelidir.
+
+`--reserve-bytes` disk rezervi, `--mapping-required-bytes`, `--cloud-required-bytes`, `--index-required-bytes` ilgili iş için rezervin üstündeki gerekli boş alan tahminidir; birimleri bayttır. Varsayılan değerler ortak rehberin güncel CLI dökümünde bulunur. Varsayılanları düşürmek disk gereksinimini ortadan kaldırmaz.
+
+```powershell
+python tools/maintenance/uxb_knowledge_watch.py --once --skip-mapping --skip-cloud --budget 4
+python tools/maintenance/uxb_knowledge_watch.py --interval 60 --quiet 120 --budget 16
+Get-Content reports/knowledge_watch/state.json
+Get-Content reports/knowledge_watch/rag.log -Tail 20
+```
+
+Bu üç komut `uxb/` içindir. Çalışan Bekçi varsa ikinci bir tane başlatılmaz. `state.json` PID'sini süreç komut satırıyla karşılaştırın; yalnız eski PID numarasına güvenmeyin. Gizli arka plan başlatma ve boş turda durdurma komutları ortak rehberdedir. Kaynak paketlerini elle üretirken aynı çıktıya yazan Bekçi ile çakışmayın. `idle` son turun bittiğidir; RAG `partial` ise indeks hâlâ eksiktir. `waiting_for_chat_idle`, `waiting_for_source_quiet`, `waiting_for_disk_space` bekleme nedenini; `failed/error` gerçek arızayı gösterir. Zamanlar UTC, Türkiye UTC+3'tür.
+
+## 2. RAG programları ve kullanımları
+
+Çalışan yerel profil `$V4/config.core.json`dur. `source_roots` canlı metin arama köklerini, `chroma_source_roots` vektörlenecek belgeleri, `symbol_source_roots` sembolleri, `supported_extensions` kabul edilen dosyaları, `exclude_dirs` atlanan dizinleri, `collection_name/chroma_path` koleksiyon ve depoyu, `chat_model/embed_model` cevap ve gömme modellerini seçer. `chroma_python` DB ile uyumlu Python yoludur. Anahtar dosyası ve gizli içerik eğitim paketine konulmaz.
+
+```powershell
+python "$V4/tools/uxb_hybrid_ask.py" --config "$Config" --q 'LexerHandleInclude hangi kaynakta tanımlı?'
+python "$V4/tools/uxb_hybrid_ask.py" --config "$Config" --q 'R2 dosya rolleri nelerdir?' --only-context
+python "$V4/tools/uxb_index_status.py" --config "$Config"
+```
+
+`--q` sorudur; `--only-context` cevap modelini çağırmadan kaynak bağlamını gösterir, gömme modeli kullanılabilir. Hibrit hat `uxb_question_reducer/query_planner` → canlı `uxb_rg_search` ve `uxb_chroma_search` → `uxb_merge_results/layer_check` → `uxb_ollama` şeklindedir. `uxb_map_system` harita, `uxb_symbol_scan/map_lookup` sembol arama, `uxb_ajan_paketi` ajan TSV/özetleri, `uxb_harita_doldur/purpose_fill` amaç taslakları, `uxb_token_manager/model_router/model_select` bütçe/model seçimi, `uxb_pipeline_runner` zincir, `uxb_egitim` yerel eğitim işleri içindir. Modül olmak ile doğrudan CLI girişi olmak farklıdır; giriş parametresi yoksa kaynakta çağıran program okunur.
+
+Aktif V4 `tools/` ve `scripts/` altındaki her Python/PowerShell/BAT/CMD için imzalar, seçenekler, varsayılanlar, choices, zorunluluklar ve çağırdığı alt araçlar ortak rehberdeki **Kaynaktan çıkarılan betik ve CLI dökümü** bölümündedir. Python `add_argument` ifadesinde `required=True` zorunlu, `default=` varsayılan, `choices=` kabul edilen değerler, `action='store_true'` değer almayan bayrak, `nargs` adet/isteğe bağlılık, `type` dönüşüm tipidir. PowerShell `[switch]` bayrak, `[string[]]` liste, `ValidateSet` izinli küme, `Mandatory` zorunluluk belirtir. BAT `%1` ilk konumsal argüman, `%*` bütün argümanların iletilmesidir. Dinamik olarak kurulan seçenekler kaynakta ayrıca okunur; dökümün ayrıştırma hataları KAPSAM.json'da saklanır.
+
+İndeksi yenileme komutu `uxb_chroma_index.py --config "$Config" --max-chunks 16`dır; aktif Bekçiyle aynı DB'ye eşzamanlı elle yazmayın. `0` bütçesiz devamdır. Günlük yenileme eski DB'yi silmez. Harita amaçlarını dış servislerle dolduran araçlar yerel indeksleme değildir; ortak rehberde dry-run, istek/kota ve sağlayıcı seçenekleri ayrı açıklanır. `OllamaAsistan.py` gibi etkileşimli programlarda `--help` doğrudan güvenli sayılmaz; üst düzey menü kodu çalışabilir.
+
+OpenViking ayrı depodur. Sağlık/URI/kaynak tarihi doğrulanmadan güncel kaynak sayılmaz. MCP status başarısızsa hata kaydedilir; Chroma/canlı rg çalışması OpenViking başarısı diye sunulmaz. Eski kaynak URI'leri `doc/tasarim/UXB_OPENVIKING_20261118_KANIT/LATEST_RESOURCE.json` içindedir.
+
+## 3. Dil, builtin, operatör, tip, veri yapısı ve kütüphane başvurusu
+
+Tam açıklamalı kullanım metinleri `tools/kitap/kilavuz_v2/sablon/00_baslarken.md`–`24_programlar.md`, `90_ekler.md` ve mevcut `docs/kitaplar` belgelerinden bu pakete alınır. `{{ORNEK:...}}` bir üretici yer tutucusudur; uXBasic sözdizimi değildir. Karşılık gelen gerçek `.uxb` örnekleri `tools/kitap/kilavuz_v2` ve `docs/kitaplar/_ortak/ornekler` altındadır; derleyici örneğinin çalıştırıldığı ayrıca kanıtlanmalıdır.
+
+`DIL_API_KATALOGU.md` her canlı kayıt için kategori/ad, kaynak satırı/SHA, gerçek imza veya kayıt ifadesi ve varsa mevcut kılavuz açıklamasını verir. `typed_builtin` kaydındaki return_type dönüş tipidir; argument_policy argüman sayısı/tür politikası; declared_target_policy bildirilen hedef kapısıdır. `ALL` yazması tüm motorlarda yürütme kanıtı değildir. `statement_dispatch.handler` parser yordamıdır. `library_declaration` namespace ve wrapper imzasıdır; DLL export doğrulaması ayrıca gerekir. Bitiş `acceptance=UNMEASURED` hücreleriyle açıkça ayrılır.
+
+| Konu | Açıklama/syntax için başlangıç |
+|---|---|
+| Program, DIM/CONST/STATIC, kapsam, atama | V2 03 ve 05; parser_stmt_decl ve semantic kaynakları |
+| INTEGER/LONG=I32, LONGINT=I64, signed/unsigned, F32/F64/F80/F128, BOOLEAN, STRING, PTR | V2 04; type_binding; en yeni tip kararları |
+| Aritmetik, karşılaştırma, bit/LOGIC16, kısa devre, atama operatörleri | V2 06; R2 korunmuş kararlar; lexer/parser_expr/type_infer |
+| IF/SELECT/FOR/WHILE/DO/EACH, EXIT/CONTINUE/RETURN | V2 07–08; parser_stmt_flow; gerçek pozitif/negatif testler |
+| LEN/VAL/STR/LEFT/RIGHT/MID/INSTR/ASC/CHR ve sayısal builtinler | V2 09; yerlesik_islevler.csv; type_builtin_registry |
+| Dizi/REDIM/PRESERVE, TYPE/UNION/ENUM, LIST/MAP ve kayıtlar | V2 10; layout ve lifecycle kaynakları |
+| CLASS/EXTENDS/INTERFACE, SUPER, NEW/DELETE, PROPERTY/MAGIC | V2 11; semantic ve MIR; OOP testleri |
+| TRY/CATCH/FINALLY/THROW/ASSERT | V2 12; semantic exception pass ve runtime |
+| PRINT/INPUT/OPEN/CLOSE/FREEFILE, konsol/dosya | V2 13; FILE_HANDLE ve hedef sağlayıcısı |
+| MEMORY/MemoryRef, VARPTR/SADD/CODEPTR, sahiplik | V2 14; owner/generation/span denetimi |
+| TASK/SPAWN/JOIN/CANCEL, TASKGROUP, TASKIN/TASKOUT, LOCK/MUTEX/ATOMIC | V2 15; Model D/S-030/S-146 ve hedef sağlayıcıları |
+| INCLUDE/IMPORT/NAMESPACE/USING, LIBTYPE, DLL/FFI | V2 16 ve 19–20; file_type_registry; provider manifestleri |
+| Ham %% önişlemci ve kaynak üretimi | V2 17; src/preprocessor; PP unified/effects testleri |
+| REM %%META/ATTR/MIR ve fazlar | V2 18; R2 ve güncel preprocess_meta_model; hedef/uygulama ayrımı |
+| JS/WASM/native ve araç örnekleri | V2 21–24; gerçek Node/WASM/native yürütme koşucuları |
+
+Sintaks örnekleri (yazım gösterimi; bu belgede yeni çalıştırma iddiası yok): `DIM n AS INTEGER = 3`, `PRINT LEN("abc")`, `MID(s, baslangic[, uzunluk])`, `FUNCTION Ad(x AS INTEGER) AS INTEGER ... END FUNCTION`. Köşeli parantez belge gösteriminde isteğe bağlı kısmı belirtir; programda aynen yazılmaz. Her builtin'in gerçek argüman politikası katalogdan ve ilgili parser/semantic kodundan kontrol edilir. Fonksiyon çağrısında parantez gereği ile deyimlerin yazımı birbirine karıştırılmaz.
+
+Kütüphanelerde `libsx/<ad>` uXBasic yüzü, `include/modules` başlık, `runtime_ext/<ad>` adaptör, `native` ortak runtime, `*.library_type.json` provider/tip sözleşmesidir. Katalog bütün bulunan public bildirimleri namespace ve kaynak imzasıyla verir. Eksik açıklama bulunan fonksiyonlar `KAPSAM.json/library_explanation_gaps` altında görünür; isimden davranış uydurulmaz. Pakette tam wrapper/adaptör kaynakları da bulunduğundan parametre taşınması, dönüş, hata ve sahiplik gerçek gövdeden izlenebilir. Birinci sınıf kütüphane tipi primitive ekleme anlamına gelmez.
+
+## 4. Test koşucuları: komut, parametre, örnek
+
+Aşağıdakiler `uxb/` içinde çalışır. `$Compiler` en son doğrulanmış adayın tam yoludur; eski tarihteki compiler yolu yeni kaynak kimliği sayılmaz.
+
+```powershell
+pwsh -NoProfile -ExecutionPolicy Bypass -File tests/run_all_model_tests.ps1 -Uxb $Compiler -Only numeric_model,preprocessor_unified -ReportPath reports/benim_kosum/ozet.md
+pwsh -NoProfile -ExecutionPolicy Bypass -File tests/run_all_model_tests.ps1 -Uxb $Compiler -Only r2_file_types
+python tests/support/run_six_engine_parity.py --help
+```
+
+Merkez koşucu: `-Uxb` compiler, `-Only` paket listesi, `-Cases` seçilen paketin desteklediği vaka filtresi, `-ReportPath` rapor yolu; `-KeepBuildFolders` geçici build çıktılarını saklar. Varsayılan her paketin kendi koşucusu çalışır; altı motorun hepsi otomatik varsayılmaz. Koşucu çalışmazsa CALISMADI/FAIL'dir. Paket listesi ve her alt koşucunun tam parametreleri ortak araç dökümünde bulunur.
+
+Altı motor koşucusunda `--compiler` ikili, `--suite` pozitif `.uxb` ve `expected/<ad>.txt` dizini, `--out` yeni izole ürün dizini, `--engines` seçilen motorlar, `--only` vaka adları, `--timeout` işlem saniyesidir; gerçek seçenek adetleri/choices dökümden okunur. JS için Node, WASM için Node+wat2wasm gerekir. `UXB_NATIVE_RUNTIME_DIR` native DLL ve import-library çiftini seçer. Bu pozitif koşucu ret fixture'ları için kullanılmaz.
+
+`expected/<ad>.txt` doğru stdout; `.contains.txt` tanı oracle'ı; `_engines.txt` ve `<ad>.engines.txt` hedef seçimidir. Derleme çıkış0 gerçek yürütme değildir. Geçmesi beklenen bir ret testi özelliğin uygulandığını göstermez. Ham stdout/stderr, exit, compiler/runtime/source SHA, hedef, süre, oracle ve başarısız ilk sonuç saklanır. Yeni test kaynakları yalnız `tests/` veya `xtestx/`; rapor klasörüne EXE/DLL kopyalanmaz.
+
+## 5. Yama sistemi, dosyalar ve geri alma
+
+Üç giriş birbirinden ayrılır: `LOCAL_PATCH_AGENT.bat/tools/uxb_local_patch_agent.py` unified diff denetimi; `YamaMotoru.py` etkileşimli emir motoru; `tools/maintenance/Apply-*/Restore-*` mevcut bakım paketleri. Kendi gerçek parametreleri ortak araç dökümündedir. Bir motorun biçimi öbürüne verilmez.
+
+```powershell
+python tools/uxb_local_patch_agent.py --root . --patch-file reports/benim_yamam/aday.patch
+git apply --check reports/benim_yamam/aday.patch
+git apply --reverse --check reports/benim_yamam/aday.patch
+```
+
+İlk komut mevcut diff'i model çağırmadan denetler; `--apply` yoksa uygulamaz. `--patch-file` verilmezse konumsal `request`, `--model`, `--ollama`, `--timeout` ile yerel modelden diff istenir. Uygulama `--apply` ile yapılır; `.patch_backup/local_agent_<zaman>` önceki dosyaları, `build/local_patch_agent/candidate.patch` adayı, `applied_<zaman>.patch` uygulanmış diff'i tutar. Kaynak denetimi dilin altı motor kabulü yerine geçmez. Reverse-check yalnız uygulanmış aynı yamada geri alınabilirliği denetler; uygulanmamış yamada başarısız olması doğaldır. Geri alırken araya giren değişiklikleri ezmeyin.
+
+Emir motoru çalışma dizinine göre `emir.txt` girdisi, `emirler/session_log.txt` işlem günlüğü, `history` LIFO geçmişi ve `ayarlar.json` ayarları kullanır. `#M(...fbs)=>#{...}#`, değiştirme/ekleme/silme desenleri kaynakta tanımlıdır; noktalama işaretleri tahmin edilmez, ortak rehber ve motorun kendi yazdığı örneklerden aynen alınır. `YamaMotoru` oluşturucusu klasör/dosya hazırladığı için kılavuz çıkarırken modül import edilmez. Yama önce temiz scratch kopyada check/apply/reverse-check ve içerik eşliğiyle doğrulanır; eski kümülatif kaynak bütün canlı ağacın üstüne kopyalanmaz.
+
+## 6. uXBasic geliştirme kuralları ve unutulmaması gereken bilgiler
+
+Root `AGENTS.md`, varsa ilgili alt AGENTS/CLAUDE, ardından `ai_koordinasyon/DURUM.md`, `SORULAR_CEVAPLAR.md`, `SORUN_TAKIP.md`, `KARAR_VE_GOREV_DEFTERI.md` okunur. Aktif köklerde CLAUDE yoksa vendor/arşiv kopyası proje talimatı sayılmaz. En yeni kullanıcı kararı geçmiş CLAIM kaydını aşabilir; başka çalışan inceleme/test görevinin işi, süreçleri ve çıktıları korunur. Yeni AI ortamı açılmaz.
+
+Dil değişikliği lexer → parser/AST → semantic/type → AST runtime → MIR lowering/pass/verifier → MIR interpreter → native/legacy/JS/WASM → runtime/provider → pozitif/negatif gerçek test → kullanıcı/programcı kılavuzu → eğitim değişiklik notu sırasıyla izlenir. Yeni sentaks/ABI/dil kararı gerektiğinde somut öneri ve gerekçeyle Mete'ye sorulur. Mevcut araç önce okunur, uygun araç genişletilir; aynı iş için her tur yeni kılavuz yazılmaz. Compiler FreeBASIC'tir; gerekli runtime C/C++ olabilir; kullanıcı programıyla uygulama dili karıştırılmaz.
+
+Sorunlar S kimliğiyle kaydedilir; kapanış aynı maddede tarih, aday/hash ve ölçümle yapılır. Başarısız sonuç silinmez. `UNMEASURED`, `ACIK`, `KISMEN`, tarihli PASS ve ürünün bütününün bitmesi farklıdır. S-030, S-135, S-227 ve S-492 gibi açık ana kayıtlar dar bir test geçti diye topluca kapatılmaz. R2 374 hüküm sayısı kabul yüzdesi değildir.
+
+## 7. Colab'a verilecek genişletilmiş başvuru paketi
+
+`uxb/` içinde önce indeks ve envanter güncellenir, ardından başvuru üretilir:
+
+```powershell
+python tools/maintenance/uxb_acceptance_inventory.py --tools --rag-tools --output reports/egitim_20261206
+python tools/maintenance/uxb_acceptance_inventory.py --output reports/egitim_20261206 --design-root doc/tasarim/UXB_20261201_TASARIM_FINAL_R2
+python tools/maintenance/uxb_context_index.py build
+python tools/maintenance/uxb_cloud_training.py --reference-only --inventory-dir reports/egitim_20261206 --reference-output tekdosyaklsoru/egitim/basvuru
+```
+
+`--reference-only` yeni ek başvuru dışa aktarımıdır; compiler gerektirmez. Diğer eğitim modu eskisi gibi `--compiler` ister. `--reference-output` eğitim klasörü içinde ayrı çıktı kökü, `--inventory-dir` yeni dil/araç envanteridir. Aynı başvuru yeniden üretilirse önceki dosyaları rapor ZIP'inde saklar. `train.jsonl`, `valid.jsonl`, `fim_train.jsonl`, bulut modeli ve adaptörü değiştirmez.
+
+Colab'da `uxbasic_egitim_basvuru.zip` açılır. `SHA256.json` her yükün hash'ini, `source_snapshot.json` özgün kaynakları doğrular. `UXB_EGITIM_BASVURU_TAM.md` önceki kılavuz+API kataloğu+belgeler+araç/kaynak/tek dosya bilgilerini birleştirir. `DIL_API_KATALOGU.md` adla gezilebilir imza listesidir. `KAPSAM.json` sayıları ve eksikleri açıklar. Model amaç taslaklarını veya eski tasarım cümlelerini pozitif çalışan kod yanıtı olarak SFT'ye çevirmeyin; ret testlerini doğru tanı görevine, tasarımı hedef açıklamasına dönüştürün.
+
+JSONL'den öğretim örneği üretirken aynı özgün dosyaya ve aynı yanıta bağlı örnekleri aynı train/valid grubunda tutun. Başvuru metninin tümünü train'e, onun parçasını valid'e koymayın. Nihai kod örneklerini güncel compiler ve desteklenen gerçek motorlarda doğrulayın. Yeniden üretim öncesi/sonrası kaynak SHA eşliği, dosya listesi, paket hash'i ve dışarıda bırakılanlar saklanır. Sonraki GPU eğitiminin veri hash'i, taban model/revizyonu, ayarları, adımları, önce/sonra valid kaybı ve adaptör kimliği ayrıca kaydedilir.
+
+## 8. R2 WSTRING yüzeyi (S-107)
+
+R2 için `WSTRING`, parser yerleşik tip listesi, semantic type binding ve ortak
+ABI tablosunda etkinleştirilmiştir. MIR ilk-store tipi, native UTF-8 iterator ve
+WASM `CPLEN` runtime’ı da tamamlanmıştır. `wstring_assign` ve `wstring_each`
+altı motorun tamamında **12/12 PASS**: `build/reports/r2_wstring_each_final_20261207/`.
+
+## 9. R2 F80 WASM aritmetik sağlayıcı (S-424)
+
+WASM emitter F80/F128 modüllerini erken reddetmez; R2 köprüsü bu değerleri açık
+f64 taşıyıcıyla canonical aritmetiğe bağlar. `tests/r2_s424` altı motorun
+tamamında **18/18 PASS**. F64 taşıyıcı extended-precision
+garantisi değildir; precision ve AST-x64 runtime paketleme kapıları kapanmadan
+S-424 tamamlanmış sayılmaz. Kanıt:
+`build/reports/r2_s424_final_20261207_v3/`.
+
+## 10. `mtx --out-dir` uyumluluk yolu (S-170)
+
+`uxb mtx --out-dir <kök>` ve `--out-dir=<kök>` biçimleri, canonical
+`--out-root` ile aynı output contract/run-id/matrices yapısını kullanır. Beş
+surface matrix dosyasının gerçek yazımı R2 CLI paketinde **8/8 PASS**:
+`reports/r2_cli_surface_20261207/results.json`.
+
+## 11. Döngü-içi DIM kapsamı (S-171)
+
+`DIM` bildirimi bir döngü gövdesinde her turda aynı AST bildirim düğümünden
+yeniden çalıştırılabilir; bu, ayrı bir ikinci DIM bildiriminin duplicate olarak
+reddedilmesini bozmaz. Pozitif ve negatif regresyonlar:
+
+```powershell
+python tests/r2_s171/run_tests.py (Resolve-Path bin/uxb.exe).Path
+```
+
+Gerçek AST, MIR, MIR-x64, AST-x64, JS ve WASM yürütmeleri ile negatif duplicate
+kapısı **7/7 PASS** olmalıdır. Kanıt:
+`reports/r2_s171_20261207/results.json`.
+
+## 12. R2 dosya türü ve header policy kabulü
+
+R2 uzantı/göç ve header gövde politikası için:
+
+```powershell
+python tests/r2_file_types/run_tests.py --compiler (Resolve-Path bin/uxb.exe).Path --out reports/r2_file_types_20261207
+python tests/r2_header_policy/run_tests.py --compiler (Resolve-Path bin/uxb.exe).Path --out reports/r2_header_policy_20261207
+```
+
+Beklenen sonuçlar sırasıyla **212/212** ve **156/156 PASS** olmalıdır. Bu
+paketler `.uxcli`, `.uxbh/.uxh`, `.bas/.uxb`, INCLUDE/raw INCLUDE retleri ve
+`--preprocessed-out` uzantılarını gerçek motor yürütmeleriyle denetler.
+
+## 13. R2-D035 ROUND çekirdeği
+
+Varsayılan `ROUND(x)` ties-to-even olarak doğrulanır:
+
+```powershell
+python tests/support/run_six_engine_parity.py --compiler (Resolve-Path bin/uxb.exe).Path --suite tests/r2_round --out reports/r2_round_20261207c --engines AST MIR MIR-x64 AST-x64 JS WASM --only round
+```
+
+`ROUND(x,kip)` için EVEN/AWAY/TRUNC/FLOOR/CEIL kipleri ve giriş sayısal türünü
+koruyan sonuç altı yolda çalışır. Güncel kip parity ölçümü
+`reports/r2_round_all_20261207i/` altında **12/12 PASS**'tır (iki pozitif fixture,
+altı motor). AST-x64 yolu da
+aynı inline SSE2 çekirdeğini kullanır.
+Negatif tip kapısı ayrıca `uxb run tests/r2_round_negative/negative_text.uxb` ile rc=1
+ve `ROUND takes a number, not text` tanısını vermelidir.
+
+<!-- UXB_EDUCATION_REFERENCE_END -->
+
+## S-459/S-460 mixed STRING-sayı kapısı
+
+Karışık STRING ve sayısal operandlar ortak semantic marker üzerinden
+`UXB_MIXED_STRING_NUMERIC` olarak reddedilir; structured tanı ile terminal tanısı
+aynı kodu taşır. Native parse-family çağrıları için runtime DLL import library'si
+`bin/libuxb_runtime.dll.a` ile eşitlenir. Kabul koşusu:
+
+```powershell
+powershell -NoProfile -File tests/run_all_model_tests.ps1 -Uxb .\bin\uxb.exe -Only s459_mixed_numeric_string -ReportPath reports/s459_closed.md
+```
+
+Beklenen sonuç **29/29 PASS** olmalıdır.
+y
+### 2026-12-07 R2 notu — indexed STRING `+=` ve AST-x64 exception kapısı
+
+İndeksli `STRING +=` için MIR metadata STRING taşıyıcısını korumalı; JS/WASM emitter sayısal I64 varsayımına düşmemelidir. `task_argument_sync` içindeki `index_once` altı motor çıktısı `6,0,1,21` olmalıdır. AST-x64 süreç-genel exception state nedeniyle cross-routine THROW/TRY biçimini yanlış çalıştırmamalı; `S-160-L` ile açıkça reddetmeli ve MIR tabanlı native x64 yoluna yönlendirmelidir.
+### 2026-12-07 S-160-L kapanış düzeltmesi
+
+Eski fail-closed açıklaması tarihsel nottur. Güncel AST-x64 compiler cross-routine THROW/TRY'ı aktif TRY hedefi ve STRING çağrı-yuvası unwinding'i ile çalıştırır. Probe ölçümleri: frame 16/16, ownership 38/38, expression-return-finally 6/6 PASS.
+### 2026-12-07 S-135 snapshot cleanup
+
+Canonical MIR array `FOR EACH` snapshot'ı ortak normal/BREAK çıkışında `LISTCLEAR` ile temizlenir. Kabul: `r2_each_static` 12/12, `iterators` 44/44. Erken çıkış owner-unwind'i ayrıca açık kabul alanıdır.
+### 2026-12-07 S-135 RETURN unwind
+
+Array `FOR EACH` snapshot handle'ı MIR loop context'e kaydedilir ve RETURN geçişinde temizlenir. `r2_each_static` sonucu 18/18 PASS; THROW/CANCEL erken çıkışları ayrıca ölçülmelidir.
+### 2026-12-07 S-135 THROW unwind
+
+Array `FOR EACH` snapshot'ları, THROW loop dışına çıktığında temizlenir; loop içi TRY yakalamasında korunur. `r2_each_static`: 24/24 PASS. CANCEL ve collection-provider erken çıkışları ayrıca doğrulanmalıdır.
+
+### 2026-12-07 S-135 collection snapshot owner unwind
+
+Canonical MIR LIST/DICT/SET `FOR EACH` snapshot'ları provider clear işlemiyle normal/BREAK, RETURN ve loop-dışı THROW çıkışlarına bağlandı (`LISTCLEAR`, `DICTCLEAR`, `SETCLEAR`). `FOR EACH STATIC` ve `DO EACH` snapshot üretmez. `build_64.ps1 -Force` exit 0; `r2_each_static` 24/24, `tests/iterators` 44/44 PASS. CANCEL ve tam lifecycle kapanışı ayrıca ele alınmalıdır.
+
+### 2026-12-07 S-135 collection THROW provider düzeltmesi
+
+### 2026-12-07 S-085 WASM i64 export BigInt taşıyıcısı
+
+WASM JS bridge'de `wasmExport` artık i64/u64 dönüşlerini `Number(r)` ile daraltmadan BigInt olarak döndürür; mevcut i64 parametre `toI64` yolu korunur. `build_64.ps1 -Force` exit 0 ve `tests/wasm_types` **138/138 PASS**. `wasm_model` 56/57; tek `neg_byref_refused` düşüşü mevcut oracle uyuşmazlığıdır. S-085'in kalan FFI/ABI kapsamı açık.
+
+MIR THROW unwind’inde DICT/SET snapshot'larının yanlışlıkla `LISTCLEAR` ile temizlenmesi düzeltildi; loop context provider clear metadata'sı tüketiliyor. Collection RETURN/THROW fixture'ları eklendi. Güncel build exit 0 ve `tests/iterators` matrisi **68/68 PASS**. CANCEL ve tam lifecycle kapanışı ayrıca ele alınmalıdır.
+
+## 14. CLI R2, validate-all kapısı ve `tests/validation` (2026-12-11, Claude)
+
+**CLI R2.** Tasarım ve uygulama durumu: `doc/analiz/UXB_CLI_YENIDEN_TASARIM_20261210.md` (§10). Kısa seçenekler `-o -J -e -x -T -s -I -D -L -R -j -q -d -t -h -v`. Her fiilin `-o`/`-J` hedefini görmek için `uxb info --routes`, kayıt dökümü için `uxb hlp --all` ya da `uxb info --options --json`.
+
+```powershell
+pwsh -NoProfile -File tests/cli_redesign/run_cli_redesign_tests.ps1 -Uxb $Compiler            # 75 durum (50 olumlu, 25 olumsuz)
+pwsh -NoProfile -File tests/cli_redesign/run_cli_redesign_tests.ps1 -Uxb $Compiler -SkipNative
+pwsh -NoProfile -File tests/cli_flags/run_cli_flag_tests.ps1 -Uxb $Compiler
+```
+
+**validate-all kapısı.** `uxb gate [-J rapor.json] [--validate-all-fail-fast]`. Derleyici betiği `tool_py\tools\Stools\run_validate_all_gate.ps1` olarak arar; yedek olarak `tool_py\tools\` ve `tools\` altında da bakar. Betik doğrudan da çalışır:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tool_py\tools\Stools\run_validate_all_gate.ps1 -OutJson build\json\validate_all\validate_all_gate.json
+powershell -NoProfile -ExecutionPolicy Bypass -File tool_py\tools\Stools\run_validate_all_gate.ps1 -SrcRoot <baska_agac>\src -RunId deneme -FailFast
+```
+
+Parametreler: `-SrcRoot` (verilmezse `src\main.bas`'ı içeren depo kökü, önce çalışma klasöründen sonra betik klasöründen yukarı doğru aranır; bulunamazsa `UXB_GATE_ROOT_NOT_FOUND`, çıkış 2), `-RunId` (alt rapor klasörü, varsayılan `validate_all`), `-BuildRoot` (varsayılan `<depo>\build`; raporlar `<BuildRoot>\json\<RunId>\` altına), `-OutJson` (özet rapor), `-FailFast` (ilk FAIL'den sonra kalanları atlar), `-SkipBuild`. Herhangi bir alt denetim FAIL verirse özet `status=FAIL` ve çıkış 1 olur (S-751). Alt araçların çıktısı konsolda görünür. 13 alt denetim aynı klasördedir: `lexer_surface_manifest`, `full_surface_lifecycle_matrix`, `uxb_full_surface_coverage_gate`, `include_graph_check`, `no_placeholder_check`, `validation_required_tests_check`, `artifact_schema_check`, `cli_registry_check`, `runtime_handler_existence_check`, `runtime_dummy_services_report`, `mir_x64_required_opcode_gate`, `wasm_surface_matrix`, `classify_sources`.
+
+Denetimlere 2026-12-11'de yapılan düzeltmeler:
+- `include_graph_check`: `main.bas` ile birlikte `wrappers/*` girişlerini de kök sayar (S-756).
+- `lexer_surface_manifest`: emekli sözcükleri yalnız tırnaklı tam sözcük olarak arar (S-753).
+- `no_placeholder_check`: `AUDITED_LINES` listesini kullanır; kayıtlar dosya + birebir satır metni + gerekçe taşır, satır değişirse bulgu yeniden çıkar (S-757).
+- `validation_required_tests_check`: yolları depo kökünden çözer, olumsuz testi ve çalıştırıcıyı da ister (S-754).
+- `artifact_schema_check` (v2, S-759 seçenek A): kendi yol listesini tutmaz; sözleşmeyi derleyicinin kaynağından okur. Varsayılan çıktı yolları kaynakta `<kök> & "/<yol>"` biçiminde kurulur (`p.artifactRoot & "/frontend/lexer/tokens.json"`, `asmRoot & "/x64/output.asm"`); kökler `<out-root>/<run_id>/{json,asm,obj,exe,dll,web}` (`src/common/artifact_standard.fbs`, `src/main_output_contract_bridge.fbs`). `--mode source` (kapının kullandığı): sözleşme okunabiliyor mu, R2 çekirdeğindeki 41 yolun hepsi tanımlı mı, altı alt kök kuruluyor mu, standart başlık alanları yazılıyor mu. `--mode run --uxb <exe> --sample <ok.uxb> --negative <hata.uxb> [--work <klasör>] [--timeout sn]`: dokuz fiil (`run -e AST`, `run -e MIR`, `cmp`, `bld`, `asm -x AST`, `asm -x BOTH`, `js`, `wat`, `web`) örneği `--out-root` ile derler; tanımlı dosyaların gerçekten üretildiğini ve her `.json`'un okunduğunu, hatalı programın çıkış ≠ 0 ile `error_summary.json` (`status=FAIL`) bıraktığını sınar. Eski sürüm yol metnini kaynakta düz yazı olarak aradığı için birleştirilerek kurulan yolları göremiyor ve hep FAIL veriyordu.
+  S-768 (2026-12-11) ile `--mode run` ayrıca: `json/run_manifest.json` dokuz standart başlık alanını (`schema_version, run_id, source_hash, tool_version, layer_name, status, diagnostics_count, started_at, ended_at`) taşıyor mu (`UXB_RUN_MANIFEST_HEADER_MISSING`); durumu olumlu koşuda `PASS`, hatalı programda `FAIL` mi (`UXB_RUN_MANIFEST_STATUS_WRONG`; eskiden derleme hatasında `RUNNING` kalıyordu); öteki her nesne JSON'u kendi biçimini `schema` / `schema_version` / `trace_version` / `ir_version` / `format` alanıyla adlandırıyor mu (`UXB_ARTIFACT_SCHEMA_MISSING`; dizi biçimli `tokens.json`, `lexer_diagnostics.json`, `live/vscode_diagnostics.json` muaf).
+
+Açık kalan: S-758 (yüzey kaydında olmayan 19 sözcük; Codex'in alanı).
+
+**`tests/artifact_contract`.** Artefakt sözleşmesi: üç kaynak durumu (kanonik ağaç PASS; boş ağaç `UXB_ARTIFACT_CONTRACT_NOT_FOUND`; çekirdek yolu eksik ağaç `UXB_ARTIFACT_CORE_PATH_NOT_DECLARED`) ve bir koşu durumu (yukarıdaki dokuz fiil + olumsuz `hata.uxb`). Koşu yaklaşık 2 dakika sürer.
+
+```powershell
+pwsh -NoProfile -File tests/artifact_contract/run_artifact_contract_tests.ps1 -Uxb $Compiler [-SkipRun]
+```
+
+`diagnostics/error_summary.json` (`--error-summary-json-out`, S-767): her koşuda `all_diagnostics.json` ile birlikte yazılır; şema `uxb.error_summary.v1`, alanlar `status` (PASS/FAIL), `count`, `info_count`, `warning_count`, `error_count`, `fatal_count`, `error_limit`, `error_limit_reached`, `layers[]` (katman başına hata/uyarı sayısı), `first_error` (code, layer, file, line, col, message_tr, message_en).
+
+**`tests/validation`.** Dört gerekli program ve bir olumsuz durum beş yolda koşulur: AST, MIR, eski AST-x64, MIR-x64 (`bld --run`) ve JS (`js` + node).
+
+```powershell
+pwsh -NoProfile -File tests/validation/run_validation_tests.ps1 -Uxb $Compiler [-RuntimeDir <klasor>] [-SkipNative] [-SkipJs]
+```
+
+`-RuntimeDir`, `bld`'ye `--runtime-dir` olarak geçer; verilmezse derleyicinin klasöründeki `uxb_runtime.dll` kullanılır. 2026-12-11 sonucu (`uxb_claude_cli7`) 21/24. Kalan 3 düşüş BIGINT'te (S-760).
+
+**`tests/r2_contracts` (R2 A12 sözleşmeleri, S-761).** 17 program (6 olumlu, 11 olumsuz) altı yolda koşulur: AST, MIR, eski AST-x64 ve MIR-x64 (`bld --run`), JS (`js` + node), WASM (`wat --emit-wasm` + `tools\wabt\bin\wat2wasm.exe` + `node run_wasm.js`). `wat2wasm` bulunamazsa WASM durumları "atlandı" sayılır ve bir UYARI satırı basılır; sessizce geçmez.
+
+```powershell
+pwsh -NoProfile -File tests/r2_contracts/run_tests.ps1 -Uxb $Compiler [-RuntimeDir <klasor>] [-SkipNative] [-SkipJs] [-SkipWasm]
+```
+
+Olumlu durumlar çıktıyı satır satır karşılaştırır; olumsuz durumlar sıfırdan farklı çıkış ve adlı tanı ister (`UXB_CONTRACT_REQUIRES: <rutin>: <koşul>`, `UXB_CONTRACT_OLD_SCOPE`, `UXB_CONTRACT_CLAUSE_POSITION` …). Çıkış kodu: hepsi geçerse 0, değilse 1 ve düşenlerin listesi. 2026-12-11 sonucu (`uxb_claude_a12b`) 102/102. Aynı gün `uxb gate`: 10/13 PASS; kalan üç FAIL S-758 (iki denetim) ve S-759.
+## Ortak araçlar ve kurallar (2026-12-11)
+
+Bütün yapay zekâlar için kurallar tek belgede: `YAPAY_ZEKA_KURALLARI.md` (kökte; `AGENTS.md` ve `CLAUDE.md` oraya işaret eder). Kim nerede kaldı: `ai_koordinasyon/DEVIR_TESLIM.md`.
+
+### Sürüm (S-770)
+
+Tek kaynak `src/common/uxb_version.fbs` (`UXB_VERSION_MAJOR/MINOR/PATCH`, `UXB_VERSION_TEXT`); kökteki `VERSION.json` aynı değeri ve sürüm geçmişini taşır. `uxb --version` → `uXBasic 0.1.0`; artefakt başlığındaki `tool_version` aynı metin. Kural (SemVer): MAJOR kullanıcı programını bozan değişiklik (R2 kapanışı tam geçene kadar 0), MINOR yeni yetenek, PATCH düzeltme. Canlıya inen her değişiklik sürümü artırır ve `VERSION.json` `gecmis` dizisine kayıt ekler.
+
+```powershell
+pwsh -NoProfile -File tests/surum/run_surum_tests.ps1 -Uxb $Compiler
+```
+
+Üç kaynağın (fbs, VERSION.json, `--version`) eşitliğini, SemVer biçimini ve geçmişin artan/benzersiz olduğunu denetler; üç olumsuz durumla denetleyicinin bozuk kopyayı reddettiğini sınar (6 denetim).
+
+### Dış araç konumları (S-769)
+
+`config/uxb_araclar.json` (düz JSON: `"nasm"`, `"gcc"`, `"gpp"`, `"wat2wasm"`, `"fbc64"`, `"node"`, `"python"`, `"lua"`, `"swipl"`, `"uxb"` → exe tam yolu; `<ad>_surum` alanları). Derleyici bu dosyayı `UXB_TOOLS_JSON` → `%UXB_HOME%\config` → `<uxb.exe klasörü>\..\config` → `<uxb.exe klasörü>\config` sırasıyla arar (`src/common/uxb_tool_locations.fbs`); kaynakta makineye özgü yol yoktur. Öncelik: komut satırı (`--wat2wasm`, `--assembler`, `--linker` …) ve `UXB_*` ortam değişkenleri > konum dosyası. Dosya bulunamazsa derleyici tahmin yürütmez (bu makinede PATH'teki ilk gcc 32 bittir); `uxb info` hangi dosyanın okunduğunu gösterir. Dosya makineye özgüdür; GitHub'a gönderilmez.
+
+```powershell
+pwsh -NoProfile -File tools/uxb_arac_bul.ps1              # bul ve config\uxb_araclar.json yaz
+pwsh -NoProfile -File tools/uxb_arac_bul.ps1 -PathEkle    # ayrica kullanici PATH'ine uxb\bin + arac klasorleri, UXB_HOME, UXB_TOOLS_JSON
+pwsh -NoProfile -File tools/uxb_arac_bul.ps1 -Denetle     # dosyadaki yollar hala var mi (zorunlu arac eksikse cikis 1)
+pwsh -NoProfile -File tools/uxb_arac_bul.ps1 -Derin       # bulunamayanlari sabit disklerde (5 klasor derinligine kadar) ara
+```
+
+Arama sırası her araç için: ortam değişkeni, `uxb\tools\…`, bilinen kurulum klasörleri (Program Files, `%LOCALAPPDATA%\Programs`, `C:\msys64\mingw64` …), PATH. gcc/g++ yalnız `-dumpmachine` çıktısı `x86_64` ise kabul edilir; CodeBlocks MinGW, öteki 64 bit MinGW kurulumlarından önce gelir (native derlemenin bugüne kadar kullandığı araç).
+
+### Tek test girişi (S-772)
+
+```powershell
+pwsh -NoProfile -File tests/uxb_test.ps1 -KatalogYenile                       # tests/test_katalogu.json + tests/TEST_KATALOGU.md
+pwsh -NoProfile -File tests/uxb_test.ps1 -Liste [-Paket 'r2_*'] [-Aralik 1-30]  # secimi goster
+pwsh -NoProfile -File tests/uxb_test.ps1 -Uxb <exe> [-Paket 'a,b*'] [-Haric 'x,y*'] [-Aralik 1-20,35] [-Paralel N] [-ZamanSiniri sn] [-Zorla]
+```
+
+- Katalog: `tests/` altındaki her klasör, koşucusu (ilk `*.ps1`, `run*` önce), koşucunun exe parametre adı (`-Uxb`/`-Compiler`/`-CompilerPath` — betik kendisi bulur), program ve beklenen-dosya sayısı, açıklama (koşucunun `.SYNOPSIS`'i ya da ilk yorum satırları). 2026-12-11: 227 klasör, 86 koşuculu.
+- Paralel: `-Paralel N` (varsayılan çekirdek sayısının yarısı). Terminalde her paketin `[BASLADI]`, `[PASS]/[FAIL]/[ZAMAN_ASIMI]` satırı, süresi, koşucunun özet satırı ve `(i/n, gecen mm:ss)` ilerlemesi görünür.
+- Önbellek (varsayılan): aynı exe (SHA256) ve değişmemiş paket dosyaları (ad, boy, tarih; `out` klasörleri hariç) ile daha önce `PASS` vermiş paket yeniden koşulmaz, `[ONBELLEK]` yazılır. `-Zorla` önbelleği yok sayar.
+- Tek rapor (zaman damgalı klasör yok): `reports/test_sonuclari.jsonl` (her paket sonucu bir satır: zaman, paket, sonuç, rc, süre, exe, exe_sha256, paket_imza, özet, günlük yolu), `reports/test_son_durum.md` (her paketin son durumu), `reports/test_loglari/<paket>.log` (üzerine yazılır). Çıkış kodu: düşen ya da zaman aşımına uğrayan paket varsa 1.
+
+`tests/kv_kapanis/run_kv_kapanis_tests.ps1` ek seçenekleri (varsayılan davranış değişmedi):
+
+```powershell
+pwsh -NoProfile -File tests/kv_kapanis/run_kv_kapanis_tests.ps1 -Uxb <exe> [-Filtre parca] [-Programlar a,b] [-Haric 's540*,s113*'] [-Motorlar AST,MIR,x64,AST-x64,JS,WASM] [-Paralel N]
+```
+
+`-Paralel N` programları N ayrı süreçte koşar (her program zaten kendi geçici klasöründe), ilerlemeyi `[i/n] ad (mm:ss)` olarak basar ve PASS/FAIL'leri toplar; `-Motorlar` beklenen motor listesiyle kesişimi koşar (ör. yalnız değişen arka uç).
+
+### Hata kataloğu (S-771)
+
+- Tek katalog: `i18n/hata_katalogu.csv` (UTF-8, BOM yok, `kod;sinif;en;tr`). Derleyici `UXB_HOME\i18n\hata_katalogu.csv` dosyasını kendiliğinden okur. Dosya yoksa kaynağa gömülü asgari katalog kullanılır. `--error-language-file <csv>` aynı biçimde kullanıcı çevirisini üste yükler.
+- `uxb info` çıktısında `hata katalogu: <yol> (N kod)` satırı vardır.
+- Kaynağa yeni bir tanı kodu (`"UXB_..."`, `"E.dddd"`) eklenince aynı adımda kataloğa satır yazılır. Denetim:
+
+```powershell
+python tools/maintenance/uxb_hata_kodlari.py --denetle                          # eksik / yinelenen / bos ceviri varsa rc=1
+python tools/maintenance/uxb_hata_kodlari.py --json reports/hata_kodlari.json   # kod -> kaynak yerleri dokumu
+pwsh -NoProfile -File tests/hata_katalogu/run_hata_katalogu_tests.ps1 -Uxb <exe>
+```
+
+### Kalıcı build klasörü (S-773)
+
+- `--run-id` verilmeyen her `run`/`bld`/`mir`… çağrısı çıktılarını `build\son\` altına yazar. Aynı anda çalışan ikinci derleme `son_2`'ye, üçüncüsü `son_3`'e gider (en çok 64). Yuva, `build\<yuva>.kilit` dosyası paylaşımsız açılarak tutulur; süreç bitince (çökse bile) bırakılır.
+- Zaman damgası klasör adında değil belgededir: `build\calisma_gunlugu.tsv` (tarih saat, yuva, kimlik, klasör, komut satırı) ve `run_manifest.json` içindeki `run_id`.
+- `--run-id <ad>` verilirse çıktı eskisi gibi `build\<ad>\` altına gider. Test koşucuları "build altındaki en yeni klasör" aramamalı; sabit bir `--run-id` vermeli (örnek: `tests/r2_data_read_restore/run_native_tests.ps1`).
+- Test: `pwsh -NoProfile -File tests/kalici_build/run_kalici_build_tests.ps1 -Uxb <exe>` (geçici klasörde koşar).
+
+### Belge özetleri ve haritalar
+
+```powershell
+python tools/maintenance/uxb_context_index.py ozet    # docs/BELGE_OZETLERI.md + reports/context_index/summaries.json
+```
+
+`docs/BELGE_OZETLERI.md`, `doc/`, `docs/`, `ai_koordinasyon/` ve tasarım belgelerinin her biri için bir paragraf özet ve yol içerir (2026-12-11: 871 benzersiz belge, 619 kopya ayrıldı). Bir konu aranırken önce bu dosyaya bakılır. Kaynak haritası (rutin → dosya:satır) için `uxb-harita` becerisi kullanılır. GitNexus dizini `node tools/maintenance/uxb_gitnexus_index.mjs` ile yenilenir; düz `gitnexus analyze` kullanılmaz.
+
+
+## Dil köprüleri: Python, Lua, Prolog (S-775, 2026-12-12)
+
+| Kütüphane | uXBasic başlığı | DLL (kaynak → derleme) | Koşucu |
+|---|---|---|---|
+| uxpython (Python 3 gömülü) | `INCLUDE "include/modules/uxpython.uxbh"` → `libsx/uxpython/uxpython.bas` | `runtime_ext/uxpython/uxpython.c` → `dist/libraries/bin/uxpython.dll` | `compiler/scripts/run_library_uxpython_smoke.ps1` |
+| uxlogic (Lua 5.4, SWI-Prolog, bulanık mantık) | `INCLUDE "include/modules/uxlogic.uxbh"` → `libsx/uxlogic/uxlogic.bas` (`uxlogic.` ad alanı) | `runtime_ext/uxlogic/uxlogic.c` → `runtime_ext/uxlogic/build_uxlogic.bat` | `tests/logic_bridges/run_logic_bridges_tests.ps1` |
+
+```powershell
+pwsh -NoProfile -File compiler\scripts\run_library_uxpython_smoke.ps1 -SkipBuild -Uxb bin\uxb_claude_a12t.exe
+pwsh -NoProfile -File tests\logic_bridges\run_logic_bridges_tests.ps1 -Uxb bin\uxb_claude_a12t.exe [-Motorlar ast,mir,x64]
+```
+
+- `run_library_uxpython_smoke.ps1`: `-Uxb` (boşsa `bin\uxb.exe`), `-SkipBuild` (DLL'i yeniden derlemez), `-SkipWebFailClose`. Sınadıkları: AST, MIR, eski AST-x64, MIR-x64 (`bld`) olumlu + olumsuz (`uxpython_bad_json_negative.uxb`), JS'de "UXB host binding missing: DLL" güvenli ret. Raporlar `reports/libraries/tests/uxpython/`.
+- `run_logic_bridges_tests.ps1`: `-Uxb`, `-Motorlar` (varsayılan `ast,mir,x64`). Programlar `logic_smoke.uxb` (olumlu) ve `logic_negative.uxb` (bozuk Lua, olmayan dosya); beklenen çıktı `tests/logic_bridges/expected/*.txt`. Her native koşu boş geçici klasörde yapılır.
+- `build_uxlogic.bat` derleyiciyi `UXB_GCC` → `UXB_MSYS2_ROOT\ucrt64\bin\gcc.exe` → `C:\msys64` → PATH sırasıyla arar; bu makinede gcc `config/uxb_araclar.json`'daki yoldadır, `UXB_GCC` ile verilir. Lua DLL'i `UXB_LUA_DLL`, PATH ya da `%LOCALAPPDATA%\Programs\Lua\bin\lua54.dll`; Prolog için `swipl` PATH'te ya da `PrologQueryWith(swiplYolu, …)`.
+- Her FFI çağrısı `WARN: FFI … REPORT_ONLY decision=deny … deny-not-allowlisted` basar (izin listesi güvenlik turuna bırakıldı); koşucular bu satırları karşılaştırmadan çıkarır.
+- Native `bld`, kullanılan DLL'i her derlemede EXE'nin yanına yeniden kopyalar (S-774; önceden yalnız ilk derlemede kopyalanıyor, eski DLL kalıyordu).

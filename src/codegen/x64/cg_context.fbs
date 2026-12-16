@@ -26,6 +26,8 @@ Type X64CodegenContext
     ffiCallTotal As Integer
     ffiCallEmitIndex As Integer
     nativeRuntimeUsed As Integer
+    finallyDepth As Integer
+    cancelFinallyLabels(Any) As String ' One emitted FINALLY label per source TRY.
 End Type
 
 Dim Shared gX64FfiNodeIndices(0 To 4095) As Integer
@@ -47,10 +49,15 @@ Dim Shared gX64IfDepth As Integer
 Dim Shared gX64TryTargetLabels(0 To 255) As String
 Dim Shared gX64TryDepth As Integer
 Dim Shared gX64TryFrameDepth As Integer
+' B3 (2026-11-19): program TRY ve rutin icinde THROW/ASSERT iceriyorsa 1. Istisna rutin sinirini gecer:
+' yerel TRY hedefi yoksa rutin epiloguna atlanir (durum __uxb_exc_* global'lerinde kalir), her kullanici
+' rutini cagrisindan sonra durum denetlenip cagiranin TRY hedefine/epiloguna yayilir. 0 iken uretilen kod degismez.
+Dim Shared gX64LegacyCrossThrow As Integer
 Dim Shared gX64LocalKeys(0 To 2047) As String
 Dim Shared gX64LocalOffsets(0 To 2047) As Integer
 Dim Shared gX64LocalSlots(0 To 2047) As Integer
 Dim Shared gX64LocalElemBytes(0 To 2047) As Integer
+Dim Shared gX64LocalByRef(0 To 2047) As Integer
 Dim Shared gX64ParamNames(0 To 255) As String
 Dim Shared gX64ParamTypes(0 To 255) As String
 Dim Shared gX64VarTypeKeys(0 To 4095) As String
@@ -88,7 +95,7 @@ Declare Function GenerateFor(ByRef ps As ParseState, ByVal nodeIdx As Integer, B
 Declare Function GenerateExpression(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef cg As X64CodegenContext, ByRef errText As String) As Integer
 Declare Function GenerateX64Code(ByRef ps As ParseState, ByRef outputText As String, ByRef errText As String) As Integer
 Declare Sub EmitFunctionProlog(ByRef cg As X64CodegenContext, ByVal frameBytes As Integer)
-Declare Sub EmitFunctionEpilog(ByRef cg As X64CodegenContext)
+Declare Sub EmitFunctionEpilog(ByRef cg As X64CodegenContext, ByVal sourcePS As ParseState Ptr = 0)
 Declare Function GenerateRoutine(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef cg As X64CodegenContext, ByRef errText As String, ByVal isFunction As Integer, ByRef routineName As String) As Integer
 Declare Function X64EmitProgram(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef cg As X64CodegenContext, ByRef errText As String) As Integer
 Declare Function X64EmitSubStmt(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef cg As X64CodegenContext, ByRef errText As String) As Integer
@@ -138,9 +145,11 @@ Declare Function X64TryGetGlobalElemBytes(ByRef cg As X64CodegenContext, ByRef v
 ' element stride, or the highest index writes/reads one element past the array's
 ' allocation (see ai_koordinasyon/SORUN_TAKIP.md S-045).
 Declare Function X64ArrayLowerBoundOf(ByRef ps As ParseState, ByRef varName As String) As LongInt
+Declare Function X64ArrayLowerBoundAt(ByRef ps As ParseState, ByRef varName As String, ByVal useNode As Integer) As LongInt
 ' S-068: `arr AS T[]` parameters (see x64_codegen_runtime_emit_helpers.fbs).
 Declare Function X64ParamArrayElemBytes(ByRef cg As X64CodegenContext, ByRef varName As String, ByRef elemBytesOut As Integer) As Integer
 Declare Function X64LocalArrayLowerBoundOf(ByRef ps As ParseState, ByRef cg As X64CodegenContext, ByRef varName As String) As LongInt
+Declare Function X64LocalArrayLowerBoundAt(ByRef ps As ParseState, ByRef cg As X64CodegenContext, ByRef varName As String, ByVal useNode As Integer) As LongInt
 Declare Sub X64EmitLocalArrayBaseToRcx(ByRef ps As ParseState, ByRef cg As X64CodegenContext, ByRef varName As String, ByVal baseOffset As Integer)
 Declare Function X64TryGetRoutineReturnType(ByRef cg As X64CodegenContext, ByRef routineName As String, ByRef returnTypeOut As String) As Integer
 Declare Function X64GetElemBytesForDeclaredType(ByRef ps As ParseState, ByRef typeName As String) As Integer
@@ -154,6 +163,7 @@ Declare Function X64EmitSdaElementAddr(ByRef ps As ParseState, ByRef cg As X64Co
 Declare Function X64ExprIsStringLike(ByRef ps As ParseState, ByVal exprNode As Integer, ByRef cg As X64CodegenContext) As Integer
 Declare Function X64EmitTryStmt(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef cg As X64CodegenContext, ByRef errText As String) As Integer
 Declare Function X64EmitThrowStmt(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef cg As X64CodegenContext, ByRef errText As String) As Integer
+Declare Sub X64EmitCallExceptionCheck(ByRef cg As X64CodegenContext, ByVal firstText As Integer, ByVal textEnd As Integer)
 Declare Sub X64EmitAssertFailure(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef cg As X64CodegenContext, ByRef errText As String)
 Declare Function X64ExtractParamType(ByRef ps As ParseState, ByVal paramNode As Integer) As String
 Declare Sub X64EmitBuiltinSupport(ByRef cg As X64CodegenContext)
@@ -169,6 +179,8 @@ Declare Function X64EmitStoreIndexedGlobalXmm(ByRef ps As ParseState, ByRef cg A
 Declare Sub X64EmitStoreVarXmm(ByRef cg As X64CodegenContext, ByRef varName As String)
 Declare Function X64EmitStoreIndexedGlobal(ByRef ps As ParseState, ByRef cg As X64CodegenContext, ByRef varName As String, ByVal indexExpr As Integer, ByRef errText As String) As Integer
 Declare Function X64EnsureLocalSlot(ByRef cg As X64CodegenContext, ByRef varName As String, ByVal elemCount As Integer, ByVal elemBytes As Integer = 8) As Integer
+Declare Sub X64MarkLocalByRef(ByRef cg As X64CodegenContext, ByRef varName As String)
+Declare Function X64LocalIsByRef(ByRef cg As X64CodegenContext, ByRef varName As String) As Integer
 Declare Sub X64RegisterRoutineSignature(ByRef ps As ParseState, ByVal routineNode As Integer, ByRef cg As X64CodegenContext)
 Declare Sub X64RegisterRoutineSignatureAs(ByRef ps As ParseState, ByVal routineNode As Integer, ByRef cg As X64CodegenContext, ByRef routineName As String)
 Declare Function X64TryGetRoutineSignature(ByRef cg As X64CodegenContext, ByRef routineName As String, ByRef argCountOut As Integer, ByRef isFunctionOut As Integer) As Integer

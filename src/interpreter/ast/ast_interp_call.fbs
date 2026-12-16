@@ -3,6 +3,7 @@
 
 #include once "../../parser/ast.fbs"
 #include once "../common/interp_context.fbs"
+#include once "../../common/uxb_text_len.fbs"
 #include once "../../runtime/runtime_service_dispatch.fbs"
 #include once "ast_interp_helpers.fbs"
 #include once "ast_interp_expr.fbs"
@@ -127,17 +128,56 @@ Function UXBAstInterpRunTaskRoutine(ByRef ast As ASTPool, ByVal routineIdx As In
     Return UXBAstInterpRunRoutineOffset(ast, routineIdx, triggerIdx, 1, ctx)
 End Function
 
+Private Function UXBAstInterpFindLexicalRoutine(ByRef ast As ASTPool, ByRef ctx As UXBInterpContext, ByVal callName As String) As Integer
+    ' S-715: a plain call inside NAMESPACE A must prefer A.Name over a
+    ' program-wide USING import.  The AST routine registry stores qualified
+    ' names with dots (A.Name), so walk the active routine's parents and probe
+    ' the nearest namespace before the unqualified lookup in ExecCall.
+    Dim framePtr As UXBInterpFrame Ptr = UXBInterpStackTop(ctx.stack)
+    If framePtr = 0 Then Return -1
+    Dim cursor As Integer = framePtr->nodeIndex
+    Do While cursor >= 0 And cursor < ast.count
+        cursor = ast.nodes(cursor).parent
+        If cursor < 0 Or cursor >= ast.count Then Exit Do
+        If UCase(Trim(ast.nodes(cursor).kind)) = ASTK_NAMESPACE_STMT Or UCase(Trim(ast.nodes(cursor).kind)) = ASTK_MODULE_STMT Then
+            Dim nsName As String = UCase(Trim(ast.nodes(cursor).value))
+            If nsName <> "" Then
+                Dim qualifiedName As String = nsName & "." & UCase(Trim(callName))
+                Dim lexicalIdx As Integer = UXBInterpContextFindRoutine(ctx, qualifiedName)
+                If lexicalIdx >= 0 Then Return lexicalIdx
+            End If
+            Exit Do
+        End If
+    Loop
+    Return -1
+End Function
+
 Function UXBAstInterpExecCall(ByRef ast As ASTPool, ByVal nodeIdx As Integer, ByRef ctx As UXBInterpContext) As UXBInterpValue
     If nodeIdx < 0 Or nodeIdx >= ast.count Then Return UXBInterpValueVoid()
     Dim n As ASTNode = ast.nodes(nodeIdx)
     Dim nameText As String = UCase(Trim(n.value))
+    Dim lexicalRoutineIdx As Integer = UXBAstInterpFindLexicalRoutine(ast, ctx, nameText)
+    If lexicalRoutineIdx >= 0 Then Return UXBAstInterpRunRoutine(ast, lexicalRoutineIdx, nodeIdx, ctx)
     Dim routineIdx As Integer = UXBInterpContextFindRoutine(ctx, nameText)
     If routineIdx >= 0 Then Return UXBAstInterpRunRoutine(ast, routineIdx, nodeIdx, ctx)
+    If nameText = "LEN" Then Return UXBAstInterpEvalCallExpression(ast, nodeIdx, ctx)
     Dim sid As String = UXBAstInterpServiceForCallName(nameText)
     ' UXB_FIX: unknown call target must fail closed with stable diagnostic label.
     ' UXB_REASON: avoid crash/ambiguous generic errors for unresolved function calls.
     ' UXB_TEST: AST interpreter negative unknown-function family.
     If sid = "" Then Return UXBInterpValueError(UXB_INTERP_ERR_NODE_NOT_EXECUTABLE, "AST_INTERP_UNKNOWN_FUNCTION: " & n.value)
+    If nameText = "LEN" Then
+        Dim lenFirst As Integer = n.firstChild
+        If lenFirst <> AST_NULL And ast.nodes(lenFirst).nextSibling <> AST_NULL Then
+            Dim lenSecond As Integer = ast.nodes(lenFirst).nextSibling
+            Dim lenArg As UXBInterpValue = UXBAstInterpEvalExpr(ast, lenSecond, ctx)
+            If UXBInterpIsError(lenArg) <> 0 Then Return lenArg
+            Dim lenText As String = UXBInterpValueToString(lenArg)
+            Dim selectedLength As Integer = UXBTextLenSelector(ast.nodes(lenFirst).value, lenText)
+            If selectedLength < 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "LEN invalid selector or text encoding: " & ast.nodes(lenFirst).value)
+            Return UXBInterpValueInt(selectedLength)
+        End If
+    End If
     Dim args As UXBRuntimeArgList
     UXBRuntimeArgListInit args
     Dim ch As Integer = n.firstChild

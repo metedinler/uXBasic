@@ -64,6 +64,15 @@ def main():
     report = {'compiler': str(compiler), 'compilerSha256': digest(compiler),
               'suite': str(suite), 'engines': opts.engines, 'positiveExecutionOnly': True,
               'cases': [], 'passed': 0, 'failed': 0}
+    runtime_dir = os.environ.get('UXB_NATIVE_RUNTIME_DIR')
+    runtime_dll = Path(runtime_dir).resolve() / 'uxb_runtime.dll' if runtime_dir else None
+    if runtime_dll and any(e in opts.engines for e in ('MIR-x64', 'AST-x64')):
+        implib = runtime_dll.parent / 'libuxb_runtime.dll.a'
+        if not runtime_dll.is_file() or not implib.is_file():
+            raise RuntimeError(f'Configured native DLL/import library pair is incomplete: {runtime_dll.parent}')
+        report['nativeRuntime'] = {'directory': str(runtime_dll.parent),
+                                  'dllSha256': digest(runtime_dll),
+                                  'importLibrarySha256': digest(implib)}
     for source in sorted(suite.glob('*.uxb')):
         if opts.only and source.stem not in opts.only:
             continue
@@ -76,6 +85,7 @@ def main():
             folder.mkdir(parents=True)
             common = [compiler, 'run', source, '--out-root', folder]
             stages = []
+            native_runtime = None
             if engine in ('AST', 'MIR'):
                 if engine == 'MIR':
                     common += ['--interpreter-backend', 'MIR']
@@ -106,13 +116,22 @@ def main():
                             raise RuntimeError(f'Build artifact escaped isolated output directory: {produced}')
                         artifact, execute = produced, [produced]
                 if stages[-1]['exitCode'] == 0 and not stages[-1]['timedOut'] and artifact.is_file():
+                    if engine in ('MIR-x64', 'AST-x64'):
+                        staged_dll = artifact.parent / 'uxb_runtime.dll'
+                        native_runtime = {'path': str(staged_dll),
+                                          'sha256': digest(staged_dll) if staged_dll.is_file() else None}
+                        native_runtime['matchesConfigured'] = (runtime_dll is None or
+                            native_runtime['sha256'] == report['nativeRuntime']['dllSha256'])
                     stages.append(run(execute, folder, opts.timeout))
             final = stages[-1]
             actual = normalized(final['stdout'] + '\n' + final['stderr'])
             passed = (all(s['exitCode'] == 0 and not s['timedOut'] for s in stages)
-                      and (engine in ('AST', 'MIR') or len(stages) == 2) and actual == expected)
+                      and (engine in ('AST', 'MIR') or len(stages) == 2) and actual == expected
+                      and (native_runtime is None or native_runtime['matchesConfigured']))
             case = {'source': str(source), 'sourceSha256': digest(source), 'engine': engine,
                     'expected': expected, 'actual': actual, 'passed': passed, 'stages': stages}
+            if native_runtime is not None:
+                case['nativeRuntime'] = native_runtime
             report['cases'].append(case)
             report['passed' if passed else 'failed'] += 1
             (out / 'results.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf8')

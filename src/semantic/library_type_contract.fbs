@@ -1,6 +1,8 @@
 #ifndef UXB_LIBRARY_TYPE_CONTRACT_FBS
 #define UXB_LIBRARY_TYPE_CONTRACT_FBS
 
+#include once "../common/json_flat_reader.fbs"
+
 ' First-class library type contract.
 ' This layer describes types supplied by libraries without turning every such
 ' type into a compiler primitive.
@@ -84,72 +86,19 @@ Private Function UXBLibraryTypeRemoveSpaces(ByVal rawText As String) As String
     Return outText
 End Function
 
+' BOLUNDU: UXBLibraryTypeJsonSkipWs / FindValueStart / GetString gövdeleri ->
+' src/common/json_flat_reader.fbs (2026-12-11, Claude; docs/kaynak_bolme_kaydi.json).
+' Bu dosyadaki çağrılar değişmesin diye adlar kalır ve ortak okuyucuya yönlenir.
 Private Function UXBLibraryTypeJsonSkipWs(ByRef jsonText As String, ByVal posValue As Integer) As Integer
-    Dim p As Integer
-    p = posValue
-    Do While p <= Len(jsonText)
-        Dim c As String
-        c = Mid(jsonText, p, 1)
-        If c <> " " And c <> Chr(9) And c <> Chr(10) And c <> Chr(13) Then Exit Do
-        p += 1
-    Loop
-    Return p
+    Return UXBJsonFlatSkipWs(jsonText, posValue)
 End Function
 
 Private Function UXBLibraryTypeJsonFindValueStart(ByRef jsonText As String, ByVal keyName As String) As Integer
-    Dim q As String
-    q = Chr(34)
-    Dim keyPattern As String
-    keyPattern = q & keyName & q
-
-    Dim keyPos As Integer
-    keyPos = InStr(jsonText, keyPattern)
-    If keyPos <= 0 Then Return 0
-
-    Dim colonPos As Integer
-    colonPos = InStr(keyPos + Len(keyPattern), jsonText, ":")
-    If colonPos <= 0 Then Return 0
-
-    Return UXBLibraryTypeJsonSkipWs(jsonText, colonPos + 1)
+    Return UXBJsonFlatFindValueStart(jsonText, keyName)
 End Function
 
 Private Function UXBLibraryTypeJsonGetString(ByRef jsonText As String, ByVal keyName As String, ByRef valueOut As String) As Integer
-    valueOut = ""
-    Dim p As Integer
-    p = UXBLibraryTypeJsonFindValueStart(jsonText, keyName)
-    If p <= 0 Or p > Len(jsonText) Then Return 0
-    If Mid(jsonText, p, 1) <> Chr(34) Then Return 0
-    p += 1
-
-    Do While p <= Len(jsonText)
-        Dim c As String
-        c = Mid(jsonText, p, 1)
-        If c = Chr(34) Then Return 1
-        If c = "\" And p < Len(jsonText) Then
-            p += 1
-            Dim e As String
-            e = Mid(jsonText, p, 1)
-            Select Case e
-            Case Chr(34)
-                valueOut &= Chr(34)
-            Case "\"
-                valueOut &= "\"
-            Case "n"
-                valueOut &= Chr(10)
-            Case "r"
-                valueOut &= Chr(13)
-            Case "t"
-                valueOut &= Chr(9)
-            Case Else
-                valueOut &= e
-            End Select
-        Else
-            valueOut &= c
-        End If
-        p += 1
-    Loop
-
-    Return 0
+    Return UXBJsonFlatGetString(jsonText, keyName, valueOut)
 End Function
 
 Private Function UXBLibraryTypeJsonGetInteger(ByRef jsonText As String, ByVal keyName As String, ByRef valueOut As Integer) As Integer
@@ -546,7 +495,7 @@ End Function
 Function UXBLibraryTypeProviderIsRegistered(ByVal targetName As String, ByVal providerName As String) As Integer
     Dim target As String = UCase(Trim(targetName))
     Dim provider As String = UCase(Trim(providerName))
-    If target <> "MIR" Or provider = "" Then Return 0
+    If (target <> "MIR" And target <> "AST" And target <> "JS") Or provider = "" Then Return 0
 
     Select Case provider
     Case "OWNED_TEXT_REFERENCE", "RATIONAL_REFERENCE"
@@ -592,7 +541,7 @@ Function UXBLibraryTypeProviderSupportsOperation(ByVal targetName As String, ByV
         If typeKey <> "RATIONAL" Then Return 0
         Select Case memberKey
         Case "COPY", "CLONE", "RETAIN", "DROP", "TOSTRING", _
-             "ADD", "SUB", "MUL", "DIV", "EQ", "NE", "LT", "LE", "GT", "GE"
+             "ADD", "SUB", "MUL", "DIV", "EQ", "NE", "LT", "LE", "GT", "GE", "FROM_I64", "FROM_PAIR"
             Return 1
         End Select
     End Select
@@ -608,7 +557,7 @@ Function UXBLibraryTypeProviderSupportsCapability(ByVal targetName As String, By
     Dim target As String = UCase(Trim(targetName))
     Dim capability As String = UCase(Trim(capabilityName))
     Select Case target
-    Case "MIR"
+    Case "MIR", "AST", "JS"
         Return IIf(capability = "MIR_PROVIDER", 1, 0)
     Case "JS"
         Return IIf(capability = "JS_PROVIDER", 1, 0)
@@ -633,6 +582,8 @@ Private Function UXBLibraryTypeProviderForTarget(ByRef c As UXBLibraryTypeContra
     Case "WAT", "WASM"
         Return c.wasmProvider
     Case "MIR"
+        Return c.mirProvider
+    Case "AST"
         Return c.mirProvider
     End Select
     Return ""
@@ -847,7 +798,7 @@ Sub UXBLibraryTypeMakeRationalReference(ByRef c As UXBLibraryTypeContract)
     c.alignBytes = 8
     c.fieldsCsv = "NUM:I64,DEN:I64"
     c.operatorsCsv = "ADD,SUB,MUL,DIV,EQ,NE,LT,LE,GT,GE,CMP"
-    c.magicCsv = "TOSTRING,CLONE,HASH"
+    c.magicCsv = "TOSTRING,CLONE,HASH,FROM_I64,FROM_PAIR"
     c.conversionsCsv = "FROM_I64,TOSTRING"
     c.lifecycleCsv = "CONSTRUCT,NORMALIZE,COPY,CLONE"
     c.storageModel = "value"

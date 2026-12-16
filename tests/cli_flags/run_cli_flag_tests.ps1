@@ -12,16 +12,35 @@ New-Item -ItemType Directory -Force $scratch | Out-Null
 function Invoke-Uxb([string[]]$ArgList, [int]$TimeoutSec = 90) {
   $psi = New-Object Diagnostics.ProcessStartInfo
   $psi.FileName = $exe
-  foreach ($a in $ArgList) { [void]$psi.ArgumentList.Add($a) }
-  if ($appendScratch -and $ArgList -notcontains '--out-root') { [void]$psi.ArgumentList.Add("--out-root"); [void]$psi.ArgumentList.Add($scratch) }
+  $allArgs = @($ArgList)
+  if ($appendScratch -and $ArgList -notcontains '--out-root') { $allArgs += @('--out-root', $scratch) }
+  $argCollection = $psi.ArgumentList
+  if ($null -ne $argCollection) {
+    foreach ($a in $allArgs) { if ($null -ne $a) { [void]$argCollection.Add([string]$a) } }
+  } else {
+    $quoted = foreach ($a in $allArgs) {
+      if ($null -eq $a) { continue }
+      $value = [string]$a
+      if ($value.Length -eq 0) { '""'; continue }
+      '"' + (($value -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1') + '"'
+    }
+    $psi.Arguments = ($quoted -join ' ')
+  }
   $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.UseShellExecute = $false
   $p = [Diagnostics.Process]::Start($psi)
   $so = $p.StandardOutput.ReadToEndAsync(); $se = $p.StandardError.ReadToEndAsync()
-  if (-not $p.WaitForExit($TimeoutSec * 1000)) { try { $p.Kill($true) } catch {}; return [pscustomobject]@{ Exit = -999; Text = "TIMEOUT" } }
+  if (-not $p.WaitForExit($TimeoutSec * 1000)) {
+    try { $p.Kill($true) } catch { try { $p.Kill() } catch {} }
+    try { $p.WaitForExit(10000) } catch {}
+    return [pscustomobject]@{ Exit = -999; Text = "TIMEOUT" }
+  }
   [pscustomobject]@{ Exit = $p.ExitCode; Text = ((($so.Result + "`n" + $se.Result) -replace "`r", "")) }
 }
 $loop = Join-Path $root "loop_40000.uxb"
 $inf = Join-Path $root "infinite_do_loop.uxb"
+# S-770: surum metni tek kaynaktan (VERSION.json, src/common/uxb_version.fbs); tests/surum ucunun esitligini ayrica denetler.
+$versionJson = Join-Path $root "..\..\VERSION.json"
+$surumMetni = "uXBasic " + (Get-Content $versionJson -Raw | ConvertFrom-Json).surum
 # Ad, argumanlar, beklenen cikis kodu (-1 = onemsiz), beklenen metin, zaman asimi (sn)
 $cases = @(
   @("help (fiil)",             @("help"),          0, "uXBasic CLI Compiler Infrastructure", 60),
@@ -30,10 +49,10 @@ $cases = @(
   @("hlp (fiil)",              @("hlp"),           0, "uXBasic CLI Compiler Infrastructure", 60),
   @("--help",                  @("--help"),        0, "uXBasic CLI Compiler Infrastructure", 60),
   @("help --max-steps satiri", @("--help"),        0, "--max-steps", 60),
-  @("version (fiil)",          @("version"),       0, "uXBasic CLI", 60),
-  @("surum (fiil)",            @("surum"),         0, "uXBasic CLI", 60),
-  @("ver (fiil)",              @("ver"),           0, "uXBasic CLI", 60),
-  @("--version",               @("--version"),     0, "uXBasic CLI", 60),
+  @("version (fiil)",          @("version"),       0, $surumMetni, 60),
+  @("surum (fiil)",            @("surum"),         0, $surumMetni, 60),
+  @("ver (fiil)",              @("ver"),           0, $surumMetni, 60),
+  @("--version",               @("--version"),     0, $surumMetni, 60),
   @("uxcli @ run MIR", @("@tests/options/run.uxcli"), 0, "UXCLI_OK", 60),
   @("uxcli bare run MIR", @("tests/options/run.uxcli"), 0, "UXCLI_OK", 60),
   @("uxcli nested", @("@tests/options/nested.uxcli"), 0, "UXCLI_OK", 60),

@@ -69,12 +69,13 @@ def main():
                 diagnostics = json.loads(diagnostic_file.read_text(encoding="utf-8-sig"))
                 payload = diagnostics.get("payload", diagnostics)
                 row["diagnostics"] = payload
-                # Unknown semantic coordinates are 0:0; parser coordinates come from tokens.
+                # Current R2 semantic diagnostics carry the inferred AST source
+                # span; parser coordinates come from tokens as before.
                 entries = payload["diagnostics"]
                 row["pass"] &= bool(entries) and all(d["source"]["known"] == (
                     d["source"]["line"] > 0 and d["source"]["col"] > 0) for d in entries)
                 if kind == "semantic":
-                    row["pass"] &= entries[0]["source"]["line"] == 0
+                    row["pass"] &= entries[0]["source"]["line"] > 0
                 else:
                     row["pass"] &= entries[0]["source"]["line"] > 0
                     log_text = log.read_text(encoding="utf-8-sig")

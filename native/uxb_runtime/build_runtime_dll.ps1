@@ -148,12 +148,24 @@ foreach ($dep in $runtimeDeps) {
         Copy-Item -Force $depSrc (Join-Path $d $dep)
     }
 }
+# Keep an already-built compiler candidate runnable with the same runtime ABI.
+# Native x64 link_program.bat resolves this copy from build/compiler; without
+# this synchronization a fresh runtime rebuild can leave test executions on a
+# stale DLL even though bin/uxb_runtime.dll is current.
+$compilerBuild=Join-Path $uxb 'build\compiler'
+New-Item -ItemType Directory -Force $compilerBuild | Out-Null
+Copy-Item -Force $out (Join-Path $compilerBuild 'uxb_runtime.dll')
+Copy-Item -Force $implib (Join-Path $compilerBuild 'libuxb_runtime.dll.a')
 $variantDir=Join-Path $uxb 'dist\libraries\variants'
 New-Item -ItemType Directory -Force $variantDir | Out-Null
 Copy-Item -Force $out (Join-Path $variantDir ("uxb_runtime_{0}.dll" -f $Variant))
 $libdir=Join-Path $uxb 'dist\libraries\lib'
 New-Item -ItemType Directory -Force $libdir | Out-Null
 Copy-Item -Force $implib (Join-Path $libdir 'libuxb_runtime.dll.a')
+# Native x64 build scripts resolve the import library from bin alongside the
+# runtime DLL.  Keep that consumer copy in lockstep with the freshly built DLL;
+# otherwise newly exported runtime entry points link only after a manual copy.
+Copy-Item -Force $implib (Join-Path $uxb 'bin\libuxb_runtime.dll.a')
 
 $deps=@('libgcc_s_seh-1.dll','libstdc++-6.dll','libwinpthread-1.dll')
 if ($useUv) { $deps += 'libuv-1.dll' }

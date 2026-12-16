@@ -1,7 +1,7 @@
 ' uXBasic Standard Statistics Module
 ' Include file extension is .bas because current uXBasic INCLUDE accepts .bas.
 ' Usage:
-'   INCLUDE "include/modules/uxstats.uxmh"
+'   INCLUDE "include/modules/uxstats.uxbh"
 '   v = UXSTATS_VecCreate(16)
 '   UXSTATS_VecPush(v, 1.0)
 '   PRINT UXSTATS_Mean(v)

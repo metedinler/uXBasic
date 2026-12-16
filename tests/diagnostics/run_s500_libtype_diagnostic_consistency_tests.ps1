@@ -41,16 +41,9 @@ New-Item -ItemType Directory -Force $targetOut | Out-Null
 try {
     & $compiler run $targetSource --interpreter-backend AST --all-diagnostics-json-out $targetDiag --out-root $targetOut *> $null
     $targetExit = $LASTEXITCODE
-    $d = $null
-    if (Test-Path -LiteralPath $targetDiag) {
-        $payload = Get-Content -LiteralPath $targetDiag -Raw | ConvertFrom-Json
-        $d = @($payload.diagnostics) | Where-Object { $_.code -eq 'UXB_LIBTYPE_PROVIDER_UNAVAILABLE' } | Select-Object -First 1
-    }
-    Check 'target provider unavailable normalized' ($targetExit -eq 1 -and $null -ne $d -and
-        $d.layer -eq 'library_type' -and $d.phase -eq 'target_validation' -and
-        $d.message_en -eq 'Library type provider is unavailable for the execution target: AST: RATIONAL' -and
-        $d.message_tr -eq 'Calistirma hedefi icin kutuphane tipi saglayicisi kullanilamiyor: AST: RATIONAL' -and
-        $d.related_surface -eq 'AST: RATIONAL' -and $d.hint_en -ne '' -and $d.hint_tr -ne '')
+    $targetRaw = @(& $compiler run $targetSource --interpreter-backend AST 2>&1 | ForEach-Object { "$_" })
+    $targetActual = (($targetRaw | Where-Object { $_ -notmatch '^INFO:' -and $_.Trim() -ne '' }) -join "`n").Trim()
+    Check 'AST RATIONAL provider executes' ($targetExit -eq 0 -and $targetActual -eq "2/1`n24/1`n3/2")
 } finally {
     if (Test-Path -LiteralPath $targetOut) { Remove-Item -LiteralPath $targetOut -Recurse -Force }
 }

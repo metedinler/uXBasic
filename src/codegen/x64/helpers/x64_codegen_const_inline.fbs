@@ -324,7 +324,7 @@ Private Function X64ConstInstantiate(ByRef ps As ParseState, ByVal entryIdx As I
         Dim rootKind As String
         rootKind = X64Upper(ps.ast.nodes(cloneRoot).kind)
         If rootKind = "NUMBER" Then
-            If UXBNumberLiteralIsFloat(ps.ast.nodes(cloneRoot).value) = 0 Then ps.ast.nodes(cloneRoot).value = Trim(ps.ast.nodes(cloneRoot).value) & ".0"
+            If UXBNumberLiteralIsFloat(ps.ast.nodes(cloneRoot).value) = 0 And UXBNumberLiteralIsRadix(ps.ast.nodes(cloneRoot).value) = 0 Then ps.ast.nodes(cloneRoot).value = Trim(ps.ast.nodes(cloneRoot).value) & ".0"
         ElseIf rootKind <> "STRING" And UXBStep3TypeIsFloat(ps.ast.nodes(cloneRoot).typeName) = 0 Then
             ' not a literal and not already float-typed: multiply by 1.0 so the value is computed as a float
             Dim oneNode As Integer
@@ -391,6 +391,131 @@ Sub X64ConstWalk(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByVal nsPath 
     Dim rightNode As Integer
     rightNode = ps.ast.nodes(nodeIdx).right
     If rightNode <> -1 Then X64ConstWalk ps, rightNode, childNs, childRoutine, childClass, depth + 1
+End Sub
+
+' S-228c / eski AST-x64: dizi deposu zaten butun boyutlarin carpimi kadar (X64ComputeDimSlotCount) ayrilir, fakat
+' yukleme/saklama/adres yayicilari yalniz TEK indis ifadesi alir: `a(i, j)` her baglamda "invalid INCDEC target" /
+' yanlis hucreydi. Kod uretiminden once cok boyutlu erisim satir-oncelikli duz indise indirgenir:
+'   a(i1, ..., in)  ->  a(((i1 - lb1) * e2 + (i2 - lb2)) * e3 ... + lb1)   (yayici lb1'i kendisi cikarir)
+' Yalniz sinirlari sabit (NUMBER / sabit RANGE) bildirimler; dinamik cok boyutlu dizi eski kuraldadir.
+Private Function X64FlatTryInt(ByRef textValue As String, ByRef outValue As LongInt) As Integer
+    Dim s As String = Trim(textValue)
+    If s = "" Then Return 0
+    Dim i As Integer = 1
+    If Left(s, 1) = "-" Or Left(s, 1) = "+" Then i = 2
+    If i > Len(s) Then Return 0
+    For j As Integer = i To Len(s)
+        Dim ch As Integer = Asc(s, j)
+        If ch < 48 Or ch > 57 Then Return 0
+    Next j
+    outValue = ValLng(s)
+    Return 1
+End Function
+
+Private Function X64FlatNum(ByRef ps As ParseState, ByVal origin As Integer, ByVal v As LongInt) As Integer
+    Dim n As Integer = ASTNewNode(ps.ast, "NUMBER", LTrim(Str(v)), "", ps.ast.nodes(origin).lineNo, ps.ast.nodes(origin).colNo)
+    ps.ast.nodes(n).typeName = "I64"
+    Return n
+End Function
+
+Private Function X64FlatBin(ByRef ps As ParseState, ByVal origin As Integer, ByRef opText As String, ByVal l As Integer, ByVal r As Integer) As Integer
+    Dim n As Integer = ASTNewNode(ps.ast, "BINARY", "", opText, ps.ast.nodes(origin).lineNo, ps.ast.nodes(origin).colNo)
+    ps.ast.nodes(n).typeName = "I64"
+    ASTSetLeft ps.ast, n, l
+    ASTSetRight ps.ast, n, r
+    Return n
+End Function
+
+' Sabit sinirli bildirimin boyut sinirlari (lb/ex); 0 = sabit degil / dizi degil.
+Private Function X64FlatDeclBounds(ByRef ps As ParseState, ByVal decl As Integer, lb() As LongInt, ex() As LongInt, ByRef dimsOut As Integer) As Integer
+    dimsOut = 0
+    If decl < 0 Then Return 0
+    If X64Upper(ps.ast.nodes(decl).kind) <> "DIM_DECL" Then Return 0
+    Dim bounds As Integer = -1
+    Dim c As Integer = ps.ast.nodes(decl).firstChild
+    Do While c <> -1
+        If X64Upper(ps.ast.nodes(c).kind) = "DIM_BOUNDS" Then bounds = c: Exit Do
+        c = ps.ast.nodes(c).nextSibling
+    Loop
+    If bounds < 0 Then Return 0
+    Dim b As Integer = ps.ast.nodes(bounds).firstChild
+    Do While b <> -1
+        If dimsOut > 31 Then Return 0
+        Dim bk As String = X64Upper(ps.ast.nodes(b).kind)
+        Dim lo As LongInt, hi As LongInt
+        If bk = "RANGE_EXPR" Then
+            If ps.ast.nodes(b).left < 0 Or ps.ast.nodes(b).right < 0 Then Return 0
+            If X64FlatTryInt(ps.ast.nodes(ps.ast.nodes(b).left).value, lo) = 0 Or X64FlatTryInt(ps.ast.nodes(ps.ast.nodes(b).right).value, hi) = 0 Then Return 0
+        ElseIf bk = "NUMBER" Then
+            lo = 0
+            If X64FlatTryInt(ps.ast.nodes(b).value, hi) = 0 Then Return 0
+        Else
+            Return 0
+        End If
+        If hi < lo Then Return 0
+        lb(dimsOut) = lo: ex(dimsOut) = hi - lo + 1
+        dimsOut += 1
+        b = ps.ast.nodes(b).nextSibling
+    Loop
+    Return IIf(dimsOut > 0, 1, 0)
+End Function
+
+Private Sub X64FlattenMultiDimIndexes(ByRef ps As ParseState)
+    Dim lb(31) As LongInt, ex(31) As LongInt
+    Dim baseCount As Integer = ps.ast.count
+    For i As Integer = 0 To baseCount - 1
+        If X64Upper(ps.ast.nodes(i).kind) <> "CALL_EXPR" Then Continue For
+        If ps.ast.nodes(i).left <> -1 Then Continue For
+        Dim argc As Integer = 0
+        Dim c As Integer = ps.ast.nodes(i).firstChild
+        Do While c <> -1: argc += 1: c = ps.ast.nodes(c).nextSibling: Loop
+        If argc < 2 Or argc > 32 Then Continue For
+        ' LBOUND/UBOUND(a, d): sabit sinirli cok boyutlu dizide derleme zamani sabiti
+        Dim callName As String = X64Upper(Trim(ps.ast.nodes(i).value))
+        If (callName = "LBOUND" Or callName = "UBOUND") And argc = 2 Then
+            Dim arrArg As Integer = ps.ast.nodes(i).firstChild
+            Dim dimArg As Integer = ps.ast.nodes(arrArg).nextSibling
+            Dim dimNo As LongInt
+            If X64Upper(ps.ast.nodes(arrArg).kind) = "IDENT" AndAlso X64FlatTryInt(ps.ast.nodes(dimArg).value, dimNo) <> 0 Then
+                Dim dims As Integer
+                If X64FlatDeclBounds(ps, UXBStep3FindVisibleDeclAt(ps, ps.ast.nodes(arrArg).value, i), lb(), ex(), dims) <> 0 AndAlso dimNo >= 1 AndAlso dimNo <= dims Then
+                    Dim bv As LongInt = lb(dimNo - 1)
+                    If callName = "UBOUND" Then bv = lb(dimNo - 1) + ex(dimNo - 1) - 1
+                    ps.ast.nodes(i).kind = "NUMBER"
+                    ps.ast.nodes(i).value = LTrim(Str(bv))
+                    ps.ast.nodes(i).typeName = "I64"
+                    ps.ast.nodes(i).firstChild = -1
+                End If
+            End If
+            Continue For
+        End If
+        Dim decl As Integer = UXBStep3FindVisibleDeclAt(ps, ps.ast.nodes(i).value, i)
+        If decl < 0 Then Continue For
+        Dim d As Integer
+        If X64FlatDeclBounds(ps, decl, lb(), ex(), d) = 0 Then Continue For
+        If d <> argc Then Continue For
+        ' indis zincirini duz ifadeye cevir
+        Dim acc As Integer = -1
+        Dim k As Integer = 0
+        c = ps.ast.nodes(i).firstChild
+        Do While c <> -1
+            Dim nx As Integer = ps.ast.nodes(c).nextSibling
+            ps.ast.nodes(c).nextSibling = -1
+            Dim term As Integer = c
+            If lb(k) <> 0 Then term = X64FlatBin(ps, i, "-", c, X64FlatNum(ps, i, lb(k)))
+            If acc = -1 Then
+                acc = term
+            Else
+                acc = X64FlatBin(ps, i, "+", X64FlatBin(ps, i, "*", acc, X64FlatNum(ps, i, ex(k))), term)
+            End If
+            k += 1
+            c = nx
+        Loop
+        If lb(0) <> 0 Then acc = X64FlatBin(ps, i, "+", acc, X64FlatNum(ps, i, lb(0)))
+        ps.ast.nodes(i).firstChild = acc
+        ps.ast.nodes(acc).parent = i
+        ps.ast.nodes(acc).nextSibling = -1
+    Next i
 End Sub
 
 Private Sub X64InlineConstants(ByRef ps As ParseState)

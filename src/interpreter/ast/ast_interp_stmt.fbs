@@ -20,6 +20,69 @@ Private Function UXBAstInterpExecChildren(ByRef ast As ASTPool, ByVal nodeIdx As
     Return UXBAstInterpExecSequenceChildren(ast, nodeIdx, ctx)
 End Function
 
+Private Sub UXBAstInterpDataRememberLabel(ByRef ctx As UXBInterpContext, ByVal nameText As String)
+    Dim key As String = UCase(Trim(nameText))
+    If key = "" Then Exit Sub
+    If ctx.dataLabelCount = 0 Then
+        ReDim ctx.dataLabels(0)
+    Else
+        ReDim Preserve ctx.dataLabels(ctx.dataLabelCount)
+    End If
+    ctx.dataLabels(ctx.dataLabelCount).nameText = key
+    ctx.dataLabels(ctx.dataLabelCount).itemIndex = ctx.dataCount
+    ctx.dataLabelCount += 1
+End Sub
+
+Private Function UXBAstInterpDataFindLabel(ByRef ctx As UXBInterpContext, ByVal nameText As String) As Integer
+    Dim key As String = UCase(Trim(nameText))
+    For i As Integer = 0 To ctx.dataLabelCount - 1
+        If ctx.dataLabels(i).nameText = key Then Return ctx.dataLabels(i).itemIndex
+    Next i
+    Return -1
+End Function
+
+Private Function UXBAstInterpExecData(ByRef ast As ASTPool, ByVal nodeIdx As Integer, ByRef ctx As UXBInterpContext) As UXBInterpValue
+    Dim n As ASTNode = ast.nodes(nodeIdx)
+    If ctx.dataCount = 0 Then ReDim ctx.dataItems(0) Else ReDim Preserve ctx.dataItems(ctx.dataCount)
+    Dim ch As Integer = n.firstChild
+    Do While ch <> AST_NULL
+        Dim item As UXBInterpValue = UXBAstInterpEvalExpr(ast, ch, ctx)
+        If UXBInterpIsError(item) <> 0 Then Return item
+        If ctx.dataCount = 0 Then ReDim ctx.dataItems(0) Else ReDim Preserve ctx.dataItems(ctx.dataCount)
+        ctx.dataItems(ctx.dataCount) = UXBInterpLibraryValueCopy(item)
+        ctx.dataCount += 1
+        ch = ast.nodes(ch).nextSibling
+    Loop
+    ' The first ReDim above is harmless capacity setup; the actual count is
+    ' advanced once per item so no DATA value is skipped.
+    Return UXBInterpValueVoid()
+End Function
+
+Private Function UXBAstInterpExecRead(ByRef ast As ASTPool, ByVal nodeIdx As Integer, ByRef ctx As UXBInterpContext) As UXBInterpValue
+    Dim ch As Integer = ast.nodes(nodeIdx).firstChild
+    Do While ch <> AST_NULL
+        If ctx.dataCursor >= ctx.dataCount Then Return UXBInterpValueError(UXB_INTERP_ERR_RUNTIME_SERVICE, "UXB_DATA_EXHAUSTED")
+        Dim item As UXBInterpValue = ctx.dataItems(ctx.dataCursor)
+        Dim assigned As UXBInterpValue = UXBAstInterpSetLValue(ast, ch, ctx, item)
+        If UXBInterpIsError(assigned) <> 0 Then Return assigned
+        ctx.dataCursor += 1
+        ch = ast.nodes(ch).nextSibling
+    Loop
+    Return UXBInterpValueVoid()
+End Function
+
+Private Function UXBAstInterpExecRestore(ByRef ast As ASTPool, ByVal nodeIdx As Integer, ByRef ctx As UXBInterpContext) As UXBInterpValue
+    Dim labelText As String = Trim(ast.nodes(nodeIdx).op)
+    If labelText = "" Then
+        ctx.dataCursor = 0
+        Return UXBInterpValueVoid()
+    End If
+    Dim target As Integer = UXBAstInterpDataFindLabel(ctx, labelText)
+    If target < 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_RUNTIME_SERVICE, "UXB_DATA_LABEL_UNKNOWN: " & labelText)
+    ctx.dataCursor = target
+    Return UXBInterpValueVoid()
+End Function
+
 Function UXBAstInterpExecRuntimeStmt(ByRef ast As ASTPool, ByVal nodeIdx As Integer, ByRef ctx As UXBInterpContext) As UXBInterpValue
     Dim n As ASTNode = ast.nodes(nodeIdx)
     Dim stmtKind As String
@@ -127,6 +190,19 @@ Function UXBAstInterpExecStmt(ByRef ast As ASTPool, ByVal nodeIdx As Integer, By
     Select Case UCase(Trim(n.kind))
     Case ASTK_PROGRAM, ASTK_BLOCK
         Return UXBAstInterpExecChildren(ast, nodeIdx, ctx)
+    Case ASTK_LABEL_STMT
+        ctx.pendingDataLabel = n.value
+        Return UXBInterpValueVoid()
+    Case ASTK_DATA_STMT
+        If ctx.pendingDataLabel <> "" Then
+            UXBAstInterpDataRememberLabel ctx, ctx.pendingDataLabel
+            ctx.pendingDataLabel = ""
+        End If
+        Return UXBAstInterpExecData(ast, nodeIdx, ctx)
+    Case ASTK_READ_STMT
+        Return UXBAstInterpExecRead(ast, nodeIdx, ctx)
+    Case ASTK_RESTORE_STMT
+        Return UXBAstInterpExecRestore(ast, nodeIdx, ctx)
     Case ASTK_DIM_STMT, ASTK_DIM_DECL, ASTK_CONST_STMT, ASTK_CONST_DECL, ASTK_PARAM_DECL, ASTK_REDIM_STMT, ASTK_REDIM_DECL, ASTK_SUB_STMT, ASTK_FUNCTION_STMT, ASTK_EVENT_STMT, ASTK_PIPE_STMT, ASTK_THREAD_STMT, ASTK_PARALEL_STMT, ASTK_DECLARE_SUB_STMT, ASTK_DECLARE_FUNCTION_STMT
         Return UXBAstInterpExecDecl(ast, nodeIdx, ctx)
     Case ASTK_ASSIGN_STMT

@@ -20,7 +20,7 @@ REQUIRED = [
     "src/codegen/js/js_mir_runtime_emit.fbs",
     "src/codegen/js/js_emitter.fbs",
     "libsx/uxjsruntime/uxjsruntime.bas",
-    "include/modules/uxjsruntime.uxmh",
+    "include/modules/uxjsruntime.uxbh",
     "tests/libraries/uxjsruntime/smoke.js",
 ]
 

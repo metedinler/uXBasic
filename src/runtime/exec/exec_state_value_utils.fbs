@@ -8,8 +8,24 @@ Declare Function ExecReserveVarCells(ByRef es As ExecState, ByVal wantedCount As
 
 #define ExecVarAt(es, idx) es.vars(idx)
 
+' PERF-6: ExecFindVarRaw sonuc bellegi. Arama her seferinde UCase ile ayirma + es.vars uzerinde dogrusal metin
+' karsilastirmasi yapiyordu. Sonuc yalniz (degisken yerlesimi, cagri derinligi, cerceve tabanlari) ile belirlenir:
+' yerlesim her degisken eklenip cikarilinca gExecVarLayoutGen ile kusak degistirir; derinlik/cerceve tabanlari anahtarda.
+' 64 giris, ad metninin (ham) kisa ozetiyle dogrudan eslemeli; giris yalniz ham ad tam esitse kullanilir.
+Dim Shared gExecVarLayoutGen As ULongInt = 1
+Type ExecVarLookupMemo
+    nameRaw As String
+    gen As ULongInt
+    depth As Integer
+    frameBase As Integer
+    frameBase1 As Integer
+    result As Integer
+End Type
+Dim Shared gExecVarLookupMemo(63) As ExecVarLookupMemo
+
 Private Sub ExecStateInit(ByRef es As ExecState)
     es.count = 0
+    gExecVarLayoutGen += 1
     es.nextVarAddr = &h1000
     es.variableStorageError = ""
     es.constCount = 0
@@ -36,13 +52,13 @@ Private Sub ExecStateInit(ByRef es As ExecState)
         es.runtime.callFrameBase(frameInit) = 0
     Next frameInit
     es.runtime.callReturnValue = 0
-    es.runtime.callReturnValueEx.valueType = "INTEGER"
+    es.runtime.callReturnValueEx.valueType = EXEC_VT_INTEGER
     es.runtime.callReturnValueEx.intValue = 0
     es.runtime.callReturnValueEx.u64Value = 0
     es.runtime.callReturnValueEx.floatValue = 0.0
     es.runtime.callReturnValueEx.stringValue = ""
     es.runtime.callReturnHasValue = 0
-    gExecLastCallValueEx.valueType = "INTEGER"
+    gExecLastCallValueEx.valueType = EXEC_VT_INTEGER
     gExecLastCallValueEx.intValue = 0
     gExecLastCallValueEx.u64Value = 0
     gExecLastCallValueEx.floatValue = 0.0
@@ -63,7 +79,7 @@ Private Sub ExecStateInit(ByRef es As ExecState)
     es.runtime.execException.lineNo = 0
     es.runtime.execException.colNo = 0
     es.runtime.execException.routineName = ""
-    es.runtime.execException.value.valueType = "INTEGER"
+    es.runtime.execException.value.valueType = EXEC_VT_INTEGER
     es.runtime.execException.value.intValue = 0
     es.runtime.execException.value.u64Value = 0
     es.runtime.execException.value.floatValue = 0.0
@@ -73,14 +89,21 @@ Private Sub ExecStateInit(ByRef es As ExecState)
     es.runtime.ffiAllowlistLoadFailed = 0
     es.runtime.ffiAllowlistLoadFailReason = ""
     es.arrayCount = 0
+    es.dataCount = 0
+    es.dataCursor = 0
+    es.dataLabelCount = 0
+    es.pendingDataLabel = ""
     ' es.objectCount = 0
     ' es.collectionCount = 0
     Erase es.arrays
+    Erase es.dataItems
+    Erase es.dataLabels
     UxbFileInit es.fileIo
 End Sub
 
 Private Sub ExecValueInit(ByRef ev As ExecValue)
-    ev.valueType = "INTEGER"
+    ev.valueType = EXEC_VT_INTEGER
+    ev.typeName = ""
     ev.intValue = 0
     ev.u64Value = 0
     ev.floatValue = 0.0
@@ -89,46 +112,91 @@ Private Sub ExecValueInit(ByRef ev As ExecValue)
     ev.externalKind = ""
     ev.externalText = ""
     ev.externalPrecision = 0
+    ev.refArrayId = -1
+    ev.refGeneration = 0
+    ev.refOwnerId = -1
+    ev.refFieldRootAddress = 0
+    ev.refFieldOffset = 0
+    ev.refFieldElemStride = 0
+    ev.refFieldLower = 0
+    ev.refFieldCount = 0
+    ev.refFieldPath = ""
+    ev.refFieldType = ""
+    ev.refFieldRootType = ""
 End Sub
 
 Private Sub ExecValueSetInteger(ByRef ev As ExecValue, ByVal value As Integer)
     ExecValueInit ev
-    ev.valueType = "INTEGER"
+    ev.valueType = EXEC_VT_INTEGER
     ev.intValue = value
 End Sub
 
 Private Sub ExecValueSetU64(ByRef ev As ExecValue, ByVal value As ULongInt)
     ExecValueInit ev
-    ev.valueType = "U64_PTR"
+    ev.valueType = EXEC_VT_U64_PTR
     ev.u64Value = value
 End Sub
 
 Private Sub ExecValueSetFloat(ByRef ev As ExecValue, ByVal value As Double)
     ExecValueInit ev
-    ev.valueType = "FLOAT"
+    ev.valueType = EXEC_VT_FLOAT
     ev.floatValue = value
 End Sub
 
 Private Sub ExecValueSetString(ByRef ev As ExecValue, ByRef value As String)
     ExecValueInit ev
-    ev.valueType = "STRING"
+    ev.valueType = EXEC_VT_STRING
     ev.stringValue = value
 End Sub
 
+Private Sub ExecValueSetRational(ByRef ev As ExecValue, ByVal numerator As LongInt, ByVal denominator As LongInt)
+    Dim n As LongInt = numerator
+    Dim d As LongInt = denominator
+    If d < 0 Then n = -n: d = -d
+    Dim an As ULongInt = CULngInt(Abs(n)), ad As ULongInt = CULngInt(d)
+    Do While ad <> 0ULL
+        Dim remValue As ULongInt = an Mod ad
+        an = ad
+        ad = remValue
+    Loop
+    If an > 1ULL Then
+        n = CLngInt(CULngInt(n) \ an)
+        d = CLngInt(CULngInt(d) \ an)
+    End If
+    ExecValueInit ev
+    ev.valueType = EXEC_VT_EXTERNAL_BIG
+    ev.typeName = "RATIONAL"
+    ev.externalKind = "RATIONAL"
+    ev.externalText = LTrim(Str(n)) & "/" & LTrim(Str(d))
+End Sub
+
+Private Function ExecValueIsRational(ByRef ev As ExecValue) As Integer
+    Return IIf(UCase(Trim(ev.externalKind)) = "RATIONAL", 1, 0)
+End Function
+
+Private Function ExecValueRationalParts(ByRef ev As ExecValue, ByRef numerator As LongInt, ByRef denominator As LongInt) As Integer
+    If ExecValueIsRational(ev) = 0 Then Return 0
+    Dim slashPos As Integer = InStr(ev.externalText, "/")
+    If slashPos <= 0 Then Return 0
+    numerator = ValLng(Trim(Left(ev.externalText, slashPos - 1)))
+    denominator = ValLng(Trim(Mid(ev.externalText, slashPos + 1)))
+    Return IIf(denominator <> 0, 1, 0)
+End Function
+
 Private Function ExecValueToInteger(ByRef ev As ExecValue) As Integer
     Select Case ev.valueType
-    Case "INTEGER"
+    Case EXEC_VT_INTEGER
         Return ev.intValue
-    Case "U64_PTR", "I64_VALUE"
+    Case EXEC_VT_U64_PTR, EXEC_VT_I64
         Return CInt(CLngInt(ev.u64Value))
-    Case "FLOAT"
+    Case EXEC_VT_FLOAT
         ' Explicit numeric casts truncate toward zero.  CInt rounds in
         ' FreeBASIC, which made AST I8/I16/I64/U8/U16/U32/U64 conversions
         ' disagree with MIR, JS and the historical AST behavior.
         Return CInt(Fix(ev.floatValue))
-    Case "STRING"
+    Case EXEC_VT_STRING
         Return ValInt(ev.stringValue)
-    Case "EXTERNAL_BIG"
+    Case EXEC_VT_EXTERNAL_BIG
         Return 0
     Case Else
         Return 0
@@ -137,19 +205,19 @@ End Function
 
 Private Function ExecValueToU64(ByRef ev As ExecValue) As ULongInt
     Select Case ev.valueType
-    Case "INTEGER"
+    Case EXEC_VT_INTEGER
         Return CULngInt(ev.intValue)
-    Case "U64_PTR"
+    Case EXEC_VT_U64_PTR
         Return ev.u64Value
-    Case "I64_VALUE"
+    Case EXEC_VT_I64
         Return ev.u64Value
-    Case "FLOAT"
+    Case EXEC_VT_FLOAT
         ' Keep the same truncation contract for unsigned and 64-bit casts;
         ' callers apply the declared-width mask after this conversion.
         Return CULngInt(CLngInt(Fix(ev.floatValue)))
-    Case "STRING"
+    Case EXEC_VT_STRING
         Return CULngInt(ValInt(ev.stringValue))
-    Case "EXTERNAL_BIG"
+    Case EXEC_VT_EXTERNAL_BIG
         Return 0
     Case Else
         Return 0
@@ -158,17 +226,17 @@ End Function
 
 Private Function ExecValueToFloat(ByRef ev As ExecValue) As Double
     Select Case ev.valueType
-    Case "INTEGER"
+    Case EXEC_VT_INTEGER
         Return CDbl(ev.intValue)
-    Case "FLOAT"
+    Case EXEC_VT_FLOAT
         Return ev.floatValue
-    Case "U64_PTR"
+    Case EXEC_VT_U64_PTR
         Return CDbl(ev.u64Value)
-    Case "I64_VALUE"
+    Case EXEC_VT_I64
         Return CDbl(CLngInt(ev.u64Value))
-    Case "STRING"
+    Case EXEC_VT_STRING
         Return Val(ev.stringValue)
-    Case "EXTERNAL_BIG"
+    Case EXEC_VT_EXTERNAL_BIG
         Return Val(ev.externalText)
     Case Else
         Return 0.0
@@ -177,17 +245,17 @@ End Function
 
 Private Function ExecValueToString(ByRef ev As ExecValue) As String
     Select Case ev.valueType
-    Case "INTEGER"
+    Case EXEC_VT_INTEGER
         Return LTrim(Str(ev.intValue))
-    Case "FLOAT"
+    Case EXEC_VT_FLOAT
         Return UXBFloatToText(ev.floatValue)
-    Case "STRING"
+    Case EXEC_VT_STRING
         Return ev.stringValue
-    Case "U64_PTR"
+    Case EXEC_VT_U64_PTR
         Return LTrim(Str(ev.u64Value))
-    Case "I64_VALUE"
+    Case EXEC_VT_I64
         Return LTrim(Str(CLngInt(ev.u64Value)))
-    Case "EXTERNAL_BIG"
+    Case EXEC_VT_EXTERNAL_BIG
         Return ev.externalText
     Case Else
         Return ""
@@ -250,6 +318,12 @@ Private Function ExecArrayResizeVar(ByRef es As ExecState, ByRef nameText As Str
     arrId = es.vars(idx).arrayId
     Dim arrPtr As ExecArray Ptr
     arrPtr = @es.arrays(arrId)
+    If arrPtr->generation = 0 Then
+        arrPtr->generation = 1
+    Else
+        arrPtr->generation += 1
+    End If
+    arrPtr->ownerId = es.vars(idx).dimDeclNodePlus1
 
     Dim newCount As Integer
     newCount = ExecArrayExtent(lowerBound, upperBound)
@@ -305,7 +379,7 @@ Private Function ExecArrayResizeVar(ByRef es As ExecState, ByRef nameText As Str
         Dim textDefault As Integer = UXBStep3TypeIsString(elementDefaultType)
         For initPos = 0 To newCount - 1
             ExecValueInit arrPtr->elements(initPos)
-            If textDefault <> 0 Then arrPtr->elements(initPos).valueType = "STRING"
+            If textDefault <> 0 Then arrPtr->elements(initPos).valueType = EXEC_VT_STRING
         Next initPos
         If isNativeScalar <> 0 Then
             ReDim arrPtr->rawData(newCount * elemStride - 1)
@@ -348,6 +422,28 @@ Private Function ExecArrayResizeVar(ByRef es As ExecState, ByRef nameText As Str
     Return 1
 End Function
 
+' S-113: ERASE releases array storage while preserving the stable array slot;
+' REF generation changes so existing references fail closed.
+Private Function ExecArrayEraseVar(ByRef es As ExecState, ByRef nameText As String) As Integer
+    Dim idx As Integer = ExecFindVar(es, nameText)
+    If idx < 0 Or idx >= es.count Then Return 0
+    If es.vars(idx).arrayId < 0 Or es.vars(idx).arrayId >= es.arrayCount Then Return 0
+    Dim arrPtr As ExecArray Ptr = @es.arrays(es.vars(idx).arrayId)
+    If arrPtr->generation = 0 Then arrPtr->generation = 1 Else arrPtr->generation += 1
+    If arrPtr->isNativeScalar <> 0 And arrPtr->totalElements > 0 Then UXBMemRefRelease CULngInt(@arrPtr->rawData(0))
+    Erase arrPtr->elements
+    Erase arrPtr->rawData
+    Erase arrPtr->bounds
+    arrPtr->dims = 0
+    arrPtr->totalElements = 0
+    arrPtr->isNativeScalar = 0
+    arrPtr->elemStride = 0
+    es.vars(idx).arrayLower = 0
+    es.vars(idx).arrayUpper = -1
+    es.vars(idx).arrayBytes = 0
+    Return 1
+End Function
+
 Private Function ExecTryResolveArrayAccess(ByRef ps As ParseState, ByRef es As ExecState, ByVal nodeIdx As Integer, ByRef varIdxOut As Integer, ByRef elemIndexOut As Integer, ByRef errText As String) As Integer
     ' S-097: never leave caller-provided indices live on a failed lookup. Some
     ' statement paths probe with `<> 0`; the invalid result must therefore be
@@ -356,24 +452,24 @@ Private Function ExecTryResolveArrayAccess(ByRef ps As ParseState, ByRef es As E
     elemIndexOut = -1
     If nodeIdx < 0 Or nodeIdx >= ps.ast.count Then Return 0
 
-    Dim n As ASTNode
-    n = ps.ast.nodes(nodeIdx)
-    If UCase(n.kind) <> "CALL_EXPR" Then Return 0
+    Dim n As ASTNode Ptr   ' AST yurutme sirasinda degismez (bkz. ExecNodeMemoReset): kopya yerine isaretci
+    n = @ps.ast.nodes(nodeIdx)
+    If UCase(n->kind) <> "CALL_EXPR" Then Return 0
     ' S-539: noktali ad bir metot / ad alani yordami cagrisidir, AMA ad alani (NAMESPACE/MODULE) dizisi
     ' `SAYAC.KUTU(i)` de ayristiricida nitelendirilmis bir dizi adidir. Noktali adin kendisi gercek bir DIZI
     ' degiskeniyse (ayni adli degisken tablosunda) dizi erisimi sayilir; degilse eskisi gibi dizi degildir.
-    If InStr(n.value, ".") > 0 Then
-        Dim dottedArrayIdx As Integer = ExecFindVar(es, n.value)
+    If InStr(n->value, ".") > 0 Then
+        Dim dottedArrayIdx As Integer = ExecFindVar(es, n->value)
         If dottedArrayIdx < 0 Or dottedArrayIdx >= es.count Then Return 0
         If es.vars(dottedArrayIdx).isArray = 0 Then Return 0
     End If
 
     Dim firstChild As Integer
-    firstChild = n.firstChild
+    firstChild = n->firstChild
     If firstChild = -1 Then Return 0
 
     Dim varIdx As Integer
-    varIdx = ExecFindVar(es, n.value)
+    varIdx = ExecFindVar(es, n->value)
 
     ' FIX11_FULL_RECOVERY_20260611:
     ' FreeBasic Or short-circuit yapmaz. Eski ifade:
@@ -382,14 +478,68 @@ Private Function ExecTryResolveArrayAccess(ByRef ps As ParseState, ByRef es As E
     ' Normal fonksiyon çağrıları (UCASE(...), ADD(...), GEN_ADD(...)) önce array erişimi mi diye
     ' yoklandığı için bu hata string/namespace/include testlerini çalışmadan çökertiyordu.
     If varIdx < 0 Or varIdx >= es.count Then Return 0
-    If es.vars(varIdx).isArray = 0 Then Return 0
-
     Dim normalized As Integer
     Dim childCount As Integer
     childCount = ExecNodeChildCount(ps, nodeIdx)
+    ' S-113: a REF TO T is represented by the backing array's first-element
+    ' address. Resolve its indexed access by matching that address against the
+    ' live native array buffers; a REDIM moves the buffer, so stale references
+    ' fail closed instead of reading unrelated storage.
+    If Left(UCase(Trim(es.vars(varIdx).declType)), 7) = "REF TO " Then
+        If es.vars(varIdx).value.refFieldCount > 0 Then
+            If childCount <> 1 Then errText = "exec: REF indexed access expects one index": Return -1
+            Dim fieldIndexValue As Integer = ExecEvalNode(ps, es, firstChild, errText)
+            If errText <> "" Then Return -1
+            normalized = fieldIndexValue - es.vars(varIdx).value.refFieldLower
+            If normalized < 0 Or normalized >= es.vars(varIdx).value.refFieldCount Then
+                errText = "exec: REF index out of bounds"
+                Return -1
+            End If
+            varIdxOut = varIdx
+            elemIndexOut = normalized
+            Return 1
+        End If
+        If childCount <> 1 Then
+            errText = "exec: REF indexed access expects one index"
+            Return -1
+        End If
+        Dim refIndexValue As Integer
+        refIndexValue = ExecEvalNode(ps, es, firstChild, errText)
+        If errText <> "" Then Return -1
+        Dim refArrayId As Integer = es.vars(varIdx).value.refArrayId
+        Dim refScan As Integer
+        If refArrayId < 0 Then
+            For refScan = 0 To es.arrayCount - 1
+                If es.arrays(refScan).totalElements > 0 And es.arrays(refScan).isNativeScalar <> 0 Then
+                    If CULngInt(@es.arrays(refScan).rawData(0)) = es.vars(varIdx).value.u64Value Then
+                        refArrayId = refScan
+                        Exit For
+                    End If
+                End If
+            Next refScan
+        End If
+        If refArrayId < 0 Then
+            errText = "exec: invalid or expired REF"
+            Return -1
+        End If
+        If refArrayId >= es.arrayCount OrElse (es.vars(varIdx).value.refGeneration <> 0 And es.vars(varIdx).value.refGeneration <> es.arrays(refArrayId).generation) OrElse (es.vars(varIdx).value.refOwnerId >= 0 And es.vars(varIdx).value.refOwnerId <> es.arrays(refArrayId).ownerId) Then
+            errText = "exec: invalid or expired REF generation"
+            Return -1
+        End If
+        normalized = refIndexValue - es.arrays(refArrayId).bounds(0)
+        If normalized < 0 Or normalized >= es.arrays(refArrayId).totalElements Then
+            errText = "exec: REF index out of bounds"
+            Return -1
+        End If
+        varIdxOut = varIdx
+        elemIndexOut = normalized
+        Return 1
+    End If
+    If es.vars(varIdx).isArray = 0 Then Return 0
+
     If childCount = 1 Then
         If es.vars(varIdx).arrayDims <> 1 Then
-            errText = "exec: " & UCase(Trim(n.value)) & " was declared with " & es.vars(varIdx).arrayDims & " dimension(s) but indexed with 1"
+            errText = "exec: " & UCase(Trim(n->value)) & " was declared with " & es.vars(varIdx).arrayDims & " dimension(s) but indexed with 1"
             Return -1
         End If
         Dim rawIndex As Integer
@@ -400,8 +550,8 @@ Private Function ExecTryResolveArrayAccess(ByRef ps As ParseState, ByRef es As E
         ' Multi-dimensional arrays are stored flat. The shared layout helper
         ' evaluates all indices and applies the declaration's row-major
         ' strides, so AST uses the same offset as MIR and native code.
-        If ExecResolveFlatArrayIndex(ps, es, nodeIdx, n.value, normalized, errText) = 0 Then
-            If errText = "" Then errText = "exec: multi-dimensional array access failed for " & UCase(Trim(n.value))
+        If ExecResolveFlatArrayIndex(ps, es, nodeIdx, n->value, normalized, errText) = 0 Then
+            If errText = "" Then errText = "exec: multi-dimensional array access failed for " & UCase(Trim(n->value))
             Return -1
         End If
     Else
@@ -413,7 +563,7 @@ Private Function ExecTryResolveArrayAccess(ByRef ps As ParseState, ByRef es As E
         Return -1
     End If
     If normalized < 0 Or normalized >= es.arrays(es.vars(varIdx).arrayId).totalElements Then
-        errText = "exec: array index out of bounds " & UCase(Trim(n.value))
+        errText = "exec: array index out of bounds " & UCase(Trim(n->value))
         Return -1
     End If
 
@@ -424,6 +574,43 @@ End Function
 
 Private Function ExecGetArrayElement(ByRef es As ExecState, ByVal varIdx As Integer, ByVal elemIndex As Integer, ByRef valueOut As ExecValue) As Integer
     If varIdx < 0 Or varIdx >= es.count Then Return 0
+    If Left(UCase(Trim(es.vars(varIdx).declType)), 7) = "REF TO " Then
+        If es.vars(varIdx).value.refFieldCount > 0 Then
+            If elemIndex < 0 Or elemIndex >= es.vars(varIdx).value.refFieldCount Then Return 0
+            Dim fieldRef As ExecResolvedField
+            fieldRef.address = es.vars(varIdx).value.refFieldRootAddress + CUInt(es.vars(varIdx).value.refFieldOffset + elemIndex * es.vars(varIdx).value.refFieldElemStride)
+            fieldRef.typeText = es.vars(varIdx).value.refFieldType
+            fieldRef.byteSize = es.vars(varIdx).value.refFieldElemStride
+            fieldRef.rootType = es.vars(varIdx).value.refFieldRootType
+            fieldRef.rootAddress = es.vars(varIdx).value.refFieldRootAddress
+            fieldRef.pathText = es.vars(varIdx).value.refFieldPath & "(" & LTrim(Str(elemIndex + es.vars(varIdx).value.refFieldLower)) & ")"
+            If gExecCurrentParseState = 0 Then Return 0
+            Dim fieldErr As String
+            Return ExecReadResolvedFieldValue(*gExecCurrentParseState, es, fieldRef, valueOut, fieldErr)
+        End If
+        Dim refArrayId As Integer = es.vars(varIdx).value.refArrayId
+        Dim refScan As Integer
+        If refArrayId < 0 Then
+            For refScan = 0 To es.arrayCount - 1
+                If es.arrays(refScan).totalElements > 0 And es.arrays(refScan).isNativeScalar <> 0 Then
+                    If CULngInt(@es.arrays(refScan).rawData(0)) = es.vars(varIdx).value.u64Value Then
+                        refArrayId = refScan
+                        Exit For
+                    End If
+                End If
+            Next refScan
+        End If
+        If refArrayId < 0 Then Return 0
+        If refArrayId >= es.arrayCount OrElse (es.vars(varIdx).value.refGeneration <> 0 And es.vars(varIdx).value.refGeneration <> es.arrays(refArrayId).generation) OrElse (es.vars(varIdx).value.refOwnerId >= 0 And es.vars(varIdx).value.refOwnerId <> es.arrays(refArrayId).ownerId) Then Return 0
+        If elemIndex < 0 Or elemIndex >= es.arrays(refArrayId).totalElements Then Return 0
+        If es.arrays(refArrayId).isNativeScalar <> 0 Then
+            Dim refElemType As String = Mid(Trim(es.vars(varIdx).declType), 8)
+            ExecArrayRawGet es.arrays(refArrayId), elemIndex, refElemType, valueOut
+        Else
+            valueOut = es.arrays(refArrayId).elements(elemIndex)
+        End If
+        Return 1
+    End If
     If es.vars(varIdx).arrayId < 0 Or es.vars(varIdx).arrayId >= es.arrayCount Then Return 0
     If elemIndex < 0 Or elemIndex >= es.arrays(es.vars(varIdx).arrayId).totalElements Then Return 0
     If es.arrays(es.vars(varIdx).arrayId).isNativeScalar <> 0 Then
@@ -436,6 +623,32 @@ End Function
 
 Private Function ExecSetArrayElement(ByRef es As ExecState, ByVal varIdx As Integer, ByVal elemIndex As Integer, ByRef valueIn As ExecValue) As Integer
     If varIdx < 0 Or varIdx >= es.count Then Return 0
+    If Left(UCase(Trim(es.vars(varIdx).declType)), 7) = "REF TO " Then
+        If es.vars(varIdx).value.refFieldCount > 0 Then
+            If elemIndex < 0 Or elemIndex >= es.vars(varIdx).value.refFieldCount Then Return 0
+            Dim fieldRef As ExecResolvedField
+            fieldRef.address = es.vars(varIdx).value.refFieldRootAddress + CUInt(es.vars(varIdx).value.refFieldOffset + elemIndex * es.vars(varIdx).value.refFieldElemStride)
+            fieldRef.typeText = es.vars(varIdx).value.refFieldType
+            fieldRef.byteSize = es.vars(varIdx).value.refFieldElemStride
+            fieldRef.rootType = es.vars(varIdx).value.refFieldRootType
+            fieldRef.rootAddress = es.vars(varIdx).value.refFieldRootAddress
+            fieldRef.pathText = es.vars(varIdx).value.refFieldPath & "(" & LTrim(Str(elemIndex + es.vars(varIdx).value.refFieldLower)) & ")"
+            If gExecCurrentParseState = 0 Then Return 0
+            Dim fieldErr As String
+            Return ExecWriteResolvedFieldValue(*gExecCurrentParseState, es, fieldRef, valueIn, fieldErr)
+        End If
+        Dim refArrayId As Integer = es.vars(varIdx).value.refArrayId
+        If refArrayId < 0 Or refArrayId >= es.arrayCount Then Return 0
+        If es.vars(varIdx).value.refGeneration <> 0 And es.vars(varIdx).value.refGeneration <> es.arrays(refArrayId).generation Then Return 0
+        If es.vars(varIdx).value.refOwnerId >= 0 And es.vars(varIdx).value.refOwnerId <> es.arrays(refArrayId).ownerId Then Return 0
+        If elemIndex < 0 Or elemIndex >= es.arrays(refArrayId).totalElements Then Return 0
+        If es.arrays(refArrayId).isNativeScalar <> 0 Then
+            ExecArrayRawSet es.arrays(refArrayId), elemIndex, Mid(Trim(es.vars(varIdx).declType), 8), valueIn
+        Else
+            es.arrays(refArrayId).elements(elemIndex) = valueIn
+        End If
+        Return 1
+    End If
     If es.vars(varIdx).arrayId < 0 Or es.vars(varIdx).arrayId >= es.arrayCount Then Return 0
     If elemIndex < 0 Or elemIndex >= es.arrays(es.vars(varIdx).arrayId).totalElements Then Return 0
     If es.arrays(es.vars(varIdx).arrayId).isNativeScalar <> 0 Then
@@ -468,6 +681,7 @@ Private Function ExecEnsureVar(ByRef es As ExecState, ByRef nameText As String) 
 
     idx = es.count
     es.vars(idx).nameText = nameText
+    es.vars(idx).nameKey = UCase(nameText)
     ExecValueInit es.vars(idx).value
     es.vars(idx).addr = es.nextVarAddr
     es.vars(idx).declType = ""
@@ -484,8 +698,12 @@ Private Function ExecEnsureVar(ByRef es As ExecState, ByRef nameText As String) 
     es.vars(idx).pinned = 0
     es.vars(idx).refIdxPlus1 = 0
     es.vars(idx).dimDeclNodePlus1 = 0
+    es.vars(idx).refArrayId = -1
+    es.vars(idx).refGeneration = 0
+    es.vars(idx).refOwnerId = -1
     es.nextVarAddr += 4
     es.count += 1
+    gExecVarLayoutGen += 1
 
     Return idx
 End Function
@@ -575,8 +793,10 @@ Private Function ExecNativeScalarByteWidth(ByRef declTypeRaw As String) As Integ
         Return 4
     Case "", "BOOLEAN", "BOOL", "I32", "INTEGER", "LONG", "U32", "UINTEGER", "UINT", "ULONG"
         Return 4
-    Case "I64", "LONGINT", "U64", "ULONGINT", "F64", "DOUBLE", "F80", "EXTENDED", "PTR", "STRPTR", "WSTRPTR"
+    Case "I64", "LONGINT", "U64", "ULONGINT", "F64", "DOUBLE", "PTR", "STRPTR", "WSTRPTR"
         Return 8
+    Case "F80", "EXTENDED"
+        Return 16
     End Select
     Return 0
 End Function
@@ -709,9 +929,42 @@ End Function
 
 Private Sub ExecValueSetI64(ByRef ev As ExecValue, ByVal value As LongInt)
     ExecValueInit ev
-    ev.valueType = "I64_VALUE"
+    ev.valueType = EXEC_VT_I64
     ev.u64Value = CULngInt(value)
 End Sub
+
+Private Sub ExecF80StoreRaw(ByVal baseAddr As UByte Ptr, ByVal value As Double)
+    Dim bits As ULongInt = *CPtr(ULongInt Ptr, @value)
+    Dim signWord As UShort = CShort((bits Shr 63) Shl 15)
+    Dim expD As Integer = CInt((bits Shr 52) And &H7FFULL)
+    Dim fracBits As ULongInt = bits And &H000FFFFFFFFFFFFFULL
+    Dim sig As ULongInt
+    Dim exp80 As Integer
+    If expD = 0 Then
+        sig = fracBits Shl 11
+        exp80 = IIf(fracBits = 0, 0, 16383 - 1022)
+    ElseIf expD = &H7FF Then
+        sig = &H8000000000000000ULL Or (fracBits Shl 11): exp80 = &H7FFF
+    Else
+        sig = &H8000000000000000ULL Or (fracBits Shl 11): exp80 = expD - 1023 + 16383
+    End If
+    *CPtr(ULongInt Ptr, baseAddr) = sig
+    *CPtr(UShort Ptr, baseAddr + 8) = signWord Or CUShort(exp80)
+End Sub
+
+Private Function ExecF80LoadRaw(ByVal baseAddr As UByte Ptr) As Double
+    Dim sig As ULongInt = *CPtr(ULongInt Ptr, baseAddr)
+    Dim ew As UShort = *CPtr(UShort Ptr, baseAddr + 8)
+    Dim exp80 As Integer = CInt(ew And &H7FFF)
+    Dim signBits As ULongInt = IIf((ew And &H8000) <> 0, &H8000000000000000ULL, 0ULL)
+    Dim expD As Integer = IIf(exp80 = 0, 0, IIf(exp80 = &H7FFF, &H7FF, exp80 - 16383 + 1023))
+    If expD < 0 Then expD = 0
+    If expD > &H7FF Then expD = &H7FF
+    Dim outBits As ULongInt = signBits Or (CULngInt(expD) Shl 52) Or ((sig And &H7FFFFFFFFFFFFFFFULL) Shr 11)
+    Dim result As Double
+    *CPtr(ULongInt Ptr, @result) = outBits
+    Return result
+End Function
 
 Private Sub ExecArrayRawGet(ByRef arr As ExecArray, ByVal elemIndex As Integer, ByRef declType As String, ByRef valueOut As ExecValue)
     Dim t As String
@@ -722,8 +975,10 @@ Private Sub ExecArrayRawGet(ByRef arr As ExecArray, ByVal elemIndex As Integer, 
     Select Case t
     Case "F32", "SINGLE"
         ExecValueSetFloat valueOut, CDbl(*CPtr(Single Ptr, baseAddr))
-    Case "F64", "DOUBLE", "F80", "EXTENDED"
+    Case "F64", "DOUBLE"
         ExecValueSetFloat valueOut, *CPtr(Double Ptr, baseAddr)
+    Case "F80", "EXTENDED"
+        ExecValueSetFloat valueOut, ExecF80LoadRaw(baseAddr)
     Case "I64", "LONGINT"
         ExecValueSetI64 valueOut, *CPtr(LongInt Ptr, baseAddr)
     Case "U64", "ULONGINT", "PTR", "STRPTR", "WSTRPTR"
@@ -752,8 +1007,10 @@ Private Sub ExecArrayRawSet(ByRef arr As ExecArray, ByVal elemIndex As Integer, 
     Select Case t
     Case "F32", "SINGLE"
         *CPtr(Single Ptr, baseAddr) = CSng(ExecValueToFloat(valueIn))
-    Case "F64", "DOUBLE", "F80", "EXTENDED"
+    Case "F64", "DOUBLE"
         *CPtr(Double Ptr, baseAddr) = ExecValueToFloat(valueIn)
+    Case "F80", "EXTENDED"
+        ExecF80StoreRaw baseAddr, ExecValueToFloat(valueIn)
     Case "I64", "LONGINT"
         *CPtr(LongInt Ptr, baseAddr) = CLngInt(ExecValueToU64(valueIn))
     Case "U64", "ULONGINT", "PTR", "STRPTR", "WSTRPTR"
@@ -777,6 +1034,35 @@ Private Function ExecApplyDeclaredType(ByRef sourceValue As ExecValue, ByRef dec
     Dim declaredType As String
     declaredType = UCase(Trim(declaredTypeRaw))
     If Left(declaredType, 5) = "TYPE_" Then declaredType = Mid(declaredType, 6)
+
+    If Left(declaredType, 7) = "PTR TO " Then
+        ExecValueSetU64 convertedOut, ExecValueToU64(sourceValue)
+        convertedOut.typeName = declaredType
+        Return 1
+    End If
+    If Left(declaredType, 7) = "REF TO " Then
+        ' REF TO T is a managed reference descriptor, not a raw native
+        ' address.  Preserve the nominal type here; creation/bounds checks
+        ' are supplied by the REF constructor path before non-null use.
+        If ExecValueToU64(sourceValue) <> 0 And sourceValue.typeName <> declaredType Then
+            errText = "exec: REF TO T requires REF constructor or NULL"
+            Return 0
+        End If
+        ExecValueSetU64 convertedOut, ExecValueToU64(sourceValue)
+        convertedOut.typeName = declaredType
+        convertedOut.refArrayId = sourceValue.refArrayId
+        convertedOut.refGeneration = sourceValue.refGeneration
+        convertedOut.refOwnerId = sourceValue.refOwnerId
+        convertedOut.refFieldRootAddress = sourceValue.refFieldRootAddress
+        convertedOut.refFieldOffset = sourceValue.refFieldOffset
+        convertedOut.refFieldElemStride = sourceValue.refFieldElemStride
+        convertedOut.refFieldLower = sourceValue.refFieldLower
+        convertedOut.refFieldCount = sourceValue.refFieldCount
+        convertedOut.refFieldPath = sourceValue.refFieldPath
+        convertedOut.refFieldType = sourceValue.refFieldType
+        convertedOut.refFieldRootType = sourceValue.refFieldRootType
+        Return 1
+    End If
 
     Select Case declaredType
     Case "", "VARIANT", "ANY"
@@ -802,7 +1088,7 @@ Private Function ExecApplyDeclaredType(ByRef sourceValue As ExecValue, ByRef dec
         ' saturates a general integer consumer, while an explicit I32 cast must
         ' retain the low 32 bits and interpret them as signed two's complement.
         Dim i32Bits As ULongInt
-        If sourceValue.valueType = "FLOAT" Then
+        If sourceValue.valueType = EXEC_VT_FLOAT Then
             ' BASIC numeric conversion truncates toward zero. CInt/CLngInt
             ' round halfway values, which made I32(-3.9) become -4 in AST.
             i32Bits = CULngInt(CLngInt(Fix(sourceValue.floatValue))) And &hFFFFFFFFULL
@@ -830,17 +1116,17 @@ Private Function ExecApplyDeclaredType(ByRef sourceValue As ExecValue, ByRef dec
         ExecValueSetU64 convertedOut, ExecValueToU64(sourceValue)
     Case "STRING", "ZSTRING", "WSTRING"
         Select Case sourceValue.valueType
-        Case "STRING"
+        Case EXEC_VT_STRING
             ExecValueSetString convertedOut, sourceValue.stringValue
-        Case "FLOAT"
+        Case EXEC_VT_FLOAT
             Dim floatText As String
             floatText = UXBFloatToText(sourceValue.floatValue)
             ExecValueSetString convertedOut, floatText
-        Case "U64_PTR"
+        Case EXEC_VT_U64_PTR
             Dim u64Text As String
             u64Text = LTrim(Str(sourceValue.u64Value))
             ExecValueSetString convertedOut, u64Text
-        Case "I64_VALUE"
+        Case EXEC_VT_I64
             Dim i64Text As String
             i64Text = LTrim(Str(CLngInt(sourceValue.u64Value)))
             ExecValueSetString convertedOut, i64Text
@@ -849,6 +1135,18 @@ Private Function ExecApplyDeclaredType(ByRef sourceValue As ExecValue, ByRef dec
             intText = LTrim(Str(sourceValue.intValue))
             ExecValueSetString convertedOut, intText
         End Select
+    Case "RATIONAL"
+        If UCase(Trim(sourceValue.externalKind)) = "RATIONAL" Then
+            convertedOut = sourceValue
+        ElseIf sourceValue.valueType = EXEC_VT_STRING Then
+            Dim slashPos As Integer = InStr(sourceValue.stringValue, "/")
+            Dim parsedNum As LongInt = ValLng(Trim(IIf(slashPos > 0, Left(sourceValue.stringValue, slashPos - 1), sourceValue.stringValue)))
+            Dim parsedDen As LongInt = IIf(slashPos > 0, ValLng(Trim(Mid(sourceValue.stringValue, slashPos + 1))), 1)
+            If parsedDen = 0 Then errText = "exec: RATIONAL denominator is zero": Return 0
+            ExecValueSetRational convertedOut, parsedNum, parsedDen
+        Else
+            ExecValueSetRational convertedOut, CLngInt(ExecValueToU64(sourceValue)), 1
+        End If
     Case Else
         ' Class, TYPE, array, collection and opaque external values retain
         ' their rich ExecValue representation.  Semantic/type binding decides
@@ -869,7 +1167,7 @@ Private Function ExecNodeIsSingleFloat(ByRef ps As ParseState, ByVal nodeIdx As 
 End Function
 
 Private Function ExecValueToStringForNode(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef ev As ExecValue) As String
-    If ev.valueType = "FLOAT" Then Return UXBFloatToText(ev.floatValue, ExecNodeIsSingleFloat(ps, nodeIdx))
+    If ev.valueType = EXEC_VT_FLOAT Then Return UXBFloatToText(ev.floatValue, ExecNodeIsSingleFloat(ps, nodeIdx))
     Return ExecValueToString(ev)
 End Function
 
@@ -883,12 +1181,12 @@ Private Function ExecCurrentFrameHasVar(ByRef es As ExecState, ByRef nameUpper A
     If frameBase < 0 Then frameBase = 0
     Dim i As Integer
     For i = es.count - 1 To frameBase Step -1
-        If UCase(es.vars(i).nameText) = nameUpper Then Return 1
+        If es.vars(i).nameKey = nameUpper Then Return 1
     Next i
     Return 0
 End Function
 
-Private Function ExecFindVarRaw(ByRef es As ExecState, ByRef nameText As String) As Integer
+Private Function ExecFindVarRawScan(ByRef es As ExecState, ByRef nameText As String) As Integer
     Dim u As String
     u = UCase(nameText)
     Dim i As Integer
@@ -904,7 +1202,7 @@ Private Function ExecFindVarRaw(ByRef es As ExecState, ByRef nameText As String)
         frameBase = es.runtime.callFrameBase(depth)
         If frameBase < 0 Then frameBase = 0
         For i = es.count - 1 To frameBase Step -1
-            If UCase(es.vars(i).nameText) = u Then Return i
+            If es.vars(i).nameKey = u Then Return i
         Next i
 
         Dim outerStart As Integer
@@ -915,15 +1213,31 @@ Private Function ExecFindVarRaw(ByRef es As ExecState, ByRef nameText As String)
         outerEnd = es.runtime.callFrameBase(1) - 1
         If outerEnd >= es.count Then outerEnd = es.count - 1
         For i = outerEnd To outerStart Step -1
-            If UCase(es.vars(i).nameText) = u Then Return i
+            If es.vars(i).nameKey = u Then Return i
         Next i
         Return -1
     End If
 
     For i = 0 To es.count - 1
-        If UCase(es.vars(i).nameText) = u Then Return i
+        If es.vars(i).nameKey = u Then Return i
     Next i
     Return -1
+End Function
+
+Private Function ExecFindVarRaw(ByRef es As ExecState, ByRef nameText As String) As Integer
+    Dim ln As Integer = Len(nameText)
+    If ln = 0 Then Return ExecFindVarRawScan(es, nameText)
+    Dim slot As Integer = (ln * 31 + nameText[0] * 7 + nameText[ln - 1] * 3 + nameText[ln \ 2]) And 63
+    Dim depth As Integer = es.runtime.callContextDepth
+    If depth > UXB_EXEC_MAX_CALL_DEPTH Then depth = UXB_EXEC_MAX_CALL_DEPTH
+    Dim fb As Integer = 0, fb1 As Integer = 0
+    If depth > 0 Then fb = es.runtime.callFrameBase(depth): fb1 = es.runtime.callFrameBase(1)
+    With gExecVarLookupMemo(slot)
+        If .gen = gExecVarLayoutGen AndAlso .depth = depth AndAlso .frameBase = fb AndAlso .frameBase1 = fb1 AndAlso .nameRaw = nameText Then Return .result
+        Dim r As Integer = ExecFindVarRawScan(es, nameText)
+        .nameRaw = nameText: .gen = gExecVarLayoutGen: .depth = depth: .frameBase = fb: .frameBase1 = fb1: .result = r
+        Return r
+    End With
 End Function
 
 Private Function ExecPinWidth(ByVal typeText As String) As Integer
@@ -997,6 +1311,7 @@ Function ExecAppendFrameVar(ByRef es As ExecState, ByRef nameText As String) As 
     Dim idx As Integer
     idx = es.count
     es.vars(idx).nameText = Trim(nameText)
+    es.vars(idx).nameKey = UCase(es.vars(idx).nameText)
     ExecValueInit es.vars(idx).value
     es.vars(idx).addr = es.nextVarAddr
     es.vars(idx).declType = ""
@@ -1009,8 +1324,12 @@ Function ExecAppendFrameVar(ByRef es As ExecState, ByRef nameText As String) As 
     es.vars(idx).arrayBytes = 0
     es.vars(idx).pinned = 0
     es.vars(idx).refIdxPlus1 = 0
+    es.vars(idx).refArrayId = -1
+    es.vars(idx).refGeneration = 0
+    es.vars(idx).refOwnerId = -1
     es.nextVarAddr += 4
     es.count += 1
+    gExecVarLayoutGen += 1
     Return idx
 End Function
 
@@ -1037,7 +1356,7 @@ Private Sub ExecNormalizeVarToDeclaredInteger(ByRef es As ExecState, ByVal idx A
     If Left(floatDeclType, 5) = "TYPE_" Then floatDeclType = Mid(floatDeclType, 6)
     If floatDeclType = "F32" Or floatDeclType = "SINGLE" Then
         Select Case es.vars(idx).value.valueType
-        Case "INTEGER", "I64_VALUE", "U64_PTR", "FLOAT"
+        Case EXEC_VT_INTEGER, EXEC_VT_I64, EXEC_VT_U64_PTR, EXEC_VT_FLOAT
             Dim asSingleValue As ExecValue
             Dim singleErr As String
             If ExecApplyDeclaredType(es.vars(idx).value, es.vars(idx).declType, asSingleValue, singleErr) <> 0 Then es.vars(idx).value = asSingleValue
@@ -1046,7 +1365,7 @@ Private Sub ExecNormalizeVarToDeclaredInteger(ByRef es As ExecState, ByVal idx A
     End If
     If floatDeclType = "F64" Or floatDeclType = "DOUBLE" Then
         Select Case es.vars(idx).value.valueType
-        Case "INTEGER", "I64_VALUE", "U64_PTR"
+        Case EXEC_VT_INTEGER, EXEC_VT_I64, EXEC_VT_U64_PTR
             Dim asFloatValue As ExecValue
             ExecValueSetFloat asFloatValue, ExecValueToFloat(es.vars(idx).value)
             es.vars(idx).value = asFloatValue
@@ -1055,7 +1374,7 @@ Private Sub ExecNormalizeVarToDeclaredInteger(ByRef es As ExecState, ByVal idx A
     End If
     If ExecDeclTypeIsWrappedInteger(es.vars(idx).declType) = 0 Then Exit Sub
     Select Case es.vars(idx).value.valueType
-    Case "INTEGER", "I64_VALUE", "U64_PTR", "FLOAT"
+    Case EXEC_VT_INTEGER, EXEC_VT_I64, EXEC_VT_U64_PTR, EXEC_VT_FLOAT
         Dim wrappedValue As ExecValue
         Dim wrapErr As String
         If ExecApplyDeclaredType(es.vars(idx).value, es.vars(idx).declType, wrappedValue, wrapErr) <> 0 Then es.vars(idx).value = wrappedValue

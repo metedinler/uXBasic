@@ -74,6 +74,20 @@ Private Function UXBMIRInterpExecRationalProvider(ByRef ins As UXBMIRInstruction
         ' drop_model=NONE: explicit DROP is a valid no-op for a value type.
         Return UXBInterpValueVoid()
     End If
+    If lifecycleName = "FROM_I64" Or lifecycleName = "FROM_PAIR" Then
+        Dim expectedCount As Integer = IIf(lifecycleName = "FROM_I64", 2, 3)
+        If ins.operandCount <> expectedCount Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "RATIONAL." & lifecycleName & " arity")
+        Dim ctorNum As UXBInterpValue = UXBMIRInterpGetOperand(st, ins.operands(1))
+        Dim ctorDen As LongInt = 1
+        If lifecycleName = "FROM_PAIR" Then
+            Dim denValue As UXBInterpValue = UXBMIRInterpGetOperand(st, ins.operands(2))
+            ctorDen = denValue.intValue
+            If ctorDen = 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_DIV_ZERO, "RATIONAL.FROM_PAIR divide by zero")
+        End If
+        Dim ctorResult As UXBInterpValue = UXBInterpValueRational(ctorNum.intValue, ctorDen)
+        If Trim(ins.resultName) <> "" Then UXBMIRInterpSetVar st, ins.resultName, ctorResult
+        Return ctorResult
+    End If
     If ins.operandCount < 3 Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "RATIONAL." & memberName & " expects two operands")
 
     Dim leftValue As UXBInterpValue

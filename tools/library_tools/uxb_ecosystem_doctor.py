@@ -59,16 +59,16 @@ def main() -> int:
             if lib.get('native_header'):
                 rel=lib['native_header']; add(f'native_header:{name}',(root/rel).is_file(),rel,'exists' if (root/rel).is_file() else 'missing')
         uxcapi=next((x for x in libraries if x.get('name')=='uxcapi'),{})
-        add('uxcapi-public-forwarder',uxcapi.get('public_header')=='include/modules/uxcapi.uxmh',manifest_path.relative_to(root),str(uxcapi.get('public_header')))
+        add('uxcapi-public-forwarder',uxcapi.get('public_header')=='include/modules/uxcapi.uxbh',manifest_path.relative_to(root),str(uxcapi.get('public_header')))
         add('uxcapi-native-header',uxcapi.get('native_header')=='runtime_ext/uxcapi/uxcapi.h',manifest_path.relative_to(root),str(uxcapi.get('native_header')))
         add('uxwasmrt-canonical',any(x.get('name')=='uxwasmrt' for x in libraries),manifest_path.relative_to(root),'runtime must be in canonical manifest')
         multimedia=[x for x in libraries if x.get('name') in {'uxraylib','uxsdl3'}]
         add('multimedia-shared-build-group',len(multimedia)==2 and len({x.get('build_group') for x in multimedia})==1 and multimedia[0].get('build_group'),manifest_path.relative_to(root),str([x.get('build_group') for x in multimedia]))
 
     bad_headers=[]
-    for p in (root/'include').rglob('*.uxmh'):
+    for p in (root/'include').rglob('*.uxbh'):
         if re.search(r'(?im)^\s*#(?:ifndef|define|endif)\b',p.read_text(encoding='utf-8',errors='replace')): bad_headers.append(p.relative_to(root).as_posix())
-    add('uxmh-no-c-guards',not bad_headers,'include',','.join(bad_headers[:20]))
+    add('uxbh-no-c-guards',not bad_headers,'include',','.join(bad_headers[:20]))
 
     required_root=['build_64.bat','build_64.ps1','build_libraries.bat','build_libraries.ps1','BUILD_UXB_LIBRARY_SYSTEM.bat','BUILD_UXB_LIBRARY_SYSTEM.ps1','RUN_UXB_ECOSYSTEM_DOCTOR.bat']
     for rel in required_root: add('root-entrypoint:'+rel,(root/rel).is_file(),rel,'exists' if (root/rel).is_file() else 'missing')

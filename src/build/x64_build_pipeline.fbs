@@ -277,8 +277,13 @@ Private Function X64BuildFfiDllCopyCommandsForName(ByRef dllBaseRaw As String, B
     outText = ""
 
     Dim srcPath As String
+    ' S-774 (2026-12-11): eskiden "if not exist <hedef>" ile yalniz ilk derlemede kopyalaniyordu; EXE'nin yaninda
+    ' kalan eski DLL kaynak DLL yenilense de kullaniliyordu (uxlogic.dll 2026-07-29 kopyasi uxlogic_prolog_query_ex'i
+    ' disa aktarmiyordu -> native "FFI resolve failed"). Kalici build/son klasoruyle (S-773) her derleme ayni
+    ' klasore yazdigi icin kaynak her derlemede ustune kopyalanir; kopya basarisiz olursa (DLL calisan bir
+    ' surecte acik) eski dosya kalir ve asagidaki uyari yalniz dosya hic yoksa basilir.
     If X64BuildFindDllSource(dllBase, srcPath) <> 0 Then
-        outText &= "if not exist ""%~dp0" & dllBase & """ if exist """ & srcPath & """ copy /Y """ & srcPath & """ ""%~dp0" & dllBase & """ >nul" & Chr(13) & Chr(10)
+        outText &= "if exist """ & srcPath & """ copy /Y """ & srcPath & """ ""%~dp0" & dllBase & """ >nul" & Chr(13) & Chr(10)
     End If
 
     If warnMissing <> 0 Then
@@ -716,7 +721,8 @@ Private Function X64BuildEmitArtifactsCore(ByRef ps As ParseState, ByRef sourceP
     Dim needsRuntimeDll As Integer
     needsRuntimeDll = X64BuildAsmNeedsRuntimeDll(asmText)
     Dim needsBigRuntime As Integer
-    needsBigRuntime = IIf(InStr(asmText, "call __uxb_rt_biginit_text") > 0, 1, 0)
+    ' S-760: MIR-x64 also calls __uxb_rt_big_binop_text / __uxb_rt_big_cmp_text (uxb_bigfp.dll).
+    needsBigRuntime = IIf(InStr(asmText, "call __uxb_rt_biginit_text") > 0 OrElse InStr(asmText, "call __uxb_rt_big_") > 0, 1, 0)
     Dim needsFp80Runtime As Integer
     needsFp80Runtime = IIf(InStr(asmText, "call uxb_f80_") > 0, 1, 0)
     Dim needsFp128Runtime As Integer

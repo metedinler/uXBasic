@@ -15,6 +15,7 @@
 #include once "mir_runtime_bridge.fbs"
 #include once "mir_type_layout_bridge.fbs"
 #include once "type_binding_ast_contract_bridge.fbs"
+#include once "semantic_diagnostics.fbs"
 
 Type UXBSemanticGateResult
     ok As Integer
@@ -25,6 +26,7 @@ Type UXBSemanticGateResult
     layoutTableOk As Integer
     layoutIntrinsicOk As Integer
     errorText As String
+    semanticDiagnostic As UXBSemanticDiagnostic
 End Type
 
 Sub UXBSemanticGateResultInit(ByRef r As UXBSemanticGateResult)
@@ -36,6 +38,7 @@ Sub UXBSemanticGateResultInit(ByRef r As UXBSemanticGateResult)
     r.layoutTableOk = 0
     r.layoutIntrinsicOk = 0
     r.errorText = ""
+    UXBSemanticDiagnosticInit r.semanticDiagnostic
 End Sub
 
 Private Sub UXBSemanticGatePlanAdd(ByRef plan As UXBActiveBindPlan, ByRef gateText As String, ByRef fnText As String, ByVal okValue As Integer, ByRef noteText As String)
@@ -58,9 +61,19 @@ Function UXBSemanticRunAllGates(ByRef ps As ParseState, ByRef r As UXBSemanticGa
     UXBActiveBindPlanAdd plan, "SEMANTIC", "type_binding_ast_contract_bridge", "TypeBindingStep2*Contract", "BOUND", "Type binding AST contract bridge is loaded."
 
     Dim semanticErr As String
-    If SemanticAnalyze(ps, semanticErr) = 0 Then
+    Dim semanticDiagnostic As UXBSemanticDiagnostic
+    UXBSemanticDiagnosticInit semanticDiagnostic
+    If SemanticAnalyze(ps, semanticErr, semanticDiagnostic) = 0 Then
         r.semanticOk = 0
         r.errorText = semanticErr
+        ' Normalization failures occur before a typed diagnostic node is built.
+        ' Preserve their public contract marker so the structured bridge does not
+        ' collapse a stable UXB_* code back to UXB_SEMANTIC_FAILED.
+        Dim semanticErrUpper As String = UCase(semanticErr)
+        If InStr(semanticErrUpper, "UXB_IFF_ARGUMENT_COUNT:") > 0 Then
+            semanticDiagnostic.code = "UXB_IFF_ARGUMENT_COUNT"
+        End If
+        r.semanticDiagnostic = semanticDiagnostic
         UXBSemanticGatePlanAdd plan, "semantic_pass", "SemanticAnalyze", 0, semanticErr
         errText = semanticErr
         Return 0

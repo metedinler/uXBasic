@@ -162,7 +162,16 @@ Function MIRX64TryEmitCollectionCall(ByRef ins As MIRIRInstruction, ByRef cg As 
         Dim lgAddr As String
         lgAddr = "r13"
         If MIRX64AddressOfVarToReg(cg, ins.result, lgAddr, errText) = 0 Then Return 0
-        Return MIRX64EmitCollectionCallChecked(cg, "__uxb_rt_list_get", "0", "TR: LIST dizin siniri disi veya gecersiz handle | EN: LIST index out of range or handle invalid", errText, 3, "r10", "r11", lgAddr)
+        If MIRX64EmitCollectionCallChecked(cg, "__uxb_rt_list_get", "0", "TR: LIST dizin siniri disi veya gecersiz handle | EN: LIST index out of range or handle invalid", errText, 3, "r10", "r11", lgAddr) = 0 Then Return 0
+        ' The runtime returns STRING elements as a temporary const-char* in
+        ' the caller-provided cell.  Copy that text into the owned STRING
+        ' slot; storing the raw pointer directly exposes the address when the
+        ' value is printed and leaves the slot with borrowed lifetime.
+        If UCase(Trim(ins.resultType)) = "STRING" Then
+            MIRX64Emit cg, "    mov r11, qword [r13]"
+            MIRX64EmitOwnedStringStore cg, "    mov rcx, r13", "r11"
+        End If
+        Return 1
 
     Case "LISTSET"
         handledOut = 1

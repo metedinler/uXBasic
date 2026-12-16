@@ -5,6 +5,8 @@
 ' These helpers assume Microsoft x64 ABI:
 ' RCX, RDX, R8, R9 integer/pointer args + 32-byte shadow space.
 
+Declare Function MIRX64EmitArrayDescriptorAddrToReg(ByRef cg As MIRX64Context, ByRef arrayName As String, ByRef regName As String, ByRef errText As String) As Integer
+
 Sub MIRX64EmitRuntimeExtern(ByRef cg As MIRX64Context, ByRef symbolName As String)
     If Trim(symbolName) = "" Then Exit Sub
     ' The central helper compares complete lines, including symbol boundaries.
@@ -356,11 +358,40 @@ Function MIRX64EmitRuntimeFileOpen(ByRef cg As MIRX64Context, ByRef fileReg As S
     Else
         MIRX64EmitRuntimeCall4Reg cg, "__uxb_rt_file_open", fileReg, modeReg, handleReg, lenReg
     End If
+    ' S-625/S-434: a failed OPEN is a language-level runtime error, never a
+    ' silent no-op.  The native helper returns zero for bad channels (1..255)
+    ' and I/O failures; stop through the same controlled x64 error exit used by
+    ' other checked runtime operations.
+    Dim openOk As String = MIRX64NextLabel(cg, "file_open_ok")
+    MIRX64Emit cg, "    test rax, rax"
+    MIRX64Emit cg, "    jnz " & openOk
+    Dim openErr As String = "OPEN failed (bad channel or I/O error)"
+    Dim emitErr As String = ""
+    If MIRX64EmitMemoryErrorExit(cg, openErr, emitErr) = 0 Then Return 0
+    MIRX64Emit cg, openOk & ":"
     Return 1
 End Function
 
 Function MIRX64EmitRuntimeFileClose(ByRef cg As MIRX64Context, ByRef handleReg As String) As Integer
     MIRX64EmitRuntimeCall1Reg cg, "__uxb_rt_file_close", handleReg
+    Return 1
+End Function
+
+' S-305: kanalsiz CLOSE = dil modelindeki tum kanallar (1..255, FREEFILE defteriyle ayni aralik) kapatilir.
+' Calisma zamani acik olmayan kanal icin 0 doner (zararsiz). Yeni bir DLL sembolu gerekmez; sayac yigin
+' yuvasinda tutulur (cagri gecici yazmaclari bozar), 48 bayt = 32 golge + 16 hizali yuva.
+Function MIRX64EmitRuntimeFileCloseAll(ByRef cg As MIRX64Context) As Integer
+    MIRX64EmitRuntimeExtern cg, "__uxb_rt_file_close"
+    Dim loopLabel As String = MIRX64NextLabel(cg, "close_all")
+    MIRX64Emit cg, "    sub rsp, 48"
+    MIRX64Emit cg, "    mov qword [rsp+32], 1"
+    MIRX64Emit cg, loopLabel & ":"
+    MIRX64Emit cg, "    mov rcx, qword [rsp+32]"
+    MIRX64Emit cg, "    call __uxb_rt_file_close"
+    MIRX64Emit cg, "    inc qword [rsp+32]"
+    MIRX64Emit cg, "    cmp qword [rsp+32], 255"
+    MIRX64Emit cg, "    jle " & loopLabel
+    MIRX64Emit cg, "    add rsp, 48"
     Return 1
 End Function
 
@@ -533,7 +564,14 @@ Function MIRX64EmitRuntimeHostCallInstruction( _
     MIRX64Emit cg, "    lea rcx, [rel " & litLabel & "]"
 
     If ins.operandCount > firstArgIndex Then
-        If MIRX64LoadOperandToReg(cg, ins.operands(firstArgIndex), "rdx", errText) = 0 Then Return 0
+        ' ARRAY iterators consume the descriptor address, whereas ordinary
+        ' host-call operands consume the value in a scalar/collection slot.
+        ' The canonical lowering encodes ARRAY:<type>:<bytes> in operand 1.
+        If UCase(Trim(hostName)) = "ITER_CREATE" And ins.operandCount > firstArgIndex + 1 And InStr(UCase(ins.operands(firstArgIndex + 1)), "ARRAY:") > 0 Then
+            If MIRX64EmitArrayDescriptorAddrToReg(cg, ins.operands(firstArgIndex), "rdx", errText) = 0 Then Return 0
+        ElseIf MIRX64LoadOperandToReg(cg, ins.operands(firstArgIndex), "rdx", errText) = 0 Then
+            Return 0
+        End If
     Else
         MIRX64Emit cg, "    xor rdx, rdx"
     End If

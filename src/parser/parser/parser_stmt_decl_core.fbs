@@ -20,44 +20,11 @@ Private Function HasUnsafePathChars(ByRef pathText As String) As Integer
 End Function
 
 Private Function IsValidIncludePath(ByRef pathText As String) As Integer
-    Dim p As String
-    p = Trim(pathText)
-    If p = "" Then Return 0
-    If HasUnsafePathChars(p) Then Return 0
-    If Instr(p, ":") > 0 Then Return 0
-    If Left(p, 1) = "\" Or Left(p, 1) = "/" Then Return 0
-    Dim pNorm As String
-    Dim i As Integer
-    pNorm = ""
-    For i = 1 To Len(p)
-        Dim ch As String
-        ch = Mid(p, i, 1)
-        If ch = "\" Then ch = "/"
-        pNorm &= ch
-    Next i
-    If Instr("/" & pNorm & "/", "/../") > 0 Then Return 0
-    If EndsWithCI(p, ".bas") <> 0 Then Return 1
-    If EndsWithCI(p, ".uxb") <> 0 Then Return 1
-    If EndsWithCI(p, ".uxbh") <> 0 Then Return 1
-    If EndsWithCI(p, ".bi") <> 0 Then Return 1
-    If EndsWithCI(p, ".inc") <> 0 Then Return 1
-    Return 0
+    Return ParserPathIsValidIncludePath(pathText)
 End Function
 
 Private Function IsValidImportPath(ByRef langText As String, ByRef pathText As String) As Integer
-    If pathText = "" Then Return 0
-    If HasUnsafePathChars(pathText) Then Return 0
-
-    Select Case UCase(langText)
-    Case "C"
-        Return EndsWithCI(pathText, ".c")
-    Case "CPP"
-        Return EndsWithCI(pathText, ".cpp") Or EndsWithCI(pathText, ".cc") Or EndsWithCI(pathText, ".cxx")
-    Case "ASM"
-        Return EndsWithCI(pathText, ".asm") Or EndsWithCI(pathText, ".s")
-    End Select
-
-    Return 0
+    Return ParserPathIsValidImportPath(langText, pathText)
 End Function
 
 #include once "parser_stmt_decl_dim_redim.fbs"
@@ -265,6 +232,7 @@ Private Function ParseClassMemberParamDeclarator(ByRef ps As ParseState) As Inte
         Dim typeNode As Integer
         Dim canonicalParamType As String
         canonicalParamType = CanonicalTypeNameForParser(typeTok.lexeme)
+        If ParserConsumeTypedPointerSuffix(ps, canonicalParamType, "CLASS: parameter") = 0 Then Return -1
         typeNode = MakeNodeFromToken(ps, "TYPE_REF", canonicalParamType, "", typeTok)
         ASTAddChild ps.ast, paramNode, typeNode
     End If
@@ -735,6 +703,24 @@ Private Function ParseClassFieldDecl(ByRef ps As ParseState, ByVal classNode As 
     Dim accessNode As Integer
     accessNode = MakeNodeFromToken(ps, "CLASS_ACCESS", currentAccess, "", fieldTok)
     ASTAddChild ps.ast, fieldNode, accessNode
+
+    ' Alan ilk degeri (Mete 2026-11-23, 1-A): `ad AS T = sabit`. Sabitlik ve indirgeme semantic_field_init.fbs'te.
+    If MatchOp(ps, "=") Then
+        If fieldBoundsNode <> -1 Then
+            ps.lastError = "CLASS: array field cannot have an initializer"
+            Return -1
+        End If
+        Dim fieldInitExpr As Integer
+        fieldInitExpr = ParseExpression(ps)
+        If fieldInitExpr = -1 Then
+            If ps.lastError = "" Then ps.lastError = "CLASS: invalid field initializer"
+            Return -1
+        End If
+        Dim fieldInitNode As Integer
+        fieldInitNode = ASTNewNode(ps.ast, "INIT_EXPR", "", "", fieldTok.lineNo, fieldTok.colNo)
+        ps.ast.nodes(fieldInitNode).left = fieldInitExpr
+        ASTAddChild ps.ast, fieldNode, fieldInitNode
+    End If
 
     If hasStaticFlag <> 0 Then
         Dim staticFieldFlag As Integer
@@ -1211,6 +1197,23 @@ Function ParseTypeStmt(ByRef ps As ParseState, ByRef firstTok As Token) As Integ
         fieldTypeNode = MakeNodeFromToken(ps, "TYPE_REF", canonicalTypeField, "", fieldTypeTok)
         ASTAddChild ps.ast, fieldNode, fieldTypeNode
         If fieldBoundsNode <> -1 Then ASTAddChild ps.ast, fieldNode, fieldBoundsNode
+        ' Alan ilk degeri (1-A): `ad AS T = sabit` -> INIT_EXPR (semantic_field_init.fbs indirger)
+        If MatchOp(ps, "=") Then
+            If fieldBoundsNode <> -1 Then
+                ps.lastError = recordKeyword & ": array field cannot have an initializer"
+                Return -1
+            End If
+            Dim recordInitExpr As Integer
+            recordInitExpr = ParseExpression(ps)
+            If recordInitExpr = -1 Then
+                If ps.lastError = "" Then ps.lastError = recordKeyword & ": invalid field initializer"
+                Return -1
+            End If
+            Dim recordInitNode As Integer
+            recordInitNode = ASTNewNode(ps.ast, "INIT_EXPR", "", "", fieldTok.lineNo, fieldTok.colNo)
+            ps.ast.nodes(recordInitNode).left = recordInitExpr
+            ASTAddChild ps.ast, fieldNode, recordInitNode
+        End If
         ASTAddChild ps.ast, typeNode, fieldNode
 
         SkipSeparators ps
@@ -1320,6 +1323,34 @@ Function ParseClassStmt(ByRef ps As ParseState, ByRef firstTok As Token) As Inte
 
     Dim classNode As Integer
     classNode = MakeNodeFromToken(ps, "CLASS_STMT", nameTok.lexeme, "", firstTok)
+
+    ' R2 header contract: a header may publish an opaque class identity without
+    ' opening a class body. Keep this branch deliberately narrow: only a bare
+    ' CLASS Name declaration terminated at the current statement boundary is a
+    ' forward declaration; full class definitions still require END CLASS and
+    ' are rejected by the header side-effect gate.
+    If UXBFileTypeHasRole(firstTok.sourceFile, UXB_FILE_HEADER) <> 0 Then
+        If IsDeclStmtTerminator(CurToken(ps)) <> 0 Then
+            ' An explicit empty body (`CLASS X` / `END CLASS`) remains a real
+            ' class definition so the header policy can report its contract
+            ' violation rather than swallowing END CLASS as a new statement.
+            Dim classBodyStart As Integer = 0
+            Dim nextClassTok As Token = LookToken(ps, 1)
+            If nextClassTok.kind = "IDENT" Then classBodyStart = 1
+            If nextClassTok.kind = "KEYWORD" Then
+                Select Case UCase(nextClassTok.lexeme)
+                Case "END", "DIM", "PUBLIC", "PRIVATE", "PROTECTED", "RESTRICTED", "SHARED", "STATIC", _
+                     "FUNCTION", "SUB", "CONSTRUCTOR", "DESTRUCTOR", "PROPERTY", "OPERATOR", "FRIEND", _
+                     "MIXIN", "DECORATOR", "METHOD", "ABSTRACT", "OVERRIDE", "VIRTUAL", "FINAL", "SEALED"
+                    classBodyStart = 1
+                End Select
+            End If
+            If classBodyStart = 0 Then
+                ps.ast.nodes(classNode).role = "FORWARD_DECL"
+                Return classNode
+            End If
+        End If
+    End If
 
     If classFlagText <> "" Then
         Dim flagNode As Integer

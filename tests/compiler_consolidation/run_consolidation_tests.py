@@ -30,7 +30,7 @@ EXPECTED = {
     "mid_class_receiver": "aXYdef\nother\n1\naXZZef",
     "static_tasks": "901\n1\n800",
     "continue_collections": "1\n3\n11\n13\na\nç\n2",
-    "float_integer_casts": "2\n-2\n127\n-1\n254\n-32768\n3000000000\n9223372036854775808\n3\n2\n4\n-3\n-2\n-3",
+    "float_integer_casts": "2\n-2\n127\n-32768\n3000000000\n9223372036854775808\n3\n2\n4\n-3\n-2\n-3",
     "mid_assignment": "aXYdef\naXYde1\naXYde1\naQYde1\naQcdef\naaQdef\naXYdef\naXYdef\n4",
     "mid_assignment_byref": "abZZef",
     "static_locals": "11\n12\n1\n101\n102\n4\n6\nab\nabb\n6\n8",
@@ -82,6 +82,7 @@ EXPECTED_ERROR = {
     "return_variable_requires_cast": "return: type: assignment requires explicit cast TYPE_I32 to TYPE_I8",
     "return_wrong_type": "return: type: assignment cannot convert TYPE_STRING to TYPE_I32",
     "iff_wrong_arity": "UXB_IFF_ARGUMENT_COUNT",
+    "float_integer_casts_negative": "6106",
 }
 TEST_ENGINES = {"callee_saved_callback": ["x64"],
                 "static_routine_scopes": ["AST", "MIR", "x64"],

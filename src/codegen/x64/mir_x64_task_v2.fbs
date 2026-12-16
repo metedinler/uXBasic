@@ -529,21 +529,61 @@ Function MIRX64TryEmitTaskV2Call(ByRef ins As MIRIRInstruction, ByRef cg As MIRX
     Return 1
 End Function
 
-' K6 isbirlikci iptal noktasi: SPAWN lane'inde her DONGU GERI DONUSUNDE (hedef blok <= mevcut blok)
-' calisma zamanina sorulur; iptal istendiyse lane derhal doner (calisma zamani gorevi CANCELLED yapar).
-' Bilinen sinir (plan belgesi): lane'in cagirdigi yardimci rutinlerin kendi donguleri iptali
-' ancak lane'e dondukten sonra gorur -- native'de cagrilar arasi erken donus mekanizmasi yok.
+' K6: SPAWN kullanan modulde yardimci rutinler dahil her geri kenarda
+' isbirlikci iptal denetlenir. Kullanici cagrisindan sonra da iptal cagirana
+' yayilir; her frame mevcut STRING-temizleyen epilogdan cikar. Bu yolun
+' iptal CATCH'e girmeden en yakin FINALLY'ye aktarilir.
 Dim Shared gMirX64CurrentBlockId As Integer
 
-Sub MIRX64EmitTaskCancelPointIfBackEdge(ByRef cg As MIRX64Context, ByVal targetBlockId As Integer)
-    If MIRX64IsSpawnLane(cg.currentFunctionName) = 0 Then Exit Sub
-    If targetBlockId > gMirX64CurrentBlockId Then Exit Sub
+' S-135: cancellation leaves the current MIR activation through the same
+' cooperative edge used by TASK_CANCEL. Iterator snapshots are compiler-owned
+' collection handles, so they must be released before that jump. The semantic
+' loop stack records handles and provider clear operations in inner-to-outer
+' order; the emitter deliberately keeps this helper fail-closed by emitting
+' only known clear providers.
+Sub MIRX64EmitTaskCancelCleanup(ByRef cg As MIRX64Context, ByRef ins As MIRIRInstruction)
+    Dim handlesText As String = Trim(ins.cancelCleanupHandles)
+    Dim opsText As String = Trim(ins.cancelCleanupOps)
+    If handlesText = "" Then Exit Sub
+    Dim handlePos As Integer = 1
+    Dim opPos As Integer = 1
+    Do While handlePos <= Len(handlesText)
+        Dim handleEnd As Integer = InStr(handlePos, handlesText, ";")
+        If handleEnd = 0 Then handleEnd = Len(handlesText) + 1
+        Dim opEnd As Integer = InStr(opPos, opsText, ";")
+        If opEnd = 0 Then opEnd = Len(opsText) + 1
+        Dim handleName As String = Trim(Mid(handlesText, handlePos, handleEnd - handlePos))
+        Dim opName As String = UCase(Trim(Mid(opsText, opPos, opEnd - opPos)))
+        Dim clearSymbol As String = ""
+        If opName = "LISTCLEAR" Then clearSymbol = "__uxb_rt_list_clear"
+        If opName = "DICTCLEAR" Then clearSymbol = "__uxb_rt_dict_clear"
+        If opName = "SETCLEAR" Then clearSymbol = "__uxb_rt_set_clear"
+        If handleName <> "" And clearSymbol <> "" Then
+            Dim cleanupErr As String = ""
+            If MIRX64LoadOperandToReg(cg, handleName, "r10", cleanupErr) <> 0 Then
+                MIRX64EmitRuntimeCall1Reg cg, clearSymbol, "r10"
+            End If
+        End If
+        handlePos = handleEnd + 1
+        opPos = opEnd + 1
+    Loop
+End Sub
+
+Sub MIRX64EmitTaskCancelPointIfBackEdge(ByRef cg As MIRX64Context, ByVal targetBlockId As Integer, ByRef ins As MIRIRInstruction)
+    If MIRX64ModuleUsesSpawn() = 0 Then Exit Sub
+    If ins.finallyDepth > 0 Then Exit Sub
+    If targetBlockId > gMirX64CurrentBlockId And ins.cancelBoundary = 0 Then Exit Sub
     Dim okLabel As String = MIRX64NextLabel(cg, "task_not_cancelled")
     MIRX64EmitRuntimeCall0 cg, "__uxb_rt_task_cancel_point"
     MIRX64Emit cg, "    test rax, rax"
     MIRX64Emit cg, "    jz " & okLabel
+    MIRX64EmitTaskCancelCleanup cg, ins
     MIRX64Emit cg, "    xor eax, eax"
-    MIRX64Emit cg, "    jmp " & MIRX64CurrentEpilogueLabel(cg)
+    If ins.cancelTargetPlus1 > 0 Then
+        MIRX64Emit cg, "    jmp " & MIRX64BlockLabel(ins.cancelTargetPlus1 - 1)
+    Else
+        MIRX64Emit cg, "    jmp " & MIRX64CurrentEpilogueLabel(cg)
+    End If
     MIRX64Emit cg, okLabel & ":"
 End Sub
 
