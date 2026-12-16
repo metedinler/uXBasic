@@ -10975,3 +10975,8 @@ parametresi alan `Show` yordamında `LISTGET` sonucu `I32` olarak korunuyor;
 `typed_collection_param_read.uxb` AST/MIR/JS/native/WASM yollarında `20`
 çıktısıyla geçti. Koleksiyon koşucusu **25/25** pozitif, **4/4** negatif;
 native **7/7**, WASM **7/7** PASS oldu.
+**2026-12-16 D-062 typed DICT parameter checkpoint’i:** `DICT OF STRING, I32`
+parametresi alan yordamda `DICTGET` sonucu `I32` olarak korunuyor;
+`typed_dict_param_read.uxb` AST/MIR/JS/native/WASM yollarında `20` çıktısıyla
+geçti. Koleksiyon koşucusu **28/28** pozitif, **4/4** negatif; native **8/8**,
+WASM **8/8** PASS oldu.

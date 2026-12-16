@@ -10,6 +10,7 @@ $cases = @(
   @{ Name='DICT_ELEMENT_COPY'; File='dict_element_copy.uxb'; Expected='10' }
   @{ Name='NESTED_DICT_LIST'; File='nested_dict_list_read.uxb'; Expected='20' }
   @{ Name='TYPED_PARAM_READ'; File='typed_collection_param_read.uxb'; Expected='20' }
+  @{ Name='TYPED_DICT_PARAM_READ'; File='typed_dict_param_read.uxb'; Expected='20' }
 )
 $pass = 0; $fail = 0
 foreach($c in $cases) {
