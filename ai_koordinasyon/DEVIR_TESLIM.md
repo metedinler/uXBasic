@@ -5,6 +5,14 @@ Bu dosya her oturum sonunda güncellenir (en yeni kayıt en üstte). Kurallar:
 
 ---
 
+## 2026-12-16 — Codex: RESULT error payload negatif kapısı — bildirim
+
+`RESULT OF I32, NO_SUCH_ERROR_TYPE` için negatif fixture eklendi. OPTION/RESULT
+koşucusu artık **6/6 PASS**; hem success payload hem error payload bilinmeyen tür
+olduğunda reddediliyor.
+
+---
+
 ## 2026-12-16 — Codex: OPTION/RESULT payload negative gate — bildirim
 
 R2-A6/BIS frontend kapısına bilinmeyen OPTION payload türü için kalıcı negatif

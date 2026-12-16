@@ -1,5 +1,11 @@
 # uXBasic Sorun Takip Defteri
 
+## 2026-12-16 — R2-A6 RESULT error TypeRef negatif kapısı (KAPANDI: frontend)
+
+`RESULT OF I32, NO_SUCH_ERROR_TYPE` fixture’ı `unknown type` ile reddediliyor;
+OPTION success payload ve RESULT error payload doğrulama kapıları birlikte
+6/6 PASS durumunda.
+
 ## 2026-12-16 — R2-A6/BIS generic payload negatif kapısı (KAPANDI: frontend)
 
 `OPTION OF NO_SUCH_TYPE` artık kalıcı negatif fixture ile doğrulanıyor ve
