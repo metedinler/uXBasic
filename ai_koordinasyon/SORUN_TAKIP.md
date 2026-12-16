@@ -10913,3 +10913,8 @@ hash ve derleme sonucu karşılaştırılacaktır.
 rejects repeated keys with `exec: duplicate DICT literal key`; ordinary
 `DICTSET` replacement remains unchanged. `neg_dict_literal_duplicate_key.uxb`
 fails as intended and `dict_literal_basic.uxb` remains `2,20`.
+**2026-12-16 collection assignment ölçümü:** `DIM copy AS DICT = source` ve SET
+eşdeğeri mevcut handle’ı aliaslıyor; `DICTSET/SETADD(copy,...)` sonrası kaynak
+uzunluğu da değişiyor (AST/MIR `2,2,2,2`). Bu sonuç mevcut runtime davranışıdır,
+R2 ownership/copy sözleşmesi değildir; derin kopya veya açık paylaşım kararı ve
+backend parity testi açık tutuldu.
