@@ -10918,3 +10918,7 @@ eşdeğeri mevcut handle’ı aliaslıyor; `DICTSET/SETADD(copy,...)` sonrası k
 uzunluğu da değişiyor (AST/MIR `2,2,2,2`). Bu sonuç mevcut runtime davranışıdır,
 R2 ownership/copy sözleşmesi değildir; derin kopya veya açık paylaşım kararı ve
 backend parity testi açık tutuldu.
+**2026-12-16 test koşucu checkpoint’i:** `tests/r2_collection_literals/run_collection_literal_tests.ps1`
+LIST/DICT/SET için AST/MIR/JS pozitiflerini ve dört negatif testi tek komutta
+koşuyor: **13/13 PASS**. Native/WASM gerçek yürütmeleri toplu backend
+checkpoint’lerinde ayrıca doğrulanmaya devam edecek.
