@@ -17,6 +17,10 @@ Type TypeBinding
     isCollection As Integer
     collectionKind As String
     isTask As Integer
+    ' Generic carrier metadata retained for the future tagged OPTION/RESULT provider.
+    ' typeKind remains OPTION/RESULT for existing coercion/layout callers.
+    genericValueTypeName As String
+    genericErrorTypeName As String
 End Type
 
 Type VarBinding
@@ -185,6 +189,8 @@ Function TypeBindingCreate(ByRef typeKind As String, ByRef typeName As String) A
     tb.isCollection = 0
     tb.collectionKind = ""
     tb.isTask = 0
+    tb.genericValueTypeName = ""
+    tb.genericErrorTypeName = ""
 
     Select Case k
     Case "I8", "U8"
@@ -320,10 +326,39 @@ Function TypeBindingResolve(ByRef typeName As String, ByRef errText As String) A
         Return arrayIdx
     End If
 
-    ' Generic OPTION/RESULT declarations keep their payload TypeRef in AST; the
-    ' binding carrier is opaque until the variant provider is implemented.
-    If Left(UCase(Trim(canonical)), 10) = "OPTION OF " Then canonical = "OPTION"
-    If Left(UCase(Trim(canonical)), 10) = "RESULT OF " Then canonical = "RESULT"
+    ' Keep a distinct binding identity for each generic carrier.  Existing
+    ' coercion/layout code still sees typeKind OPTION/RESULT, while the payload
+    ' TypeRef names remain available to the future tagged runtime provider.
+    Dim genericKind As String = ""
+    Dim genericValue As String = ""
+    Dim genericError As String = ""
+    Dim genericRaw As String = UCase(Trim(canonical))
+    If Left(genericRaw, 10) = "OPTION OF " Then
+        genericKind = "OPTION"
+        genericValue = Trim(Mid(genericRaw, 11))
+    ElseIf Left(genericRaw, 10) = "RESULT OF " Then
+        genericKind = "RESULT"
+        Dim commaPos As Integer = InStr(Mid(genericRaw, 11), ",")
+        If commaPos > 0 Then
+            commaPos += 10
+            genericValue = Trim(Left(genericRaw, commaPos - 11))
+            genericError = Trim(Mid(genericRaw, commaPos + 1))
+        End If
+    End If
+    If genericKind <> "" Then
+        If genericValue = "" OrElse (genericKind = "RESULT" AndAlso genericError = "") Then
+            errText = "type: incomplete " & genericKind & " TypeRef"
+            Return -1
+        End If
+        Dim genericKey As String = genericRaw
+        Dim genericExisting As Integer = TypeBindingFindByKey(genericKind, genericKey)
+        If genericExisting <> -1 Then Return genericExisting
+        Dim genericIdx As Integer = TypeBindingAdd()
+        gTypeBindings(genericIdx) = TypeBindingCreate(genericKind, genericKey)
+        gTypeBindings(genericIdx).genericValueTypeName = genericValue
+        gTypeBindings(genericIdx).genericErrorTypeName = genericError
+        Return genericIdx
+    End If
 
     Select Case canonical
     Case "I8", "U8", "I16", "U16", "I32", "U32", "I64", "U64", "F32", "F64", "F80", "F128", "BIGF", "BIGD", "BALL", "BIGINT", "BOOLEAN", "STRING", "WSTRING", "ARRAY", "TYPE", "CLASS", "INTERFACE", "LIST", "DICT", "SET", "REF", "POINTER", "TASK", "TASKGROUP", "MUTEX", "OPTION", "RESULT", "TYPE_OPTION", "TYPE_RESULT"

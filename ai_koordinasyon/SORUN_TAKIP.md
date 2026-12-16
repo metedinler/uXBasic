@@ -1,5 +1,11 @@
 # uXBasic Sorun Takip Defteri
 
+## 2026-12-16 — R2-A6 generic TypeBinding metadata (KISMİ KAPANDI)
+
+Generic OPTION/RESULT TypeRef adları artık binding kaydında korunuyor; carrier
+identity `OPTION OF T` / `RESULT OF T,E` imzasına göre ayrılıyor. 13/13 frontend
+semantic/layout testi aday binary ile geçti. Tagged runtime/provider henüz açık.
+
 ## 2026-12-16 — R2 D30-20 implicit OPTION Some reddi (KAPANDI: type gate)
 
 `OPTION OF I32 = 12` artık negatif fixture ile reddediliyor; örtük `Some(12)`

@@ -5,6 +5,18 @@ Bu dosya her oturum sonunda güncellenir (en yeni kayıt en üstte). Kurallar:
 
 ---
 
+## 2026-12-16 — Codex: generic TypeBinding metadata checkpoint — bildirim
+
+`OPTION OF T` ve `RESULT OF T,E` artık tek global OPTION/RESULT binding’ine
+ezilmiyor; tam generic imza ile ayrı TypeBinding kaydı oluşturuluyor ve
+`genericValueTypeName` / `genericErrorTypeName` alanlarında TypeRef adları
+korunuyor. Mevcut coercion/layout davranışı değişmedi. Yeni aday binary
+`bin\uxb_codex_generic.exe` ile OPTION/RESULT koşucusu **13/13 PASS**.
+Build packaging son adımı PowerShell imza politikası nedeniyle ayrı tutuldu;
+FreeBASIC compile/link exit 0.
+
+---
+
 ## 2026-12-16 — Codex: no implicit OPTION Some gate — bildirim
 
 R2 D30-20’nin diğer sınırı da kalıcı negatif fixture ile doğrulandı: çıplak `12`
