@@ -771,6 +771,22 @@ Function ExecEvalDIM(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef es 
                 Return 0
             End If
             ExecSetVarDeclMeta es, varName, declType, 0, 0, 0, 0, 0
+            ' R2-A3: collection values are opaque handles owned by the collection
+            ' runtime.  Keep the evaluated handle after declaration metadata is
+            ' installed; aggregate/layout initialization must never narrow it to
+            ' the scalar zero default.
+            If declType = "LIST" Or declType = "DICT" Or declType = "SET" Then
+                ' Collection literals are runtime handles.  Re-evaluate the
+                ' initializer after the declaration is registered so the
+                ' collection dispatcher cannot observe an unregistered DIM
+                ' binding during its first evaluation.
+                If initNode <> -1 Then
+                    Dim collectionInitValue As ExecValue
+                    If ExecEvalExpression(ps, ps.ast.nodes(initNode).left, es, collectionInitValue, errText) = 0 Then Return 0
+                    varValue = collectionInitValue
+                End If
+                ExecSetVarValue es, varName, varValue
+            End If
             Dim scalarDeclVarIdx As Integer
             scalarDeclVarIdx = ExecFindVar(es, varName)
             If scalarDeclVarIdx < 0 Then

@@ -269,6 +269,22 @@ Private Function UXBAstInterpEvalCallExpression(ByRef ast As ASTPool, ByVal node
     If UCase(Trim(n.value)) = "LEN" Then
         If n.firstChild <> AST_NULL And ast.nodes(n.firstChild).nextSibling <> AST_NULL Then lenHasSelectorArgs = 1
     End If
+    Dim callUpper As String = UCase(Trim(n.value))
+    If callUpper = "LIST_LITERAL" Then
+        Dim listId As Integer = UXBInterpHeapAlloc(ctx.heap, "LIST", "ANY")
+        If listId <= 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_NODE_NOT_EXECUTABLE, "LIST literal provider unavailable")
+        Dim listValue As UXBInterpValue = UXBInterpValueHandle("LIST", listId)
+        Dim listItem As Integer = n.firstChild
+        Dim listIndex As Integer = 0
+        Do While listItem <> AST_NULL
+            Dim itemValue As UXBInterpValue = UXBAstInterpEvalExpr(ast, listItem, ctx)
+            If UXBInterpIsError(itemValue) <> 0 Then Return itemValue
+            If UXBInterpHeapSetIndex(ctx.heap, listId, listIndex, itemValue) = 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_NODE_NOT_EXECUTABLE, "LIST literal add provider unavailable")
+            listIndex += 1
+            listItem = ast.nodes(listItem).nextSibling
+        Loop
+        Return listValue
+    End If
     Dim sid As String = UXBAstInterpServiceForCallName(n.value)
     ' LEN(selector,text) is handled below because the selector is contextual
     ' metadata, not a runtime identifier argument to the generic service.
@@ -284,8 +300,6 @@ Private Function UXBAstInterpEvalCallExpression(ByRef ast As ASTPool, ByVal node
         Loop
         Return UXBRuntimeDispatch(ctx.runtime, sid, args)
     End If
-    Dim callUpper As String
-    callUpper = UCase(Trim(n.value))
     Select Case callUpper
     Case "BOOLEAN", "BOOL", "I8", "U8", "I16", "U16", "I32", "U32", "I64", "U64", "F32", "F64", "PTR"
         If argc <> 1 Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "AST scalar conversion expects exactly one argument: " & callUpper)
