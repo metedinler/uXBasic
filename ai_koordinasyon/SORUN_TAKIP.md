@@ -10881,4 +10881,7 @@ native/WASM sağlayıcı implementasyonu gerçek sonraki geliştirme olarak aç�
 collection handle kaybı düzeltildi. `ExecEvalDIM`, LIST/DICT/SET metadata
 kurulduktan sonra initializer'ı yeniden değerlendirip opaque handle'ı koruyor.
 Pozitif fixture AST'de `3,20,3,20` veriyor; kaynak commit `26ddfff`.
-MIR/native/JS/WASM initializer matrisi sonraki koşuda ayrıca doğrulanacak.
+MIR/native/JS/WASM initializer matrisi de doğrulandı: her backend `3,20,3,20`,
+çıkış 0 verdi. Eksik-köşeli parantez negatif testi kontrollü parser hatasıyla
+reddedildi. A3 LIST initializer dilimi bu kapsamda kapandı; DICT/SET literal
+şekilleri ve kopyalama/ownership genişletmesi ayrı açık işlerdir.
