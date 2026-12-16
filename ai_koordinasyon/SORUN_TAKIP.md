@@ -10854,6 +10854,8 @@ eklendi. JS `rational_mir_ops_value` çıktısı AST/MIR ile aynı; `run_rationa
 
 WASM RATIONAL sağlayıcısı host ID 170-177 ile BigInt tabanlı normalize kesir kurucuları ve ADD/SUB/MUL/DIV/EQ/GT işlemlerini yürütüyor. Ham i32 sabitler birim kesir olarak kabul ediliyor; PRINT tutamak yerine `pay/payda` yazıyor. Gerçek WAT→WASM→Node sonucu `2/1`, `24/1`, `3/2` (çıkış 0). `run_rational_web_tests.ps1` 2/2 PASS. Native x64 sağlayıcısı hâlâ bilinçli fail-closed (`UXB_LIBTYPE_PROVIDER_UNAVAILABLE`) ve açık iş olarak korunuyor.
 
+**2026-12-16 native kapanış:** `RATIONAL_X64_REFERENCE` kaydı native hedefe açıldı. MIR-x64 `RATIONAL.*` CALL hedeflerini host ABI’ye indiriyor; `native/uxb_runtime/uxb_runtime_mir.cpp` exact `__int128` numerator/denominator tablosu, normalize kurucular, ADD/SUB/MUL/DIV ve karşılaştırmaları sağlıyor. Native PRINT `pay/payda` biçimini kullanıyor. Gerçek x64 derleme/çalıştırma sonucu `2/1`, `24/1`, `3/2`, çıkış 0. `run_rational_wasm_native_tests.ps1` WASM + native **2/2 PASS**. S-365/R2-A1’in AST/MIR/JS/WASM/native ana işlemleri kapanmıştır; lifecycle/compound genişletilmiş matrisi ayrıca sürdürülür.
+
 ## 2026-12-16 — S-760/S-778 BIGINT JS kapandı
 
 `UXBJsArgsForCall` ile `BIGINIT` ilk tür argümanı artık `BIGINT`/`BIGF` gibi

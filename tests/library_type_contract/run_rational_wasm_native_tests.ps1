@@ -18,8 +18,12 @@ $diag = Join-Path $work 'native_diagnostics.json'
 $nativeOut = @(& $compiler bld $source --build-x64 --all-diagnostics-json-out $diag 2>&1)
 $nativeCode = $LASTEXITCODE
 $nativeText = ($nativeOut -join "`n")
-$nativeOk = $nativeCode -ne 0 -and $nativeText.Contains('UXB_LIBTYPE_PROVIDER_UNAVAILABLE') -and $nativeText.Contains('NATIVE: RATIONAL')
+$nativeRun = @()
+if ($nativeCode -eq 0) { $nativeRun = @(& (Join-Path $root 'build/son/exe/x64_build/program.exe') 2>&1) }
+$nativeRunCode = $LASTEXITCODE
+$nativeActual = (($nativeRun | Where-Object { $_.Trim() -ne '' -and $_ -notmatch '^INFO:' }) -join "`n").Trim()
+$nativeOk = $nativeCode -eq 0 -and $nativeRunCode -eq 0 -and $nativeActual -ceq "2/1`n24/1`n3/2"
 Write-Host ("PASS wasm_rational_execution=" + $wasmOk)
-Write-Host ("PASS native_rational_fail_closed=" + $nativeOk)
+Write-Host ("PASS native_rational_execution=" + $nativeOk)
 Write-Host "Toplam: 2 PASS: $([int]$wasmOk + [int]$nativeOk) FAIL: $([int](!$wasmOk) + [int](!$nativeOk))"
 if (-not ($wasmOk -and $nativeOk)) { exit 1 }

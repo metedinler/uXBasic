@@ -57,6 +57,43 @@ std::unordered_map<int64_t, std::FILE*> files;
 std::mutex random_mutex;
 std::mt19937_64 random_engine{0x55584241534943ULL};
 
+// R2-A1 native RATIONAL provider.  The x64 ABI carries an opaque int64 handle;
+// values remain exact signed numerator/denominator pairs in this process-local
+// table.  Handle 0 is reserved as invalid, so a missing provider value cannot
+// silently become a valid zero.
+struct UxbRational { __int128 num; __int128 den; };
+std::mutex rational_mutex;
+std::unordered_map<int64_t, UxbRational> rationals;
+int64_t next_rational_handle = 1;
+
+__int128 rational_abs(__int128 v) { return v < 0 ? -v : v; }
+__int128 rational_gcd(__int128 a, __int128 b) {
+    a = rational_abs(a); b = rational_abs(b);
+    while (b != 0) { __int128 t = a % b; a = b; b = t; }
+    return a == 0 ? 1 : a;
+}
+UxbRational rational_norm(__int128 n, __int128 d) {
+    if (d == 0) return {0, 0};
+    if (d < 0) { n = -n; d = -d; }
+    __int128 g = rational_gcd(n, d);
+    return {n / g, d / g};
+}
+int64_t rational_new(__int128 n, __int128 d) {
+    UxbRational r = rational_norm(n, d);
+    if (r.den == 0) return 0;
+    std::lock_guard<std::mutex> lock(rational_mutex);
+    int64_t h = next_rational_handle++;
+    if (h == 0) h = next_rational_handle++;
+    rationals[h] = r;
+    return h;
+}
+bool rational_get(int64_t h, UxbRational& out) {
+    std::lock_guard<std::mutex> lock(rational_mutex);
+    auto it = rationals.find(h);
+    if (it == rationals.end()) return false;
+    out = it->second; return true;
+}
+
 // R2 DATA/READ/RESTORE native stream.  The compiler emits one append per
 // DATA item, so the runtime can preserve source order while labels record the
 // first item of each labelled DATA statement.
@@ -393,9 +430,40 @@ std::FILE* channel_file(int64_t channel) {
     return it == files.end() ? nullptr : it->second;
 }
 
+bool rational_operand(int64_t value, UxbRational& out) {
+    if (rational_get(value, out)) return true;
+    out = {static_cast<__int128>(value), 1};
+    return true;
+}
+
+int64_t native_rational_call(const std::string& name, int64_t a, int64_t b) {
+    if (name == "RATIONAL.FROM_I64") return rational_new(static_cast<__int128>(a), 1);
+    if (name == "RATIONAL.FROM_PAIR") {
+        int64_t h = rational_new(static_cast<__int128>(a), static_cast<__int128>(b));
+        return h ? h : __uxb_rt_runtime_error_exit("RATIONAL.FROM_PAIR divide by zero");
+    }
+    UxbRational x{}, y{};
+    rational_operand(a, x); rational_operand(b, y);
+    if (name == "RATIONAL.ADD") return rational_new(x.num * y.den + y.num * x.den, x.den * y.den);
+    if (name == "RATIONAL.SUB") return rational_new(x.num * y.den - y.num * x.den, x.den * y.den);
+    if (name == "RATIONAL.MUL") return rational_new(x.num * y.num, x.den * y.den);
+    if (name == "RATIONAL.DIV") {
+        if (y.num == 0) return __uxb_rt_runtime_error_exit("RATIONAL.DIV divide by zero");
+        return rational_new(x.num * y.den, x.den * y.num);
+    }
+    if (name == "RATIONAL.EQ") return (x.num == y.num && x.den == y.den) ? -1 : 0;
+    if (name == "RATIONAL.NE") return (x.num != y.num || x.den != y.den) ? -1 : 0;
+    if (name == "RATIONAL.LT") return (x.num * y.den < y.num * x.den) ? -1 : 0;
+    if (name == "RATIONAL.LE") return (x.num * y.den <= y.num * x.den) ? -1 : 0;
+    if (name == "RATIONAL.GT") return (x.num * y.den > y.num * x.den) ? -1 : 0;
+    if (name == "RATIONAL.GE") return (x.num * y.den >= y.num * x.den) ? -1 : 0;
+    return __uxb_rt_runtime_error_exit((std::string("UXB_RUNTIME_HOST_UNBOUND: ") + name).c_str());
+}
+
 int64_t host_task_call(const std::string& name, int64_t slot, int64_t input) {
     int output = 0;
     int rc = UXB_RT_FAILURE;
+    if (name.rfind("RATIONAL.", 0) == 0) return native_rational_call(name, slot, input);
     if (name == "THREAD") rc = uxb_thread_start(static_cast<int>(slot), static_cast<int>(input), &output);
     else if (name == "PIPE") rc = uxb_pipe_run(static_cast<int>(slot), static_cast<int>(input), &output);
     else if (name == "PARALEL" || name == "PARALLEL") rc = uxb_parallel_run(static_cast<int>(slot), static_cast<int>(input), &output);
@@ -600,6 +668,22 @@ void console_finish_current_task() {
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_print_i64(int64_t value) {
     uxb::console_write(std::to_string(static_cast<long long>(value)));
     return value;
+}
+
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_print_rational(int64_t handle) {
+    UxbRational r{};
+    if (!rational_get(handle, r)) return __uxb_rt_runtime_error_exit("RATIONAL handle missing");
+    auto text128 = [](__int128 v) {
+        if (v == 0) return std::string("0");
+        bool neg = v < 0; if (neg) v = -v;
+        std::string s;
+        while (v) { s.push_back(static_cast<char>('0' + v % 10)); v /= 10; }
+        if (neg) s.push_back('-');
+        std::reverse(s.begin(), s.end());
+        return s;
+    };
+    uxb::console_write(text128(r.num) + "/" + text128(r.den));
+    return handle;
 }
 
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_print_cstr(const char* value) {

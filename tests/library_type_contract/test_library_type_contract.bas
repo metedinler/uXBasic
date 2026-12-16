@@ -57,8 +57,8 @@ If UXBLibraryTypeProviderIsRegistered("MIR", gUXBLibraryTypes(idx).mirProvider) 
     End 1
 End If
 
-If UXBLibraryTypeProviderIsRegistered("JS", gUXBLibraryTypes(idx).jsProvider) <> 0 Then
-    Print "FAIL library_type_contract js provider must remain gated"
+If UXBLibraryTypeProviderIsRegistered("JS", gUXBLibraryTypes(idx).jsProvider) = 0 Then
+    Print "FAIL library_type_contract js provider registry"
     End 1
 End If
 
@@ -92,8 +92,8 @@ If UXBLibraryTypeProviderSupportsCapability("MIR", gUXBLibraryTypes(idx).mirProv
     End 1
 End If
 
-If UXBLibraryTypeProviderSupportsCapability("JS", gUXBLibraryTypes(idx).jsProvider, "JS_PROVIDER") <> 0 Then
-    Print "FAIL library_type_contract unsupported target capability gate"
+If UXBLibraryTypeProviderSupportsCapability("JS", gUXBLibraryTypes(idx).jsProvider, "JS_PROVIDER") = 0 Then
+    Print "FAIL library_type_contract js capability binding"
     End 1
 End If
 
