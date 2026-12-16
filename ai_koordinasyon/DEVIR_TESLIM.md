@@ -5,6 +5,12 @@ Bu dosya her oturum sonunda güncellenir (en yeni kayıt en üstte). Kurallar:
 
 ---
 
+## 2026-12-16 — Codex: RATIONAL WASM yürütme ve test kapısı
+
+`src/codegen/wasm/runtime/wasm_runtime_bridge.fbs` RATIONAL host ID 170–177 işlemlerini BigInt normalize kesirlerle yürütüyor. WAT/WASM/Node gerçek sonucu `2/1`, `24/1`, `3/2`; `tests/library_type_contract/run_rational_wasm_native_tests.ps1` **2/2 PASS**. Aynı koşucu native x64 sağlayıcısının `UXB_LIBTYPE_PROVIDER_UNAVAILABLE: ... NATIVE: RATIONAL` ile kontrollü reddini de doğruluyor. Native sağlayıcı hâlâ açık; sonraki iş native x64 ABI/emitter tasarımı ve gerçek yürütme kanıtı.
+
+---
+
 ## 2026-12-16 — Codex: R2-A1 RATIONAL AST/MIR/JS ilerlemesi
 
 Claude devrinden devam edildi. `RATIONAL(n)` ve `RATIONAL(n,d)` kurucuları semantic/type-binding, AST, canonical MIR ve JS sağlayıcılarında çalışır hale getirildi; kesir aritmetiği/karşılaştırmaları ve sıfır payda tanısı eklendi. `bin\\uxb.exe --version` **0.2.1** döndürüyor.
