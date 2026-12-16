@@ -5,6 +5,16 @@ Bu dosya her oturum sonunda güncellenir (en yeni kayıt en üstte). Kurallar:
 
 ---
 
+## 2026-12-16 — Codex: OPTION/RESULT payload negative gate — bildirim
+
+R2-A6/BIS frontend kapısına bilinmeyen OPTION payload türü için kalıcı negatif
+fixture eklendi. `tests/r2_option_result` artık **5/5 PASS**: OPTION/RESULT
+declaration AST rolleri, eksik RESULT hata türü reddi, bilinmeyen OPTION payload
+reddi ve CLASS/PROPERTY opaque layout. Payload türü AST/semantic çözümlemesinden
+geçmeden kanonik taşıyıcıya düşürülmüyor.
+
+---
+
 ## 2026-12-16 — Codex: OPTION/RESULT üye layout checkpoint — bildirim
 
 R2-A6/BIS P1 kapsamında `OPTION OF T` ve `RESULT OF T,E` sınıf alanı/property

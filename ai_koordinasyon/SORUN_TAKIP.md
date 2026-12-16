@@ -1,5 +1,12 @@
 # uXBasic Sorun Takip Defteri
 
+## 2026-12-16 — R2-A6/BIS generic payload negatif kapısı (KAPANDI: frontend)
+
+`OPTION OF NO_SUCH_TYPE` artık kalıcı negatif fixture ile doğrulanıyor ve
+`unknown type: NO_SUCH_TYPE` hatasıyla reddediliyor. OPTION/RESULT taşıyıcısının
+kanonikleştirilmesi payload TypeRef doğrulamasını atlamıyor. Runtime/provider
+uygulaması ve exact decimal kararları bu kaydın dışındadır.
+
 ## 2026-12-16 — R2-A6/BIS OPTION/RESULT CLASS üye layout (KAPANDI: frontend/layout)
 
 `OPTION OF T` ve `RESULT OF T,E` alan/property bildirimi artık parser’ın

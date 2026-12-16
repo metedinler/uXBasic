@@ -8,5 +8,6 @@ $cases=@(
 )
 foreach($c in $cases){$out=@(& $Compiler ast (Join-Path $PSScriptRoot $c.File) 2>&1);$json=Get-Content -Raw (Join-Path (Split-Path $PSScriptRoot -Parent) '../build/son/json/frontend/parser/ast.json') -ErrorAction SilentlyContinue;Check $c.Name ($LASTEXITCODE -eq 0 -and $json -match $c.Expected) (($out -join ' | '))}
 $out=@(& $Compiler run (Join-Path $PSScriptRoot 'neg_result_missing_error.uxb') '--interpreter-backend' AST 2>&1);Check 'RESULT_MISSING_ERROR_REJECTS' ($LASTEXITCODE -ne 0 -and (($out -join "`n") -match 'RESULT OF')) (($out -join ' | '))
+$out=@(& $Compiler run (Join-Path $PSScriptRoot 'neg_option_unknown_payload.uxb') '--interpreter-backend' AST 2>&1);Check 'OPTION_UNKNOWN_PAYLOAD_REJECTS' ($LASTEXITCODE -ne 0 -and (($out -join "`n") -match 'NO_SUCH_TYPE')) (($out -join ' | '))
 $out=@(& $Compiler run (Join-Path $PSScriptRoot 'member_layout.uxb') '--interpreter-backend' AST 2>&1);Check 'OPTION_RESULT_MEMBER_LAYOUT' ($LASTEXITCODE -eq 0) (($out -join ' | '))
 Write-Host "Toplam: $($pass+$fail) PASS: $pass FAIL: $fail"; if($fail){exit 1}
