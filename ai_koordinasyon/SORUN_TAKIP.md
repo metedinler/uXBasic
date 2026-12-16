@@ -10988,3 +10988,11 @@ okuma gerçek yürütmede `77/88` verdi. AST/MIR/JS, native x64 ve WASM koşular
 sonuç olarak kataloğa eklendi; bu test yalnız parametre türünün korunmasını ve sahipli
 koleksiyon mutasyonunu sınar, bağımsız CLONE semantiğini kapatmaz.
 
+## 2026-12-16 — D-063 handle assignment alias backend checkpoint
+
+`collection_assignment_copy.uxb` artık R2 koleksiyon koşucularında yer alıyor.
+`DIM copy AS DICT = source` ve SET handle ataması sonrası mutasyonun kaynakta da
+görülmesi tasarımdaki paylaşılmış-owner davranışıyla eşleşti: AST/MIR/JS/native
+çıktı `2,2,2,2`, WASM koşucusu **10/10 PASS**. Bu kanıt bağımsız CLONE değildir;
+deep-copy yüzeyi ayrıca açık bırakılmıştır.
+

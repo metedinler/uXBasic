@@ -12,6 +12,7 @@ $cases = @(
   @{ Name='TYPED_PARAM_READ'; File='typed_collection_param_read.uxb'; Expected=@('20') },
   @{ Name='TYPED_DICT_PARAM_READ'; File='typed_dict_param_read.uxb'; Expected=@('20') },
   @{ Name='TYPED_COLLECTION_PARAM_MUTATION'; File='typed_collection_param_mutation.uxb'; Expected=@('77','88') }
+  @{ Name='ASSIGNMENT_ALIAS'; File='collection_assignment_copy.uxb'; Expected=@('2','2','2','2') }
 )
 $negative = @('neg_list_literal_missing_bracket.uxb','neg_dict_literal_missing_colon.uxb','neg_set_literal_missing_brace.uxb','neg_dict_literal_duplicate_key.uxb')
 $pass = 0; $fail = 0

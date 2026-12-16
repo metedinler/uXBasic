@@ -12,6 +12,7 @@ $cases = @(
   @{ Name='TYPED_PARAM_READ'; File='typed_collection_param_read.uxb'; Expected='20' }
   @{ Name='TYPED_DICT_PARAM_READ'; File='typed_dict_param_read.uxb'; Expected='20' }
   @{ Name='TYPED_COLLECTION_PARAM_MUTATION'; File='typed_collection_param_mutation.uxb'; Expected="77`n88" }
+  @{ Name='ASSIGNMENT_ALIAS'; File='collection_assignment_copy.uxb'; Expected="2`n2`n2`n2" }
 )
 $pass = 0; $fail = 0
 foreach($c in $cases) {
