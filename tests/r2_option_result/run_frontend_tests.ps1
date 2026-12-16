@@ -1,0 +1,11 @@
+param([string]$Compiler = (Join-Path $PSScriptRoot '../../bin/uxb.exe'))
+$ErrorActionPreference = 'Stop'
+$pass=0; $fail=0
+function Check([string]$name,[bool]$ok,[string]$detail='') { if($ok){$script:pass++;Write-Host "PASS $name"}else{$script:fail++;Write-Host "FAIL $name $detail"} }
+$cases=@(
+  @{Name='OPTION_DECL';File='option_decl_ast.uxb';Expected='OPTION_VALUE_TYPE'},
+  @{Name='RESULT_DECL';File='result_decl_ast.uxb';Expected='RESULT_ERROR_TYPE'}
+)
+foreach($c in $cases){$out=@(& $Compiler ast (Join-Path $PSScriptRoot $c.File) 2>&1);$json=Get-Content -Raw (Join-Path (Split-Path $PSScriptRoot -Parent) '../build/son/json/frontend/parser/ast.json') -ErrorAction SilentlyContinue;Check $c.Name ($LASTEXITCODE -eq 0 -and $json -match $c.Expected) (($out -join ' | '))}
+$out=@(& $Compiler run (Join-Path $PSScriptRoot 'neg_result_missing_error.uxb') '--interpreter-backend' AST 2>&1);Check 'RESULT_MISSING_ERROR_REJECTS' ($LASTEXITCODE -ne 0 -and (($out -join "`n") -match 'RESULT OF')) (($out -join ' | '))
+Write-Host "Toplam: $($pass+$fail) PASS: $pass FAIL: $fail"; if($fail){exit 1}

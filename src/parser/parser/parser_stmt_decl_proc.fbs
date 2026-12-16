@@ -133,6 +133,50 @@ Private Function ParserTryParseTaskOf(ByRef ps As ParseState, ByVal typeNode As 
     Return 1
 End Function
 
+' R2 A6 frontend checkpoint: preserve OPTION OF T and RESULT OF T,E as
+' contextual generic TYPE_REF metadata. Runtime variant lowering is deliberately
+' still fail-closed; keeping the declared payload types in AST is required before
+' semantic/MIR providers can be added without reparsing declarations.
+Private Function ParserTryParseOptionResultOf(ByRef ps As ParseState, ByVal typeNode As Integer, ByRef baseCanonicalType As String, ByRef ownerLabel As String) As Integer
+    Dim family As String = UCase(Trim(baseCanonicalType))
+    If family <> "OPTION" And family <> "RESULT" Then Return 1
+    Dim ofTok As Token = CurToken(ps)
+    If (ofTok.kind <> "IDENT" And ofTok.kind <> "KEYWORD") Or UCase(Trim(ofTok.lexeme)) <> "OF" Then Return 1
+    AdvanceTok ps
+    Dim valueTok As Token = CurToken(ps)
+    If ValidateTypeToken(ps, valueTok) = 0 Then
+        If ps.lastError = "" Then ps.lastError = ownerLabel & ": " & family & " OF sonrasinda tip bekleniyor"
+        Return 0
+    End If
+    Dim valueType As String = CanonicalTypeNameForParser(valueTok.lexeme)
+    AdvanceTok ps
+    Dim valueNode As Integer = MakeNodeFromToken(ps, "TYPE_REF", valueType, "", valueTok)
+    ps.ast.nodes(valueNode).role = IIf(family = "OPTION", "OPTION_VALUE_TYPE", "RESULT_VALUE_TYPE")
+    ASTAddChild ps.ast, typeNode, valueNode
+    If family = "RESULT" Then
+        Dim commaTok As Token = CurToken(ps)
+        If commaTok.kind <> "OP" Or commaTok.lexeme <> "," Then
+            ps.lastError = ownerLabel & ": RESULT OF T,E icin virgul ve hata tipi bekleniyor"
+            Return 0
+        End If
+        AdvanceTok ps
+        Dim errorTok As Token = CurToken(ps)
+        If ValidateTypeToken(ps, errorTok) = 0 Then
+            If ps.lastError = "" Then ps.lastError = ownerLabel & ": RESULT hata tipi bekleniyor"
+            Return 0
+        End If
+        Dim errorType As String = CanonicalTypeNameForParser(errorTok.lexeme)
+        AdvanceTok ps
+        Dim errorNode As Integer = MakeNodeFromToken(ps, "TYPE_REF", errorType, "", errorTok)
+        ps.ast.nodes(errorNode).role = "RESULT_ERROR_TYPE"
+        ASTAddChild ps.ast, typeNode, errorNode
+        baseCanonicalType = "RESULT OF " & valueType & "," & errorType
+    Else
+        baseCanonicalType = "OPTION OF " & valueType
+    End If
+    Return 1
+End Function
+
 Private Function ParseParamDeclarator(ByRef ps As ParseState) As Integer
     Dim modeText As String
     modeText = ""
@@ -202,6 +246,7 @@ Private Function ParseParamDeclarator(ByRef ps As ParseState) As Integer
         typeNode = MakeNodeFromToken(ps, "TYPE_REF", canonicalParamType, "", typeTok)
         If ParserTryParseCollectionOf(ps, typeNode, canonicalParamType, "parameter") = 0 Then Return -1
         If ParserTryParseTaskOf(ps, typeNode, canonicalParamType, "parameter") = 0 Then Return -1
+        If ParserTryParseOptionResultOf(ps, typeNode, canonicalParamType, "parameter") = 0 Then Return -1
         ASTAddChild ps.ast, paramNode, typeNode
         ps.ast.nodes(paramNode).typeName = canonicalParamType
     End If
@@ -362,6 +407,7 @@ Function ParseDeclareStmt(ByRef ps As ParseState, ByRef firstTok As Token) As In
         retNode = MakeNodeFromToken(ps, "RETURN_TYPE", canonicalRetTypeDecl, "", retTok)
         If ParserTryParseCollectionOf(ps, retNode, canonicalRetTypeDecl, "DECLARE FUNCTION") = 0 Then Return -1
         If ParserTryParseTaskOf(ps, retNode, canonicalRetTypeDecl, "DECLARE FUNCTION") = 0 Then Return -1
+        If ParserTryParseOptionResultOf(ps, retNode, canonicalRetTypeDecl, "DECLARE FUNCTION") = 0 Then Return -1
         ASTAddChild ps.ast, declNode, retNode
     End If
 
@@ -523,6 +569,7 @@ Function ParseFunctionStmt(ByRef ps As ParseState, ByRef firstTok As Token) As I
     retNode = MakeNodeFromToken(ps, "RETURN_TYPE", canonicalRetType, "", retTok)
     If ParserTryParseCollectionOf(ps, retNode, canonicalRetType, "FUNCTION") = 0 Then Return -1
     If ParserTryParseTaskOf(ps, retNode, canonicalRetType, "FUNCTION") = 0 Then Return -1
+    If ParserTryParseOptionResultOf(ps, retNode, canonicalRetType, "FUNCTION") = 0 Then Return -1
     ASTAddChild ps.ast, fnNode, retNode
 
     If ParseRoutineContractClauses(ps, fnNode) = 0 Then Return -1
