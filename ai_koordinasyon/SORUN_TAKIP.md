@@ -10970,3 +10970,8 @@ I32` içinden `DICTGET` ile alınan LIST değeri `LIST OF I32` hedefinde korunuy
 `nested_dict_list_read.uxb` AST/MIR/JS/native/WASM yollarında `20` çıktısıyla
 geçti. Koleksiyon literal/read koşucusu **22/22** pozitif, **4/4** negatif;
 native **6/6**, WASM **6/6** PASS oldu.
+**2026-12-16 D-062 typed parameter read checkpoint’i:** `LIST OF I32`
+parametresi alan `Show` yordamında `LISTGET` sonucu `I32` olarak korunuyor;
+`typed_collection_param_read.uxb` AST/MIR/JS/native/WASM yollarında `20`
+çıktısıyla geçti. Koleksiyon koşucusu **25/25** pozitif, **4/4** negatif;
+native **7/7**, WASM **7/7** PASS oldu.
