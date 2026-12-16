@@ -1,5 +1,11 @@
 # uXBasic Sorun Takip Defteri
 
+## 2026-12-16 — R2-A6 OPTION/RESULT NONE coercion (KAPANDI: type gate)
+
+`NONE`, `OPTION OF T` ve `RESULT OF T,E` taşıyıcılarına atanabilir hale getirildi;
+uyumsuz `STRING -> OPTION` ataması reddediliyor. Pozitif/negatif koşucu 8/8 PASS.
+Bu yalnız nullable type gate’tir; SOME/OK/ERR runtime provider hâlâ açık BIS işidir.
+
 ## 2026-12-16 — R2-A6 RESULT error TypeRef negatif kapısı (KAPANDI: frontend)
 
 `RESULT OF I32, NO_SUCH_ERROR_TYPE` fixture’ı `unknown type` ile reddediliyor;

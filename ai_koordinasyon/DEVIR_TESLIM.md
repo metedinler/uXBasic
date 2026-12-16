@@ -5,6 +5,15 @@ Bu dosya her oturum sonunda güncellenir (en yeni kayıt en üstte). Kurallar:
 
 ---
 
+## 2026-12-16 — Codex: OPTION/RESULT NONE coercion checkpoint — bildirim
+
+Tip coercion kuralı `TYPE_OPTION` ve `TYPE_RESULT` için `NONE` atamasını kabul
+edecek şekilde düzeltildi; metin gibi uyumsuz atamalar reddediliyor. x64 derleme
+başarılı. `tests/r2_option_result` **8/8 PASS** ve koşucu artık negatif son
+komutun dönüş kodunu sızdırmıyor (`SCRIPT_EXIT=0`).
+
+---
+
 ## 2026-12-16 — Codex: RESULT error payload negatif kapısı — bildirim
 
 `RESULT OF I32, NO_SUCH_ERROR_TYPE` için negatif fixture eklendi. OPTION/RESULT
