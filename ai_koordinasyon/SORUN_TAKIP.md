@@ -11045,3 +11045,11 @@ deklarasyonlarına da bağlandı; böylece DIM/FUNCTION dışındaki deklarasyon
 `tests/r2_option_result/run_frontend_tests.ps1` **3/3 PASS**. Bu hâlâ yalnız AST
 metadata halkasıdır; semantic/runtime variant desteği sonraki açık iştir.
 
+## 2026-12-16 — BIS/R2 OPTION RESULT opaque semantic carrier
+
+`OPTION OF T` ve `RESULT OF T,E` artık TypeBinding içinde opak managed carrier
+(`TYPE_OPTION`/`TYPE_RESULT`) olarak tanınıyor; generic payload TypeRef AST'de
+korunuyor. Deklarasyonların AST ve semantic çalıştırması başarılı (`OPTION_DECL`,
+`RESULT_DECL`), eksik RESULT hata tipi frontend'de reddediliyor; frontend testi
+**3/3 PASS**. SOME/OK/NONE variant değerleri, MATCH ve backend payload ABI henüz
+uygulanmadı; bu nedenle A6/BIS nullable sistemi açık kalıyor.

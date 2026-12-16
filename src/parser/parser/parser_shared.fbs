@@ -624,9 +624,59 @@ Private Function ValidateCoreIntrinsicCall(ByRef ps As ParseState, ByVal callNod
 End Function
 
 
+' S-766 (2026-12-16): (line, col) -> FIRST token index, open addressing; valid only while
+' ParserBackfillAstSourceOffsets runs (the token list does not change there). The backfill
+' used to scan every token for every AST node without an offset (nodes x tokens).
+Dim Shared gPfTokIdx() As Integer
+Dim Shared gPfTokCap As Integer
+Dim Shared gPfTokValid As Integer
+
+Private Function ParserTokLineColSlot(ByVal lineNo As Integer, ByVal colNo As Integer) As Integer
+    Dim h As ULongInt = (CULngInt(CUInt(lineNo)) * 1000003ULL) Xor CULngInt(CUInt(colNo))
+    h = (h Xor (h Shr 29)) * 11400714819323198485ULL
+    Return CInt((h Shr 33) Mod CULngInt(gPfTokCap))
+End Function
+
+Private Sub ParserTokLineColIndexBuild(ByRef ps As ParseState)
+    gPfTokValid = 0
+    Dim n As Integer = ps.lx.tokens.count
+    gPfTokCap = 64
+    Do While gPfTokCap < n * 2 + 1
+        gPfTokCap *= 2
+    Loop
+    ReDim gPfTokIdx(gPfTokCap - 1)
+    Dim i As Integer
+    For i = 0 To gPfTokCap - 1
+        gPfTokIdx(i) = -1
+    Next i
+    For i = 0 To n - 1
+        Dim slot As Integer = ParserTokLineColSlot(ps.lx.tokens.items(i).lineNo, ps.lx.tokens.items(i).colNo)
+        Do While gPfTokIdx(slot) <> -1
+            Dim prev As Integer = gPfTokIdx(slot)
+            If ps.lx.tokens.items(prev).lineNo = ps.lx.tokens.items(i).lineNo AndAlso ps.lx.tokens.items(prev).colNo = ps.lx.tokens.items(i).colNo Then Exit Do
+            slot = (slot + 1) Mod gPfTokCap
+        Loop
+        If gPfTokIdx(slot) = -1 Then gPfTokIdx(slot) = i
+    Next i
+    gPfTokValid = 1
+End Sub
+
 Private Function ParserFindTokenOffsetByLineCol(ByRef ps As ParseState, ByVal lineNo As Integer, ByVal colNo As Integer, ByRef lenOut As Integer, ByRef lexemeOut As String) As Integer
     lenOut = 0
     lexemeOut = ""
+    If gPfTokValid <> 0 Then
+        Dim slot As Integer = ParserTokLineColSlot(lineNo, colNo)
+        Do While gPfTokIdx(slot) <> -1
+            Dim ti As Integer = gPfTokIdx(slot)
+            If ps.lx.tokens.items(ti).lineNo = lineNo AndAlso ps.lx.tokens.items(ti).colNo = colNo Then
+                lenOut = ps.lx.tokens.items(ti).lexemeLength
+                lexemeOut = ps.lx.tokens.items(ti).lexeme
+                Return ps.lx.tokens.items(ti).offset
+            End If
+            slot = (slot + 1) Mod gPfTokCap
+        Loop
+        Return 0
+    End If
     Dim i As Integer
     For i = 0 To ps.lx.tokens.count - 1
         If ps.lx.tokens.items(i).lineNo = lineNo And ps.lx.tokens.items(i).colNo = colNo Then
@@ -662,7 +712,9 @@ Private Sub ParserBackfillAstSourceOffsetsNode(ByRef ps As ParseState, ByVal nod
 End Sub
 
 Sub ParserBackfillAstSourceOffsets(ByRef ps As ParseState)
+    ParserTokLineColIndexBuild ps
     ParserBackfillAstSourceOffsetsNode ps, ps.rootNode
+    gPfTokValid = 0
 End Sub
 
 Private Function IsEndIfStart(ByRef ps As ParseState) As Integer

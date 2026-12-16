@@ -32,6 +32,12 @@ Dim Shared gTypeBindings() As TypeBinding
 Dim Shared gTypeBindingCount As Integer
 Dim Shared gVarBindings() As VarBinding
 Dim Shared gVarBindingCount As Integer
+' S-766 (2026-12-16): name -> binding index, open addressing. gVarBindings is only ever appended by
+' VarBindingCreate (names stored UCase(Trim)) and cleared by TypeBindingInit, so the table stays exact.
+' Before, every lookup scanned all bindings with UCase (2048 locals: ~4 million UCase calls).
+Dim Shared gVarBindingHashIdx() As Integer
+Dim Shared gVarBindingHashCap As Integer
+Dim Shared gVarBindingHashCount As Integer
 
 Private Function TypeBindingCanonical(ByRef rawKind As String) As String
     Dim k As String
@@ -96,16 +102,54 @@ Private Function TypeBindingFindByKey(ByRef kindName As String, ByRef typeName A
     Return -1
 End Function
 
+Private Function VarBindingHashOf(ByRef key As String) As UInteger
+    Dim h As UInteger = 2166136261
+    Dim i As Integer
+    For i = 0 To Len(key) - 1
+        h = (h Xor key[i]) * 16777619
+    Next i
+    Return h
+End Function
+
+Private Sub VarBindingHashClear(ByVal newCap As Integer)
+    gVarBindingHashCap = newCap
+    ReDim gVarBindingHashIdx(newCap - 1)
+    Dim i As Integer
+    For i = 0 To newCap - 1
+        gVarBindingHashIdx(i) = -1
+    Next i
+    gVarBindingHashCount = 0
+End Sub
+
+' Stores idx under its (already UCase/Trim) name unless that name is present: the first binding wins.
+Private Sub VarBindingHashPut(ByVal idx As Integer)
+    If gVarBindingHashCap <= 0 OrElse (gVarBindingHashCount + 1) * 10 > gVarBindingHashCap * 7 Then
+        Dim newCap As Integer = IIf(gVarBindingHashCap < 256, 256, gVarBindingHashCap * 2)
+        VarBindingHashClear newCap
+        Dim j As Integer
+        For j = 0 To gVarBindingCount - 1
+            If j <> idx Then VarBindingHashPut j
+        Next j
+    End If
+    Dim slot As UInteger = VarBindingHashOf(gVarBindings(idx).varName) Mod gVarBindingHashCap
+    Do While gVarBindingHashIdx(slot) <> -1
+        If gVarBindings(gVarBindingHashIdx(slot)).varName = gVarBindings(idx).varName Then Exit Sub
+        slot = (slot + 1) Mod gVarBindingHashCap
+    Loop
+    gVarBindingHashIdx(slot) = idx
+    gVarBindingHashCount += 1
+End Sub
+
 Private Function VarBindingFindByName(ByRef varName As String) As Integer
+    If gVarBindingCount <= 0 OrElse gVarBindingHashCap <= 0 Then Return -1
     Dim nameKey As String
     nameKey = UCase(Trim(varName))
 
-    Dim i As Integer
-    For i = 0 To gVarBindingCount - 1
-        If UCase(gVarBindings(i).varName) = nameKey Then
-            Return i
-        End If
-    Next i
+    Dim slot As UInteger = VarBindingHashOf(nameKey) Mod gVarBindingHashCap
+    Do While gVarBindingHashIdx(slot) <> -1
+        If gVarBindings(gVarBindingHashIdx(slot)).varName = nameKey Then Return gVarBindingHashIdx(slot)
+        slot = (slot + 1) Mod gVarBindingHashCap
+    Loop
 
     Return -1
 End Function
@@ -113,6 +157,8 @@ End Function
 Sub TypeBindingInit()
     gTypeBindingCount = 0
     gVarBindingCount = 0
+    gVarBindingHashCap = 0
+    gVarBindingHashCount = 0
     UXBLibraryTypeRegistryInit
     Dim libTypeErr As String
     UXBLibraryTypeEnsureReferenceSet libTypeErr
@@ -274,8 +320,13 @@ Function TypeBindingResolve(ByRef typeName As String, ByRef errText As String) A
         Return arrayIdx
     End If
 
+    ' Generic OPTION/RESULT declarations keep their payload TypeRef in AST; the
+    ' binding carrier is opaque until the variant provider is implemented.
+    If Left(UCase(Trim(canonical)), 10) = "OPTION OF " Then canonical = "OPTION"
+    If Left(UCase(Trim(canonical)), 10) = "RESULT OF " Then canonical = "RESULT"
+
     Select Case canonical
-    Case "I8", "U8", "I16", "U16", "I32", "U32", "I64", "U64", "F32", "F64", "F80", "F128", "BIGF", "BIGD", "BALL", "BIGINT", "BOOLEAN", "STRING", "WSTRING", "ARRAY", "TYPE", "CLASS", "INTERFACE", "LIST", "DICT", "SET", "REF", "POINTER", "TASK", "TASKGROUP", "MUTEX"
+    Case "I8", "U8", "I16", "U16", "I32", "U32", "I64", "U64", "F32", "F64", "F80", "F128", "BIGF", "BIGD", "BALL", "BIGINT", "BOOLEAN", "STRING", "WSTRING", "ARRAY", "TYPE", "CLASS", "INTERFACE", "LIST", "DICT", "SET", "REF", "POINTER", "TASK", "TASKGROUP", "MUTEX", "OPTION", "RESULT", "TYPE_OPTION", "TYPE_RESULT"
         Dim existing As Integer
         existing = TypeBindingFindByKey(canonical, "")
         If existing <> -1 Then Return existing
@@ -383,6 +434,7 @@ Function VarBindingCreate(ByRef varName As String, ByVal typeIdx As Integer, ByV
     gVarBindings(idx).constValue = constValue
     gVarBindings(idx).storageAddr = 0
     gVarBindings(idx).isGlobal = 1
+    VarBindingHashPut idx
 
     Return idx
 End Function

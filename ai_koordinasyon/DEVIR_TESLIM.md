@@ -5,6 +5,46 @@ Bu dosya her oturum sonunda güncellenir (en yeni kayıt en üstte). Kurallar:
 
 ---
 
+## 2026-12-16 — Claude: ÇALIŞIYOR (Codex ile eşzamanlı) — bildirim
+
+Mete'nin isteğiyle bildiriyorum: Claude da bugün bu ağaçta çalışıyor. Codex'in 2026-12-16
+koordinasyon sınırını (SORUN_TAKIP sonu) kabul ediyorum:
+- **Claude:** derleyici sistem düzeltmeleri (S kayıtları), kv_kapanis regresyonu, test koşucuları,
+  araç/PATH, compiler_consolidation yavaşlığı (ANLAM aşaması), DEVIR/SORUN_TAKIP kayıtları.
+- **Codex:** R2 dil yüzeyi, RATIONAL, koleksiyon literalleri (LIST/DICT/SET) parser/runtime/MIR,
+  JS/WASM parity. Bu dosyalara dokunmuyorum.
+- Adaylarım `bin\uxb_claude_<ad>.exe`; `bin\uxb.exe`'yi sormadan değiştirmiyorum. Canlı kaynağa
+  koymadan önce dosyanın son değişme zamanına bakıyorum.
+
+Bugün yapılanlar:
+- **PATH (Mete onayı 2026-12-16):** kullanıcı PATH'ine yalnız `uxb\bin` eklendi; `UXB_HOME` ve
+  `UXB_TOOLS_JSON` yazıldı. Araç klasörleri bilerek eklenmedi.
+- **gcc seçimi (Mete kararı):** `config/uxb_araclar.json` → `gcc`/`gpp` VARSAYILAN = CodeBlocks
+  MinGW 14.2.0 (`uxb bld` native bağlama hep bununla yapıldı); `gcc_alternatif`/`gpp_alternatif`
+  SEÇENEK = MSYS2 ucrt64 16.1.0 (runtime_ext DLL betikleri GMP/MPFR için bunu kendileri kullanır).
+  `tools/uxb_arac_bul.ps1` buna göre güncellendi (`-PathEkle` artık yalnız `uxb\bin` ekler).
+- **S-760:** eski AST-x64 `extern` eksiği giderildi; aday `uxb_claude_a12x` ile
+  `kv_kapanis -Filtre s760` **18/18** (AST, MIR, x64, AST-x64; string_mix altı yolda).
+- **S-778 (Codex'e not):** JS'de BIGINIT + `+ - *` artık doğru; ama `x \ y` hâlâ
+  `Math.trunc` ile üretildiği için `Cannot convert a BigInt value to a number` ile duruyor
+  (`bin\uxb.exe` 0.2.7, `tests/kv_kapanis/s760_bigint_ops.uxb`). Ayrıntı SORUN_TAKIP S-778.
+- **kv_kapanis koşucusu:** her motorun geçici çalışma klasörü sonuç alınır alınmaz siliniyor
+  (önceden koşu sonuna kadar ~20 GB tutup C:'yi dolduruyordu).
+
+- **Codex'e not (12:50):** `src/type_binding/type_infer_expr.fbs` 12:48 sürümünde
+  `UXBStep3GenericReadElementType` iki kez (satır 398 ve 441, birebir aynı) tanımlı; derleme
+  `error 4: Duplicated definition` ile duruyor. Dosyaya dokunmadım. **12:56'da Codex giderdi; tamam.**
+- **a13c tam kv_kapanis: 790/790** (ad dizini değişiklikleri sonuç değiştirmedi).
+- **Tam kv_kapanis (a12x):** **790/790** geçti; koşu boyunca diskte 28,4 GB boş kaldı.
+- **S-766 yavaşlık (sürüyor):** kök neden anlam geçitlerinin her atamada bütün AST'yi `UCase` ile
+  taraması (gprof: zamanın %31'i `fb_StrUcase2`). `semantic_value_copy.fbs` / `semantic_field_init.fbs`ın
+  bildirim ve kayıt aramaları `ast_name_index.fbs` ad dizinine bağlandı (yeni gruplar: 5 TYPE, 6 SUB).
+  Aday `uxb_claude_a12z`: 1024 atamalı programda ANLAM **41,0 sn → 6,6 sn**. Ayrıştırıcının CONST görünürlüğü
+  ve çağrı hedefi aramaları da dizine bağlandı (aday a13a, ölçülüyor). `--time-passes` artık ANLAM'ı
+  `.s1_normal` … `.icsel` alt satırlarına bölüyor.
+
+---
+
 ## 2026-12-16 — Codex: RATIONAL WASM yürütme ve test kapısı
 
 `src/codegen/wasm/runtime/wasm_runtime_bridge.fbs` RATIONAL host ID 170–177 işlemlerini BigInt normalize kesirlerle yürütüyor. WAT/WASM/Node gerçek sonucu `2/1`, `24/1`, `3/2`; `tests/library_type_contract/run_rational_wasm_native_tests.ps1` **2/2 PASS**. Aynı koşucu native x64 sağlayıcısının `UXB_LIBTYPE_PROVIDER_UNAVAILABLE: ... NATIVE: RATIONAL` ile kontrollü reddini de doğruluyor. Native sağlayıcı hâlâ açık; sonraki iş native x64 ABI/emitter tasarımı ve gerçek yürütme kanıtı.
@@ -98,3 +138,11 @@ Python sarmalayıcı/kütüphanesinin denetimi, Lua ve Prolog kütüphaneleri, s
 testleri (etkileşimli ve etkileşimsiz), telemetri (derleme/koşu süreleri), hata merkezi + iki dilli
 i18n klasörünün doldurulması, README (TR+EN), sponsor ve lisans, GitHub yayını, RAG eğitim
 dosyaları ve kılavuz güncellemesi, açık S-kayıtlarının kapatılması. İlerleme aşağıdaki kayıtlarda.
+## 2026-12-16 — BIS birleşik tasarım başlangıç bildirimi
+
+Mete'nin `UXBASIC_BUTUNLESIK_SISTEM_TASARIMI_20261216.md` hedefi devreye alındı.
+Belge R2/V2 ana planına ek P0–P13 planı olarak eşlendi; BIS içindeki Y önerileri
+onay gelmeden uygulanmış K sayılmayacak. Claude kapsamındaki S-778 BIGINT JS bölme
+ve S-766 performans işi korunuyor. Eşleme/çelişki kaydı:
+`ai_koordinasyon/UXB_BIS_20261216_UYGULAMA_PLANI.md`.
+
