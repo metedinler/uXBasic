@@ -1,5 +1,11 @@
 # uXBasic Sorun Takip Defteri
 
+## 2026-12-16 — Generic TypeRef validation (KISMİ KAPANDI)
+
+OPTION/RESULT generic binding oluşturulurken value/error türleri TypeBinding
+registry ile doğrulanıyor; hata varsa carrier yayınlanmıyor. Aday binary ile
+13/13 PASS; tagged runtime/provider hâlâ açık.
+
 ## 2026-12-16 — Generic TypeBinding provider API (KISMİ KAPANDI)
 
 Tagged provider’ın TypeBinding dizisine doğrudan bağlanmaması için generic

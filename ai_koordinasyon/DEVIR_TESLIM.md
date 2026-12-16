@@ -5,6 +5,14 @@ Bu dosya her oturum sonunda güncellenir (en yeni kayıt en üstte). Kurallar:
 
 ---
 
+## 2026-12-16 — Codex: generic TypeRef validation checkpoint — bildirim
+
+TypeBinding generic carrier yayınlanmadan önce value/error TypeRef’leri artık
+aynı registry üzerinden çözülüyor; bilinmeyen payload binding’e giremiyor.
+Aday binary compile/link sonrası OPTION/RESULT paketi **13/13 PASS**.
+
+---
+
 ## 2026-12-16 — Codex: generic TypeBinding accessor checkpoint — bildirim
 
 Provider-facing read-only accessors `TypeBindingGenericValueType` ve
