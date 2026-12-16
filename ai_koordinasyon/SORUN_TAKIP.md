@@ -10850,3 +10850,12 @@ icin fail-closed/provider parity aşamasındadır.
 eklendi. JS `rational_mir_ops_value` çıktısı AST/MIR ile aynı; `run_rational_web_tests`
 2/2 PASS, s499 8/8 PASS. WASM/native x64 sağlayıcıları hâlâ açık.
 
+## 2026-12-16 — S-760/S-778 BIGINT JS kapandı
+
+`UXBJsArgsForCall` ile `BIGINIT` ilk tür argümanı artık `BIGINT`/`BIGF` gibi
+değişken araması değil, gerçek JS metin sabiti olarak üretiliyor. Böylece JS
+runtime `BigInt(value)` yoluna giriyor. `tests/validation` tüm yolları
+**24/24** geçti: AST, MIR, eski AST-x64, MIR-x64 ve JS; BIGINT pozitif değerleri
+ile ENUM negatif testi dahil. S-760 ve S-778 için kalan gerçek parity açığı
+kalmadı.
+

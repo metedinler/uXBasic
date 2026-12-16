@@ -350,6 +350,25 @@ Private Function UXBJsArgsFromInstruction(ByRef ins As MIRIRInstruction, ByVal s
     Return args
 End Function
 
+' BIGINIT's first operand is a type-name token (BIGINT/BIGF/BIGD/BALL), not a
+' variable lookup.  Keeping it as vars["BIGINT"] made the JS runtime receive
+' undefined and incorrectly take the external-runtime rejection path.
+Private Function UXBJsArgsForCall(ByRef ins As MIRIRInstruction, ByVal startIndex As Integer, ByRef callName As String) As String
+    If UCase(Trim(callName)) <> "BIGINIT" Then Return UXBJsArgsFromInstruction(ins, startIndex)
+    Dim i As Integer
+    Dim args As String
+    args = ""
+    For i = startIndex To ins.operandCount - 1
+        If i > startIndex Then args &= ", "
+        If i = startIndex Then
+            args &= UXBJsQuote(UCase(Trim(ins.operands(i))))
+        Else
+            args &= UXBJsOperand(ins.operands(i))
+        End If
+    Next i
+    Return args
+End Function
+
 Private Function UXBJsRawArgsFromInstruction(ByRef ins As MIRIRInstruction, ByVal startIndex As Integer) As String
     Dim i As Integer
     Dim args As String
@@ -586,7 +605,7 @@ Private Function UXBJsEmitCall(ByRef ins As MIRIRInstruction, ByRef outText As S
         Return 0
     End If
     callName = UXBJsCallName(ins.operands(0))
-    args = UXBJsArgsFromInstruction(ins, 1)
+    args = UXBJsArgsForCall(ins, 1, callName)
     If UXBJsNativeOnly(callName) <> 0 Then Return UXBJsEmitNativeBlocked(ins, outText, callName)
 
     If callName = "__UXB_DATA_APPEND" Or callName = "__UXB_DATA_RESTORE" Then
