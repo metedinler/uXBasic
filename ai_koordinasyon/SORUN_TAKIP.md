@@ -1,5 +1,10 @@
 # uXBasic Sorun Takip Defteri
 
+## 2026-12-16 — R2-A6 recursive OPTION TypeRef (KAPANDI: parser/semantic)
+
+Nested `OPTION OF OPTION OF I32` fixture’ı artık başarılı; önceki parser hatası
+giderildi. Test paketi 14/14 PASS. Tagged payload runtime/provider kapsamı açık.
+
 ## 2026-12-16 — Generic TypeRef validation (KISMİ KAPANDI)
 
 OPTION/RESULT generic binding oluşturulurken value/error türleri TypeBinding

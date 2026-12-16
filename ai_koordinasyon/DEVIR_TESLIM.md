@@ -5,6 +5,15 @@ Bu dosya her oturum sonunda güncellenir (en yeni kayıt en üstte). Kurallar:
 
 ---
 
+## 2026-12-16 — Codex: recursive OPTION TypeRef checkpoint — bildirim
+
+`ParserTryParseOptionResultOf` recursive hale getirildi; `OPTION OF OPTION OF
+I32` nested TypeRef’i artık doğru AST/semantic metadata ile çözülüyor. Aday
+binary koşucusu **14/14 PASS** verdi. Nested RESULT ve tagged runtime/provider
+sonraki açık dilimlerdir.
+
+---
+
 ## 2026-12-16 — Codex: generic TypeRef validation checkpoint — bildirim
 
 TypeBinding generic carrier yayınlanmadan önce value/error TypeRef’leri artık
