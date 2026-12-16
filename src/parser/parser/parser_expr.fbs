@@ -425,22 +425,39 @@ Private Function ParsePrimary(ByRef ps As ParseState) As Integer
 
     If tk.kind = "OP" And tk.lexeme = "{" Then
         AdvanceTok ps
-        Dim dictNode As Integer
-        dictNode = MakeNodeFromToken(ps, "CALL_EXPR", "DICT_LITERAL", "", tk)
-        If dictNode = -1 Then Return -1
+        Dim collectionNode As Integer
+        collectionNode = MakeNodeFromToken(ps, "CALL_EXPR", "DICT_LITERAL", "", tk)
+        If collectionNode = -1 Then Return -1
         If MatchOp(ps, "}") = 0 Then
-            Do
-                Dim keyExpr As Integer = ParseExpression(ps)
-                If keyExpr = -1 Or MatchOp(ps, ":") = 0 Then ps.lastError = "DICT literal expects key:value": Return -1
-                Dim valExpr As Integer = ParseExpression(ps)
-                If valExpr = -1 Then Return -1
-                ASTAddChild ps.ast, dictNode, keyExpr
-                ASTAddChild ps.ast, dictNode, valExpr
-                If MatchOp(ps, ",") = 0 Then Exit Do
-            Loop
-            If MatchOp(ps, "}") = 0 Then ps.lastError = "missing } in DICT literal": Return -1
+            Dim firstCollectionExpr As Integer = ParseExpression(ps)
+            If firstCollectionExpr = -1 Then Return -1
+            ASTAddChild ps.ast, collectionNode, firstCollectionExpr
+            If MatchOp(ps, ":") <> 0 Then
+                ps.ast.nodes(collectionNode).value = "DICT_LITERAL"
+                Dim firstDictValue As Integer = ParseExpression(ps)
+                If firstDictValue = -1 Then Return -1
+                ASTAddChild ps.ast, collectionNode, firstDictValue
+                Do
+                    If MatchOp(ps, ",") = 0 Then Exit Do
+                    Dim nextDictKey As Integer = ParseExpression(ps)
+                    If nextDictKey = -1 Or MatchOp(ps, ":") = 0 Then ps.lastError = "DICT literal expects key:value": Return -1
+                    Dim nextDictValue As Integer = ParseExpression(ps)
+                    If nextDictValue = -1 Then Return -1
+                    ASTAddChild ps.ast, collectionNode, nextDictKey
+                    ASTAddChild ps.ast, collectionNode, nextDictValue
+                Loop
+            Else
+                ps.ast.nodes(collectionNode).value = "SET_LITERAL"
+                Do
+                    If MatchOp(ps, ",") = 0 Then Exit Do
+                    Dim nextSetExpr As Integer = ParseExpression(ps)
+                    If nextSetExpr = -1 Then Return -1
+                    ASTAddChild ps.ast, collectionNode, nextSetExpr
+                Loop
+            End If
+            If MatchOp(ps, "}") = 0 Then ps.lastError = "missing } in collection literal": Return -1
         End If
-        Return dictNode
+        Return collectionNode
     End If
 
     If tk.kind = "KEYWORD" And UCase(tk.lexeme) = "NEW" Then

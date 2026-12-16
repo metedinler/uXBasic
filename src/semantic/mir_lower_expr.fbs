@@ -1860,6 +1860,22 @@ Private Function MIRLowerExprNode(ByRef ps As ParseState, ByVal nodeIdx As Integ
             valueNameOut = dictHandle
             Return 1
         End If
+        If callName = "SET_LITERAL" Then
+            Dim setHandle As String = MIRNextTemp(tempSeed)
+            MIRSetCurrentSourceFromAstNode ps, nodeIdx
+            MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, setHandle, 1, "SET_NEW"
+            MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "SET"
+            Dim setPos As Integer
+            For setPos = 0 To MIRChildCount(ps, nodeIdx) - 1
+                Dim setValue As String
+                If MIRLowerExprNode(ps, MIRChildAt(ps, nodeIdx, setPos), module, fnIdx, blkIdx, tempSeed, setValue, errText) = 0 Then Return 0
+                Dim setAddResult As String = MIRNextTemp(tempSeed)
+                MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, setAddResult, 3, "SETADD", setHandle, setValue
+                MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "SET"
+            Next setPos
+            valueNameOut = setHandle
+            Return 1
+        End If
 
 If callName = "CHAIN" Then Return MIRLowerChainExpr(ps, nodeIdx, module, fnIdx, blkIdx, tempSeed, valueNameOut, errText)
         If callName = "ZIP" Then Return MIRLowerZipExpr(ps, nodeIdx, module, fnIdx, blkIdx, tempSeed, valueNameOut, errText)

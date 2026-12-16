@@ -10889,3 +10889,14 @@ reddedildi. A3 LIST initializer dilimi bu kapsamda kapandı; DICT/SET literal
 type binding, AST collection runtime ve MIR `DICT_NEW/DICTSET` lowering eklendi.
 `dict_literal_basic.uxb` AST/MIR/native x64/JS/WASM’da `2,20` verdi; eksik `:`
 fixture kontrollü parser hatası verdi. Duplicate-key ve SET literal dilimleri açık.
+**2026-12-16 R2-A3 SET literal:** `{a,b}` ayrıştırması, SET type binding,
+AST runtime ve MIR `SET_NEW/SETADD` lowering eklendi. `set_literal_basic.uxb`
+AST/MIR/native x64/JS/WASM’da `2,-1` (duplicate birleşimi ve SETHAS true),
+eksik `}` fixture kontrollü parser hatası verdi. DICT duplicate-key ve SET
+değer türü/copy semantiği genişletmesi açık.
+
+**Claude koordinasyon sınırı:** Claude’ın `uxbc`/`uxb` derleyici-sistem
+düzeltmeleri ayrı sahiplikte kalır. Codex R2 dil yüzeyi, koleksiyon literal
+parser/runtime/MIR ve parity testlerini yürütür; iki taraf toplu checkpoint
+öncesi gereksiz tekrar derlemesi yapmaz. Sonraki ortak checkpoint’te canlı
+hash ve derleme sonucu karşılaştırılacaktır.
