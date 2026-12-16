@@ -10948,3 +10948,8 @@ olarak raporluyor. Önceki compile-time known-gap kapandı.
 native **3/3 PASS**, WASM **3/3 PASS**. Ana koşucu ile birlikte katalog kapsamı
 19 pozitif/4 negatif hücreye çıkarıldı; koleksiyon ownership/copy sözleşmesi
 ayrı açık karardır.
+**2026-12-16 typed collection checkpoint’i:** `tests/r2_typed_collections`
+koşucusu **13/13 PASS** verdi; LIST/DICT/SET generic tür bağlama, native
+mutator/provider işlemleri, nested LIST OF DICT ve negatif tür/index kapıları
+korundu. R2 D-063’e göre handle ataması paylaşım, eleman erişimi normal copy
+olmalıdır; bağımsız container kopyası için açık CLONE yüzeyi ayrıca izlenecek.
