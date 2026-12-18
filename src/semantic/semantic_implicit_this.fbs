@@ -20,8 +20,9 @@
 ' Resolution order inside a member body is (FreeBASIC): local / parameter -> field or method of the
 ' class hierarchy -> global. A name declared by DIM/REDIM/CONST anywhere in the body, or a
 ' parameter, therefore always wins over a field of the same name. STATIC fields are left alone
-' (a static field is not per-object storage) and array fields are left alone (`arr(i)` is an
-' index expression, not a bare name).
+' (a static field is not per-object storage). S-337: a bare `arr(i)` naming an instance ARRAY field
+' becomes `THIS.arr(i)` (same CALL_EXPR shape as `obj.arr(i)` from outside); a bare `arr` without an
+' index is left alone.
 ' S-605 / S-607 (2026-10-17): STATIC methods.
 '   * a bare call of a STATIC method of the class (or of a base class), from any member body including another static
 '     method, becomes the class-qualified call `Class.method(...)` (there is no receiver to dispatch on); it used to be an
@@ -40,6 +41,9 @@ Dim Shared gSemImplicitThisLabel As String           ' CLASS.METHOD for messages
 Dim Shared gSemImplicitThisStaticSet As String       ' STATIC method names of the class hierarchy
 Dim Shared gSemImplicitThisGlobalVars As String      ' top-level DIM / CONST names
 Dim Shared gSemImplicitThisSkipNode As Integer       ' receiver node just created for a class-qualified call: must not be rewritten again
+' S-337: per-object ARRAY field names of the class hierarchy (filled by SemImplicitThisCollectMembers). A bare
+' `vals(i)` naming one becomes `THIS.vals(i)`, the same shape as `obj.vals(i)` from outside the class.
+Dim Shared gSemImplicitThisArrayFields As String
 
 Private Function SemImplicitThisHasName(ByRef setText As String, ByRef nameText As String) As Integer
     Return IIf(InStr(setText, "|" & UCase(Trim(nameText)) & "|") > 0, 1, 0)
@@ -83,6 +87,7 @@ Private Sub SemImplicitThisCollectMembers(ByRef ps As ParseState, ByVal classNod
     fieldSet = "|"
     methodSet = "|"
     staticSet = "|"
+    gSemImplicitThisArrayFields = "|"
     Dim cur As Integer
     cur = classNode
     Dim hop As Integer
@@ -107,6 +112,7 @@ Private Sub SemImplicitThisCollectMembers(ByRef ps As ParseState, ByVal classNod
                     fc = ps.ast.nodes(fc).nextSibling
                 Loop
                 If isStatic = 0 And isArray = 0 Then SemImplicitThisAddName fieldSet, ps.ast.nodes(ch).value
+                If isStatic = 0 And isArray <> 0 Then SemImplicitThisAddName gSemImplicitThisArrayFields, ps.ast.nodes(ch).value
             ElseIf ck = "CLASS_METHOD_DECL" Then
                 If SemImplicitThisChildHasFlag(ps, ch, "CLASS_METHOD_FLAG", "STATIC") = 0 Then
                     SemImplicitThisAddName methodSet, ps.ast.nodes(ch).value
@@ -193,6 +199,14 @@ Private Sub SemImplicitThisWalk(ByRef ps As ParseState, ByVal nodeIdx As Integer
                     rewrites += 1
                 ElseIf gSemImplicitThisErr = "" Then
                     gSemImplicitThisErr = "semantic: STATIC METHOD " & gSemImplicitThisLabel & " cannot call instance method " & key & " (a static method has no object: call it on an object or make it STATIC)"
+                End If
+            ElseIf SemImplicitThisHasName(gSemImplicitThisArrayFields, key) <> 0 Then
+                ' S-337: element of an instance array field -> THIS.field(index)
+                If gSemImplicitThisStaticCtx = 0 Then
+                    SemImplicitThisQualifyCall ps, nodeIdx, "THIS"
+                    rewrites += 1
+                ElseIf SemImplicitThisHasName(gSemImplicitThisGlobalVars, key) = 0 And gSemImplicitThisErr = "" Then
+                    gSemImplicitThisErr = "semantic: STATIC METHOD " & gSemImplicitThisLabel & " cannot use instance field " & key & " (a static method has no object: pass the value as a parameter or make the method an instance method)"
                 End If
             End If
         End If

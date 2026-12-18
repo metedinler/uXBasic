@@ -2,6 +2,7 @@
 #define UXB_MIR_INTERP_TASK_FBS
 #include once "../../common/uxb_rng.fbs"
 #include once "../../common/uxb_stdin.fbs"
+#include once "../../common/uxb_console_key.fbs"   ' S-785 GETKEY / INKEY
 
 ' S-030 Faz 1B (Mete K7, 2026-09-24): canonical-MIR yorumlayicisinin gorev
 ' saglayicisi -- AST referans uygulamasinin (src/runtime/exec/exec_task_handle.fbs)
@@ -473,6 +474,41 @@ Function UXBMIRInterpExecTaskCall(instructions() As UXBMIRInstructionRecord, ByV
     If UXBMIRStep4CanonicalOpcode(ins.opcode) <> "MIR_CALL" Or ins.operandCount < 1 Then Return UXBInterpValueVoid()
     Dim callName As String = UCase(Trim(ins.operands(0)))
     Select Case callName
+    Case "INSTANCEOF"
+        ' S-547: the object's REAL class (its heap slot), walked to the root through the class table; -1 when it
+        ' is the target class or derives from it, 0 otherwise and for an empty reference or a DELETEd object (as AST).
+        handledOut = 1
+        If ins.operandCount <> 3 Then Return UXBMIRTaskError("MIR: INSTANCEOF expects object and class")
+        Dim instTarget As String = UCase(Trim(ins.operands(2)))
+        Dim instKnown As Integer = 0
+        Dim instCi As Integer
+        For instCi = 0 To ctx.oopClassCount - 1
+            If UCase(Trim(ctx.oopClassNames(instCi))) = instTarget Then instKnown = 1: Exit For
+        Next instCi
+        If instKnown = 0 Then Return UXBMIRTaskError("MIR: INSTANCEOF unknown class " & instTarget)
+        Dim instResult As UXBInterpValue = UXBInterpValueInt(0)
+        Dim instObj As UXBInterpValue = UXBMIRInterpGetOperand(st, ins.operands(1))
+        If instObj.kind = UXB_VAL_OBJECT AndAlso instObj.objectId >= 0 AndAlso instObj.objectId < ctx.heap.slotCount Then
+            If ctx.heap.slots(instObj.objectId).active <> 0 Then
+                Dim instClass As String = UCase(Trim(ctx.heap.slots(instObj.objectId).typeName))
+                Dim instHop As Integer
+                For instHop = 0 To 64
+                    If instClass = "" Then Exit For
+                    If instClass = instTarget Then instResult = UXBInterpValueInt(-1): Exit For
+                    Dim instBase As String = ""
+                    For instCi = 0 To ctx.oopClassCount - 1
+                        If UCase(Trim(ctx.oopClassNames(instCi))) = instClass Then
+                            instBase = UCase(Trim(ctx.oopClassBaseNames(instCi)))
+                            Exit For
+                        End If
+                    Next instCi
+                    If instBase = instClass Then Exit For
+                    instClass = instBase
+                Next instHop
+            End If
+        End If
+        If Trim(ins.resultName) <> "" Then UXBMIRInterpSetVar st, ins.resultName, instResult
+        Return instResult
     Case "CSRLIN", "POS"
         handledOut = 1
         Dim cursorResult As UXBInterpValue
@@ -486,7 +522,7 @@ Function UXBMIRInterpExecTaskCall(instructions() As UXBMIRInstructionRecord, ByV
     Case "TASK_SPAWN", "TASK_WAIT", "TASK_JOIN", "TASK_CANCEL", "TASK_STATUS", "TASK_RESULT", "TASK_ERROR", _
          "TASK_GROUP_CREATE", "TASK_GROUP_ADD", "TASK_GROUP_JOIN", _
          "SYNC_ENTER", "SYNC_LEAVE", "STR_SNAPSHOT", "LOCK_ENTER", "LOCK_LEAVE", "LOCK_MARK", "LOCK_RELEASE_TO", "MUTEX_NEW", _
-         "ATOMIC_LOAD", "ATOMIC_STORE", "ATOMIC_ADD", "ATOMIC_SUB", "ATOMIC_EXCHANGE", "ATOMIC_CAS", "RND", "RANDOMIZE", "CLS", "COLOR", "LOCATE", "INPUT"
+         "ATOMIC_LOAD", "ATOMIC_STORE", "ATOMIC_ADD", "ATOMIC_SUB", "ATOMIC_EXCHANGE", "ATOMIC_CAS", "RND", "RANDOMIZE", "CLS", "COLOR", "LOCATE", "INPUT", "GETKEY", "INKEY"
         handledOut = 1
     Case Else
         Return UXBInterpValueVoid()
@@ -608,6 +644,24 @@ Function UXBMIRInterpExecTaskCall(instructions() As UXBMIRInstructionRecord, ByV
             ctx.runtime.printColumnPos = gUxbConsole.col - 1
         End Select
         Return UXBInterpValueVoid()
+    Case "GETKEY", "INKEY"
+        ' S-785: debugger key queue first, then the keyboard (GETKEY waits, INKEY does not);
+        ' without a console the keys come from standard input (S-785, R2 F-021/F-022). INKEY's flags operand is evaluated.
+        If callName = "INKEY" AndAlso ins.operandCount >= 2 Then
+            Dim inkeyFlagsValue As UXBInterpValue = UXBMIRInterpGetOperand(st, ins.operands(1))
+            Dim inkeyFlags As LongInt = inkeyFlagsValue.intValue
+            If inkeyFlagsValue.kind = UXB_VAL_F64 Or inkeyFlagsValue.kind = UXB_VAL_F32 Then inkeyFlags = CLngInt(Fix(inkeyFlagsValue.floatValue))
+            If UXBInkeyFlagsError(inkeyFlags) <> "" Then Return UXBInterpValueError(UXB_INTERP_ERR_RUNTIME_SERVICE, UXBInkeyFlagsError(inkeyFlags))
+        End If
+        Dim keyCode As Integer = 0
+        If ExecDebugKeyQueuePop(keyCode) = 0 Then
+            If UXBConsoleReadKey(IIf(callName = "GETKEY", 1, 0), keyCode) = 0 AndAlso callName = "GETKEY" Then
+                Return UXBInterpValueError(UXB_INTERP_ERR_RUNTIME_SERVICE, UXB_GETKEY_NO_INPUT_TEXT)
+            End If
+        End If
+        resultValue = UXBInterpValueInt(keyCode)
+        If Trim(ins.resultName) <> "" Then UXBMIRInterpSetVar st, ins.resultName, resultValue
+        Return resultValue
     Case "INPUT"
         ' S-164: konsoldan bir satir; hedefin bildirilen tipine atama (STORE_VAR) donusturur.
         Dim inputLine As String

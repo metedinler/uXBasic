@@ -5,6 +5,86 @@ Bu dosya her oturum sonunda güncellenir (en yeni kayıt en üstte). Kurallar:
 
 ---
 
+## 2026-12-17 (akşam) — Claude: S-793/794/796/334, S-332/797/798, S-337, S-229 (kısmi), S-800, S-801, S-802 — bitti; eski AST geliştirmesi DURDU
+
+- **Aday:** `bin\uxb_claude_a15n.exe`, çalışma zamanı `build\runtime\claude_s788`. Eski adaylar a14q…a15m `build\claude1_old_derlemeler\adaylar_20261217\` altına taşındı (silinmedi).
+- **S-229 (KISMEN):** dizi alanlı kayıtlarda kopya/BYVAL/BYREF/dönüş. Ortak `SemVcArrayFieldRange` (tek boyut, sabit sınır, en çok 1025 öğe). BYREF ile `p.vals(1)` gibi sabit indeksli alan öğesi; değişken indeks açık hata. Kalan: eski AST-x64'te STRING alan öğesi BYREF (S-167-L) — **Mete'nin 2026-12-17 yönergesiyle eski motora yeni iş yapılmıyor**.
+- **S-800:** hiç yazılmamış alan öğesi JS/WASM'da sıfır değerini okur (WASM köprüsü 145, `ux_runtime_core.js` + gömülü kopya yeniden üretildi).
+- **S-801:** eski AST-x64'te F32/F64 BYREF ve alan argümanı (`X64EmitByRefArgAddress`; kullanıcı BYREF yuvası her zaman 8 bayt).
+- **S-802:** aynı adlı SUB ile değişken (`SUB A` + `DIM a`) eski AST-x64'te dizi sanılıyordu (`X64PlainCallNamesUserRoutine`).
+- **Karar kayıtları:** KARAR-BEKLIYOR olan beş kayıt (S-491, S-501, S-620, S-705, S-740) R2 D30'da zaten kararlıydı → `ONAYLI-YAPILACAK` (sahnede hazır, toplu ölçüm sonucuyla birlikte canlıya konacak).
+- **Mete (2026-12-17):** "eski AST'nin geliştirmesini yapma, AST yorumlayıcı kapatılacak; AST katmanı kalır, tüm arka uçlar MIR'den." Hangi motorun (eski AST-x64 ≈18 100 satır, dışarıya tek giriş; AST yorumlayıcı ≈24 700 satır, MIR yorumlayıcı 7 yardımcısını kullanır, 20 açık kayıt "yalnız AST'de çalışır" diyor) hangi sırayla emekli edileceği karar bekliyor. Önerim: önce eski AST-x64 (S-666 x86 yöntemi), sonra eksikler MIR'e taşınınca AST yorumlayıcı. Bu, R2 F30-01 "altı yol korunur" kararının yerine geçecek; karar gelince R2'ye ve SORUN_TAKIP'e yazılacak.
+- **Ölçüm a15n:** kv 1051/1052 (tek düşüş bilinen `AST-x64/s229_byref_metin_ogesi`, S-167-L), task_sync 112/112, task_model 192/192, cli 75/75, r2_contracts 102/102, logic 9/9, timer 48/48, program_env 97/97, compiler_consolidation 272/272, r2_* paketlerinin hepsi temiz, OOP 780/780 + 84/84 + 72/72.
+- **Sürüyor:** açık/kısmi 276 kaydın toplu yeniden ölçümü (`xtestx/toplu_olcum_20261217/` program parçaları + bağlı testler, altı yol).
+- **Tuzaklar:** `cls` ayrılmış sözcük; metin saklama yardımcısı r11'i bozar; AST yorumlayıcıda sınıf kökü başvurudur; FreeBASIC'te tanımı önce gelen işleve ikinci `Declare` "Duplicated definition" verir; eski AST-x64'te F32 BYREF yuvası 4 bayt olursa çıkışta çöker; makine yükünde kancalar zaman aşımına uğrar (yeniden dene).
+
+---
+
+## 2026-12-17 — Claude: S-547 INSTANCEOF, S-561 varsayılan parametre, S-790 `FOR i AS T`, S-553/S-437 IEEE, S-779 — bitti; yeni S-791, S-792
+
+- **Aday:** `bin\uxb_claude_a14q.exe`, çalışma zamanı `build\runtime\claude_s788` (değişmedi). Tam regresyon a14o ile koşuldu (a14q = a14o + S-437 + üç include satırı; a14q hedefli 96/96).
+- **S-547:** `INSTANCEOF(nesne, Sinif)` altı motorda (MIR yorumlayıcı, MIR-x64 vtable karşılaştırması, JS `uxb.object.instanceOf`, WASM ana makine çağrısı 98, eski AST-x64 `-1`); tür kuralı: ilk argüman nesne, ikincisi CLASS adı — değilse derleme hatası (önce AST sessizce 0 dönüyordu).
+- **S-561:** varsayılan parametre değeri. Ayrıştırıcı `PARAM_DEFAULT` düğümü; `semantic/semantic_param_defaults.fbs` eksik argümanları çağrı yerinde yazar (en baştaki anlam geçişi, sözleşmelerden önce). Kurallar kayıtta (sabit ifade, sona doğru, BYREF/dizi/aşırı yükleme/sınıf üyesi açık hata).
+- **S-790 (yeni, yapıldı):** `FOR i AS I32 = …` (R2 D30 örneği). `semantic/semantic_for_decl.fbs` döngü önüne `DIM` ekler; sayaç yordam kapsamında, aynı ad+tür paylaşılır.
+- **S-553 / S-437:** NAN/INF zaten TIP-N ile gelmişti (kayıt kapatıldı); `SQR(-1)`/`LOG(0)` AST ve MIR'de artık hata değil IEEE (`NAN`/`-INF`) — S-691 kararı genişletildi (davranış değişikliği, varsayılan).
+- **S-779:** ENVIRON/ARGC JS ve WASM'da da ölçüldü → YAPILDI.
+- **Yeni açık:** S-791 STREAM OF/YIELD üreteçleri hiç yok (D30 örneği koşmuyor) — büyük iş. S-792 `tests/run_*.bas` FreeBASIC birim testleri (74) derlenmiyor: kaynaklar bağımlılıklarını `main.bas` sırasına bırakıyor; üç include eklendi, kalanı için öneri kayıtta.
+- **Tuzak:** AST kayıt listesinde (`ast_contract_registry.fbs`) olmayan düğüm türü için `MakeNodeFromToken` hata vermeden -1 döner — yeni tür eklerken önce kaydet.
+- **Ölçüm a14o:** kv 908/908 (a14i 818 + 90 yeni: s547 18, s561 48, s790 24), task_sync 112/112, task_model 192/192, cli 75/75, r2_contracts 102/102, logic 9/9, timer 48/48, program_env 97/97, compiler_consolidation 272/272, r2_* 32 paketin hepsi temiz (r2_file_types 212/212, r2_header_policy 156/156). a14q hedefli s547/s553/s561/s790 96/96.
+- **Sıradaki:** S-791 tasarımı (durum makinesi önerisi), S-792 birim test kapısı, kalan açık kayıtlar.
+
+---
+
+## 2026-12-17 — Claude: Codex'in işleri devralındı; S-778/S-780/S-784/S-788/S-789 — bitti
+
+- **Mete (2026-12-17):** "Codex'e ait olan işleri de yap, onun pili bitti." Codex'in açık işleri (JS/WASM, R2 dil yüzeyi, RATIONAL, LIST/DICT/SET, jenerikler, S-784) artık Claude'da. Codex dönünce bu kayıttan devam etsin.
+- **Aday:** `bin\uxb_claude_a14i.exe`, çalışma zamanı `build\runtime\claude_s788`. **Yayın kuralı:** derleyici bu DLL ile birlikte gider; eski AST-x64 her programda `__uxb_rt_inkey_flags_i64`, `__uxb_rt_input_f64`/`_str` simgelerine bağlanır, `bin\` içindeki eski DLL ile bağlama düşer. Koşucularda `UXB_NATIVE_RUNTIME_DIR` her komutta verilmeli.
+- **Bitenler:** S-778 BIGINT JS (`ux.bigOp`) + WASM (ana makine hizmeti 195, metin tutamacı); S-780 ifade biçimli `CALL(DLL,…)` web hedefinde derleme anında açık ret; S-784 `result`/`option` adlı değişken kendi türünü korur (consolidation 272/272); S-788 JS/WASM node terminal sağlayıcısı (INPUT, GETKEY, INKEY, ARGC/ARGV, ENVIRON, `--run -- args`), JS hatası stderr'de, INKEY değişken bayrak çalışma anı denetimi; S-789 BIGINT'e sıradan sayı ataması (native/AST-x64 çökmesi, MIR boş baskı).
+- **Test düzeni:** `tests/r2_file_types/run_tests.py` artık `UXB_NATIVE_RUNTIME_DIR`'i ezmiyor (a14b'den beri görülen 12 AST-x64 FAIL buydu).
+- **Ölçüm a14i:** kv 818/818, task_sync 112/112, task_model 192/192, cli 75/75, r2_contracts 102/102, logic 9/9, timer 48/48, program_env 97/97, console_key 78/78, compiler_consolidation 272/272, r2_* paketlerinin hepsi temiz (r2_file_types 212/212).
+- **Sıradaki:** açık S kayıtları (S-766 başarım, S-547, S-553, S-561 …) ve R2 eksikleri.
+
+---
+
+## 2026-12-17 — Claude: S-787 (native metin/ondalık INPUT) — bitti
+
+- **Aday:** `bin\uxb_claude_a14b.exe`, çalışma zamanı `build\runtime\claude_s787` (yeni `__uxb_rt_input_f64`/`__uxb_rt_input_str`; INPUT satır tabanlı).
+- MIR `INPUT` çağrısı artık hedef türünü taşıyor (`STRING`/`F64`…) — **Codex:** JS/WASM bu türü kullanabilir; MIR yorumlayıcı davranışı değişmedi.
+- Ölçüm: console_key 44/44, kv 798/798, program_env 69/69, task_sync 112/112, task_model 192/192, cli 75/75, r2 102/102, logic 9/9, consolidation 268/272 (S-784).
+
+---
+
+## 2026-12-17 — Claude: S-785 (GETKEY/INKEY dört motor) + S-781 katalog — bitti
+
+- **Aday:** `bin\uxb_claude_a14a.exe`, çalışma zamanı `build\runtime\claude_s785` (yeni getkey/inkey; DLL değişti).
+- **S-785:** tuşlar konsoldan ya da yönlendirilmiş stdin'den; GETKEY girdi bitince `UXB_GETKEY_NO_INPUT` (F-022); INKEY durum değişkeni dört motorda; bayrak/durum derleme tanıları; eski AST-x64 GETKEY+INPUT çökmesi düzeldi. Test `tests/console_key` 40/40.
+- **S-781:** 98 kod kataloğa; tanı kodu iletideki katalog kodundan alınır.
+- **Ölçüm:** kv 798/798, program_env 69/69, task_sync 112/112, timer 48/48, cli 75/75, r2 102/102, logic 9/9, consolidation 268/272 (S-784 Codex).
+- **Codex için:** JS/WASM `GETKEY`/`INKEY` anlamı (F-021/F-022) ve `ENVIRON`/`ARGC`/`ARGV` sende; S-784 açık.
+
+---
+
+## 2026-12-17 gece — Claude: S-783 (parantez kuralı) + S-786 — bitti; S-785 açık
+
+- **Aday:** `bin\uxb_claude_a13w.exe` (çalışma zamanı yine `build\runtime\claude_s779`).
+- **S-783 (Mete kararı):** yerleşik fonksiyon argüman alsın almasın her zaman parantezle: `TIMER()`, `RND()`, `ARGC()`, `CSRLIN()`, `GETKEY()`. Parantezsiz biçim `UXB_CALL_PAREN_REQUIRED` derleme hatası (`parser_expr`, `parser_stmt_basic` RANDOMIZE, `type_infer_expr`, `semantic_step3_gate`). 11 test dosyası + kılavuz K2/K4/K5 güncellendi.
+- **S-786:** AST `PRINT sayac.ADD(2)` (ATOMIC metot ifadede) düşüyordu; `memory_exec.fbs` düzeltildi.
+- **Ölçüm (a13v/a13w):** program_env 69/69, kv 798/798, cli 75/75, r2 102/102, logic 9/9, timer_tanimi 48/48, task_model 192/192, task_sync 112/112, parenless_call 15/15, s504 4/4, consolidation 268/272 (4 = S-784 Codex).
+- **Açık:** S-785 (yorumlayıcılarda GETKEY/INKEY klavye okumuyor, MIR'de yok), S-784 (Codex), S-781 katalog taşıma, S-779 JS/WASM (Codex yanıtı bekleniyor).
+
+---
+
+## 2026-12-16 akşam — Claude: S-779 / S-781 / S-782 — bitti
+
+- **Aday:** `bin\uxb_claude_a13p.exe`; native çalışma zamanı `build\runtime\claude_s779\uxb_runtime.dll` (`UXB_NATIVE_RUNTIME_DIR` ile ver; yayımlanmadı, `bin\uxb.exe` ve `build\compiler` değişmedi).
+- **S-779:** `ENVIRON/ARGC/ARGV` dört motorda (JS/WASM Codex'e soruldu). Yorumlayıcıda `uxb run p.uxb -- argümanlar`.
+- **S-781:** tanılar stderr'de (`UXBDiagTerminalLine` = `GetStdHandle`+`WriteFile`). TUZAK: `Open Err As #n` kullanma; AST/MIR programın dosya numaralarını çalar (a13o'da kv 790/798 böyle düştü). Kalan: iletilerin kataloğa taşınması.
+- **S-782:** var olan `--stdout-out`; MIR çift yazımı düzeltildi.
+- **Testler:** `tests\program_env\run_program_env_tests.ps1 -Uxb bin\uxb_claude_a13p.exe -RuntimeDir build\runtime\claude_s779` 49/49; kv_kapanis 798/798; cli_redesign 75/75; r2_contracts 102/102; logic_bridges 9/9; compiler_consolidation 268/272 (4 düşüş = S-784, Codex'in jenerik gerilemesi).
+- **Açık/karar:** S-783 (argümansız yerleşiklerde parantez kuralı, Mete), S-784 (Codex). Eski adaylar `build\claude1_old_derlemeler\`'e taşındı.
+
+---
+
 ## 2026-12-16 — Codex: recursive RESULT TypeRef checkpoint — bildirim
 
 `RESULT OF OPTION OF I32, RESULT OF STRING, I32` nested success/error TypeRef’i

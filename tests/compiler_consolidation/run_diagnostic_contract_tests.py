@@ -22,6 +22,14 @@ def json_records(text):
     return records
 
 
+def diag_records(row):
+    """S-781 (Mete 2026-12-16): --diag-format json records are written to stderr only; stdout is the
+    program's own output channel and must carry no diagnostic record."""
+    if '"code"' in row["stdout"] and ('"message_en"' in row["stdout"] or '"severity"' in row["stdout"]):
+        raise ValueError("diagnostic record found on stdout (S-781: diagnostics belong on stderr)")
+    return json_records(row["stderr"])
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--compiler", required=True)
@@ -58,7 +66,7 @@ def main():
         for language in ("en", "tr"):
             row, case_dir, log = invoke(kind + "_" + language, kind, language)
             try:
-                records = json_records(row["stdout"])
+                records = diag_records(row)
                 row["records"] = records
                 row["pass"] = (row["exit"] != 0 and bool(records) and log.is_file()
                                and all("code" in r and "message_en" in r and "message_tr" in r
@@ -92,7 +100,7 @@ def main():
         blocked.mkdir(exist_ok=True)
         row, _, _ = invoke(option[2:] + "_failure", "success", extra=(option, blocked))
         try:
-            records = json_records(row["stdout"])
+            records = diag_records(row)
             row["records"] = records
             row["pass"] = row["exit"] == 22 and any(
                 r["code"] == "UXB_DIAGNOSTIC_LOG_WRITE_FAILED" and r.get("path") == str(blocked)
@@ -106,7 +114,7 @@ def main():
         for language in ("en", "tr"):
             row, _, _ = invoke("iff_arity_" + language, "iff_arity", language)
             try:
-                records = json_records(row["stdout"])
+                records = diag_records(row)
                 row["records"] = records
                 first = records[0]
                 row["pass"] = (row["exit"] != 0 and first["code"] == "UXB_IFF_ARGUMENT_COUNT"
@@ -125,7 +133,7 @@ def main():
         row, _, _ = invoke(option[2:] + "_parent_failure", "success",
                            extra=(option, parent_file / "child.log"))
         try:
-            records = json_records(row["stdout"])
+            records = diag_records(row)
             row["records"] = records
             row["pass"] = row["exit"] == 22 and any(
                 r["code"] == "UXB_DIAGNOSTIC_LOG_WRITE_FAILED" for r in records)
@@ -139,7 +147,7 @@ def main():
         row, _, _ = invoke("catalog_" + language, "semantic", language,
                            extra=("--error-language-file", catalog))
         try:
-            records = json_records(row["stdout"])
+            records = diag_records(row)
             row["records"] = records
             row["pass"] = row["exit"] != 0 and records[0]["message"] == wanted
         except (ValueError, KeyError, IndexError) as error:
@@ -198,7 +206,7 @@ def main():
         row, _, _ = invoke("invalid_error_limit_" + value, "success",
                            extra=("--error-limit", value))
         try:
-            records = json_records(row["stdout"])
+            records = diag_records(row)
             row["pass"] = row["exit"] == 2 and any(r["code"] == "UXB_INVALID_ERROR_LIMIT" for r in records)
         except ValueError as error:
             row["pass"] = False

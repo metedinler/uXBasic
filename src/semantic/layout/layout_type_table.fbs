@@ -14,6 +14,27 @@ Private Function EvalConstIntExpr(ByRef ps As ParseState, ByVal nodeIdx As Integ
     Case "NUMBER"
         valueOut = ValInt(n.value)
         Return 1
+    Case "IDENT"
+        ' S-796: a CONST name is a compile-time integer bound (`k(UST) AS I32`), as it already is for DIM.
+        ' Every CONST_DECL of that name must agree; a self-referencing chain stops at the depth guard.
+        Static constDepth As Integer
+        If constDepth >= 32 Then Return 0
+        Dim wantName As String = UCase(Trim(n.value))
+        If wantName = "" Then Return 0
+        Dim found As Integer = 0, foundValue As Integer = 0
+        constDepth += 1
+        For ci As Integer = 0 To ps.ast.count - 1
+            If UCase(ps.ast.nodes(ci).kind) <> "CONST_DECL" Then Continue For
+            If UCase(Trim(ps.ast.nodes(ci).value)) <> wantName Then Continue For
+            Dim cv As Integer
+            If EvalConstIntExpr(ps, ps.ast.nodes(ci).left, cv) = 0 Then constDepth -= 1: Return 0
+            If found <> 0 AndAlso cv <> foundValue Then constDepth -= 1: Return 0
+            found = 1: foundValue = cv
+        Next ci
+        constDepth -= 1
+        If found = 0 Then Return 0
+        valueOut = foundValue
+        Return 1
     Case "UNARY"
         Dim rv As Integer
         Dim unaryNode As Integer
@@ -658,6 +679,72 @@ Function TypeLayoutSizeOf(ByRef ps As ParseState, ByRef rawTypeName As String, B
 
     If ResolveTypeLayout(ps, rawTypeName, sizeOut, alignOut, errOut) = 0 Then Return 0
     Return 1
+End Function
+
+' S-794: bounds of an inline array field, from the layout table (the one authority that already
+' understands every DIM_BOUNDS spelling: `vals(3)`, `vals(1 TO 3)`, CONST bounds, several dimensions).
+' lowerOut = lower bound of the first dimension, countOut = total element count. The field is
+' searched in the type and then along its base types. Returns 0 when it is not an array field.
+Function TypeLayoutFieldArrayBounds(ByRef ps As ParseState, ByRef rawTypeName As String, ByRef fieldNameRaw As String, ByRef lowerOut As Integer, ByRef countOut As Integer) As Integer
+    lowerOut = 0: countOut = 0
+    If gTypeLayoutBuilt = 0 Then
+        If BuildTypeLayoutTable(ps) = 0 Then Return 0
+    End If
+    Dim cur As String = UCase(Trim(rawTypeName))
+    If Left(cur, 5) = "TYPE_" Then cur = Mid(cur, 6)
+    Dim wantField As String = UCase(Trim(fieldNameRaw))
+    Dim guard As Integer = 0
+    Do While cur <> "" AndAlso guard < 64
+        guard += 1
+        Dim li As Integer = FindTypeLayoutIndex(cur)
+        If li < 0 Then Return 0
+        For f As Integer = gTypeLayouts(li).firstField To gTypeLayouts(li).firstField + gTypeLayouts(li).fieldCount - 1
+            If f < 0 OrElse f >= gTypeLayoutFieldCount Then Continue For
+            If UCase(Trim(gTypeLayoutFields(f).fieldName)) <> wantField Then Continue For
+            If gTypeLayoutFields(f).isArray = 0 OrElse gTypeLayoutFields(f).dimCount <= 0 Then Return 0
+            Dim total As Integer = 1
+            For k As Integer = 0 To gTypeLayoutFields(f).dimCount - 1
+                Dim d As TypeLayoutDim = gTypeLayoutDims(gTypeLayoutFields(f).firstDim + k)
+                If k = 0 Then lowerOut = d.lowerBound
+                If d.extent <= 0 Then Return 0
+                total *= d.extent
+            Next k
+            countOut = total
+            Return 1
+        Next f
+        cur = UCase(Trim(gTypeLayouts(li).baseTypeName))
+    Loop
+    Return 0
+End Function
+
+' S-794: "(lo1,lo2,...)" -- the first element's index of an inline array field, so a layout path
+' query for that field never asks for index 0 of a `1 TO 3` field. Returns "" when not an array field.
+Function TypeLayoutFieldFirstIndexText(ByRef ps As ParseState, ByRef rawTypeName As String, ByRef fieldNameRaw As String) As String
+    If gTypeLayoutBuilt = 0 Then
+        If BuildTypeLayoutTable(ps) = 0 Then Return ""
+    End If
+    Dim cur As String = UCase(Trim(rawTypeName))
+    If Left(cur, 5) = "TYPE_" Then cur = Mid(cur, 6)
+    Dim wantField As String = UCase(Trim(fieldNameRaw))
+    Dim guard As Integer = 0
+    Do While cur <> "" AndAlso guard < 64
+        guard += 1
+        Dim li As Integer = FindTypeLayoutIndex(cur)
+        If li < 0 Then Return ""
+        For f As Integer = gTypeLayouts(li).firstField To gTypeLayouts(li).firstField + gTypeLayouts(li).fieldCount - 1
+            If f < 0 OrElse f >= gTypeLayoutFieldCount Then Continue For
+            If UCase(Trim(gTypeLayoutFields(f).fieldName)) <> wantField Then Continue For
+            If gTypeLayoutFields(f).isArray = 0 OrElse gTypeLayoutFields(f).dimCount <= 0 Then Return ""
+            Dim txt As String = "("
+            For k As Integer = 0 To gTypeLayoutFields(f).dimCount - 1
+                If k > 0 Then txt &= ","
+                txt &= LTrim(Str(gTypeLayoutDims(gTypeLayoutFields(f).firstDim + k).lowerBound))
+            Next k
+            Return txt & ")"
+        Next f
+        cur = UCase(Trim(gTypeLayouts(li).baseTypeName))
+    Loop
+    Return ""
 End Function
 
 ' S-079: the storage cell of one array element of `rawTypeName` -- the payload

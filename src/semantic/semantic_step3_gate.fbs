@@ -1,6 +1,14 @@
 #include once "../common/report_writer.fbs"
 #ifndef UXB_SEMANTIC_STEP3_GATE_FBS
 #define UXB_SEMANTIC_STEP3_GATE_FBS
+' --time-passes alt asama isareti (cli_main_bridge.fbs UXBCliR2Mark); CLI yoksa bos. semantic_pass_tail.fbs ile ayni.
+#ifndef UXB_SEM_MARK
+#ifdef UXB_HAS_CLI_R2_MARK
+#define UXB_SEM_MARK(stageName) UXBCliR2Mark(stageName)
+#else
+#define UXB_SEM_MARK(stageName)
+#endif
+#endif
 #include once "semantic_diagnostics.fbs"
 #include once "semantic_context.fbs"
 #include once "semantic_registry.fbs"
@@ -160,6 +168,59 @@ End Function
 ' S-611 (2026-10-17): a class MEMBER routine (method, constructor, destructor, operator, property accessor, interface method) owns a scope of
 ' its own, nested in the class scope (UXBStep3ScopeParentSet): its parameters and locals no longer share one scope with every other member.
 ' Must stay identical to UXBStep3InferScopeForNode (type_infer_expr.fbs), which finds the scope of a use site.
+' S-814 (2026-12-18): DEFINT/DEFLNG/DEFSNG/DEFDBL/DEFEXT/DEFSTR/DEFBYT give an undeclared name its type by
+' first letter. The implicit declaration on first assignment used to take the type of the right-hand side
+' instead (`DEFDBL D` / `d = 1` / `d = d / 3` was rejected as F64 -> I32). The DEF* statements that precede
+' the use in source order apply; a later one overrides an earlier one. Type names match the MIR DEF_TYPE
+' lowering (INTEGER/LONG = I32, SINGLE = F32, DOUBLE = F64, EXTENDED = F80, STRING, DEFBYT = I8).
+Private Function Step3DefTypeLetter(ByRef ps As ParseState, ByVal nodeIdx As Integer) As String
+    If nodeIdx < 0 OrElse nodeIdx >= ps.ast.count Then Return ""
+    Dim k As String = UCase(Trim(ps.ast.nodes(nodeIdx).kind))
+    If k <> "IDENT" AndAlso k <> "IDENTIFIER" AndAlso k <> "KEYWORD_REF" Then Return ""
+    Dim v As String = UCase(Trim(ps.ast.nodes(nodeIdx).value))
+    If Len(v) <> 1 OrElse v < "A" OrElse v > "Z" Then Return ""
+    Return v
+End Function
+
+Private Function Step3DefTypeForImplicitName(ByRef ps As ParseState, ByRef nameRaw As String, ByVal beforeNode As Integer, ByRef typeOut As String) As Integer
+    Dim c As String = UCase(Left(Trim(nameRaw), 1))
+    If c < "A" OrElse c > "Z" Then Return 0
+    Dim lastNode As Integer = beforeNode
+    If lastNode > ps.ast.count Then lastNode = ps.ast.count
+    Dim found As Integer = 0
+    Dim j As Integer
+    For j = 0 To lastNode - 1
+        If UCase(Trim(ps.ast.nodes(j).kind)) <> "DEFTYPE_STMT" Then Continue For
+        Dim tag As String = UCase(Trim(ps.ast.nodes(j).op))
+        If tag = "" Then tag = UCase(Trim(ps.ast.nodes(j).value))
+        Dim defT As String
+        Select Case tag
+        Case "DEFINT": defT = TYPE_I32
+        Case "DEFLNG": defT = TYPE_I64   ' Mete 2026-12-18: DEFLNG 64 bit
+        Case "DEFSNG": defT = TYPE_F32
+        Case "DEFDBL": defT = TYPE_F64
+        Case "DEFEXT": defT = TYPE_F80
+        Case "DEFSTR": defT = TYPE_STRING
+        Case "DEFBYT": defT = TYPE_I8
+        Case Else: Continue For
+        End Select
+        Dim r As Integer = ps.ast.nodes(j).firstChild
+        Do While r <> -1
+            Dim lo As String = Step3DefTypeLetter(ps, r)
+            Dim hi As String = lo
+            If lo = "" AndAlso UCase(Trim(ps.ast.nodes(r).kind)) = "BINARY" AndAlso Trim(ps.ast.nodes(r).op) = "-" Then
+                lo = Step3DefTypeLetter(ps, ps.ast.nodes(r).left)
+                hi = Step3DefTypeLetter(ps, ps.ast.nodes(r).right)
+            End If
+            If lo <> "" AndAlso hi <> "" AndAlso c >= lo AndAlso c <= hi Then
+                typeOut = defT
+                found = 1
+            End If
+            r = ps.ast.nodes(r).nextSibling
+        Loop
+    Next j
+    Return found
+End Function
 Private Function Step3ScopeForNode(ByRef ps As ParseState, ByVal nodeIdx As Integer) As Integer
     Dim p As Integer = nodeIdx
     Do While p >= 0 And p < ps.ast.count
@@ -1019,12 +1080,17 @@ Private Function Step3BindDeclarations(ByRef ps As ParseState, ByRef errText As 
                         existingAssignSymbol = UXBStep3SymbolFindExact(lhsName, "", assignScope)
                         inferredAssignType = TYPE_OBJECT
                         If existingAssignSymbol = -1 Then
-                            Dim rhsNode As Integer
-                            rhsNode = Step3ChildAt(ps, i, 1)
-                            If rhsNode = -1 Then rhsNode = ps.ast.nodes(i).right
-                            If rhsNode <> -1 Then
-                                Dim inferErr As String
-                                If UXBStep3InferExprType(ps, rhsNode, inferredAssignType, inferErr) = 0 Then inferredAssignType = TYPE_OBJECT
+                            Dim defImplicitType As String
+                            If Step3DefTypeForImplicitName(ps, lhsName, i, defImplicitType) <> 0 Then
+                                inferredAssignType = defImplicitType
+                            Else
+                                Dim rhsNode As Integer
+                                rhsNode = Step3ChildAt(ps, i, 1)
+                                If rhsNode = -1 Then rhsNode = ps.ast.nodes(i).right
+                                If rhsNode <> -1 Then
+                                    Dim inferErr As String
+                                    If UXBStep3InferExprType(ps, rhsNode, inferredAssignType, inferErr) = 0 Then inferredAssignType = TYPE_OBJECT
+                                End If
                             End If
                             If UXBStep3DeclareVariable(lhsName, inferredAssignType, 0, "", errText) = -1 Then Return 0
                         Else
@@ -1289,6 +1355,11 @@ Private Function Step3ValidateStatements(ByRef ps As ParseState, ByRef errText A
                                         If Step3ContainingRoutineHasFormalParam(ps, i, symName) = 0 Then
                                             If Step3ImplicitClassFieldExists(ps, exprIdx, symName) = 0 Then
                                                 If Step3HasConstDeclAnyScopeFix6(ps, symName) = 0 Then
+                                                    ' S-783: a built-in written without its parentheses (PRINT GETKEY)
+                                                    Dim bareRet3 As String, bareArgs3 As String, bareTarget3 As String
+                                                    If UXBBuiltinTypeRegistryReturnType(symNameUpper, bareRet3, bareArgs3, bareTarget3) <> 0 Then
+                                                        Return UXBSemanticFail(SEM_E_UNKNOWN_SYMBOL, "UXB_CALL_PAREN_REQUIRED: " & symNameUpper & " is a built-in function and needs parentheses; use " & symNameUpper & "()", errText)
+                                                    End If
                                                     Return UXBSemanticFail(SEM_E_UNKNOWN_SYMBOL, "unknown symbol: " & symName, errText)
                                                 End If
                                             End If
@@ -1574,7 +1645,7 @@ Private Function Step3ValidateDimInitializers(ByRef ps As ParseState, ByRef errT
         ' Class assignment is nominal and directional; the generic coercion
         ' table deliberately does not encode inheritance/interface relations.
         If SemHasClassName(ps, actualType) <> 0 Then
-            If SemHasClassName(ps, declaredType) <> 0 Or SemFindInterfaceNode(ps, declaredType) <> -1 Or declaredType = "OBJECT" Then
+            If SemHasClassName(ps, declaredType) <> 0 Or SemFindInterfaceNode(ps, declaredType) <> -1 Or declaredType = "OBJECT" Or declaredType = "TYPE_OBJECT" Then
                 If SemCanAssignClassType(ps, declaredType, actualType) = 0 Then
                     errText = "type: DIM initializer cannot convert " & actualType & " to " & declaredType
                     failureNodeOut = initExpr
@@ -1908,6 +1979,96 @@ Private Function Step3ValidateEachBindings(ByRef ps As ParseState, ByRef errText
     Return 1
 End Function
 
+' S-232 (2026-12-18): PRIVATE and PROTECTED class fields were never checked -- `k.gizli = 5` compiled and ran
+' on every engine. A member access `obj.field` is checked against the section the field is declared in (the
+' CLASS_ACCESS child of its CLASS_FIELD, searched up the EXTENDS chain): PRIVATE only inside the declaring
+' class's own members, PROTECTED inside the declaring class and its subclasses. Access is per class (another
+' instance of the same class may be used), as in C++/Java/FreeBASIC. THIS/ME/SUPER receivers are inside a member.
+Private Function Step3AccessFindClassNode(ByRef ps As ParseState, ByRef classNameRaw As String) As Integer
+    Dim cn As String = UCase(Trim(classNameRaw))
+    If Left(cn, 5) = "TYPE_" Then cn = Mid(cn, 6)
+    If cn = "" Then Return -1
+    Dim i As Integer
+    For i = 0 To ps.ast.count - 1
+        If UCase(Trim(ps.ast.nodes(i).kind)) = "CLASS_STMT" AndAlso UCase(Trim(ps.ast.nodes(i).value)) = cn Then Return i
+    Next i
+    Return -1
+End Function
+
+Private Function Step3ValidateMemberAccess(ByRef ps As ParseState, ByRef errText As String, ByRef failureNodeOut As Integer) As Integer
+    Dim f As Integer
+    For f = 0 To ps.ast.count - 1
+        If UCase(Trim(ps.ast.nodes(f).kind)) <> "FIELD_EXPR" Then Continue For
+        Dim objNode As Integer = ps.ast.nodes(f).left
+        If objNode < 0 OrElse objNode >= ps.ast.count Then Continue For
+        Dim objKind As String = UCase(Trim(ps.ast.nodes(objNode).kind))
+        If objKind = "IDENT" OrElse objKind = "IDENTIFIER" OrElse objKind = "KEYWORD_REF" Then
+            Dim recv As String = UCase(Trim(ps.ast.nodes(objNode).value))
+            If recv = "THIS" OrElse recv = "ME" OrElse recv = "SUPER" Then Continue For
+        End If
+        Dim member As String = UCase(Trim(ps.ast.nodes(f).value))
+        If member = "" Then Continue For
+        Dim objType As String, objErr As String
+        If UXBStep3InferExprType(ps, objNode, objType, objErr) = 0 Then Continue For
+        Dim classNode As Integer = Step3AccessFindClassNode(ps, objType)
+        If classNode < 0 Then Continue For
+
+        Dim accessText As String = ""
+        Dim declClass As String = ""
+        Dim guard As Integer = 0
+        Do While classNode >= 0 AndAlso guard < 64 AndAlso declClass = ""
+            guard += 1
+            Dim ch As Integer = ps.ast.nodes(classNode).firstChild
+            Dim baseName As String = ""
+            Do While ch <> -1
+                Dim chKind As String = UCase(Trim(ps.ast.nodes(ch).kind))
+                If chKind = "CLASS_FIELD" AndAlso UCase(Trim(ps.ast.nodes(ch).value)) = member Then
+                    declClass = UCase(Trim(ps.ast.nodes(classNode).value))
+                    accessText = "PUBLIC"
+                    Dim ac As Integer = ps.ast.nodes(ch).firstChild
+                    Do While ac <> -1
+                        If UCase(Trim(ps.ast.nodes(ac).kind)) = "CLASS_ACCESS" Then accessText = UCase(Trim(ps.ast.nodes(ac).value))
+                        ac = ps.ast.nodes(ac).nextSibling
+                    Loop
+                    Exit Do
+                ElseIf chKind = "CLASS_BASE_REF" Then
+                    baseName = ps.ast.nodes(ch).value
+                End If
+                ch = ps.ast.nodes(ch).nextSibling
+            Loop
+            If declClass = "" Then classNode = Step3AccessFindClassNode(ps, baseName)
+        Loop
+        If declClass = "" Then Continue For
+        If accessText <> "PRIVATE" AndAlso accessText <> "PROTECTED" Then Continue For
+
+        Dim encClass As String = ""
+        Dim up As Integer = ps.ast.nodes(f).parent
+        Dim upGuard As Integer = 0
+        Do While up >= 0 AndAlso up < ps.ast.count AndAlso upGuard < 100000
+            upGuard += 1
+            If UCase(Trim(ps.ast.nodes(up).kind)) = "CLASS_STMT" Then encClass = UCase(Trim(ps.ast.nodes(up).value)): Exit Do
+            up = ps.ast.nodes(up).parent
+        Loop
+
+        Dim allowed As Integer = 0
+        If accessText = "PRIVATE" Then
+            If encClass = declClass Then allowed = 1
+        ElseIf encClass <> "" Then
+            If SemClassIsOrDerivedFrom(ps, encClass, declClass) <> 0 Then allowed = 1
+        End If
+        If allowed = 0 Then
+            If accessText = "PRIVATE" Then
+                errText = "type: UXB_ACCESS_DENIED: PRIVATE field " & declClass & "." & member & " can only be used inside class " & declClass
+            Else
+                errText = "type: UXB_ACCESS_DENIED: PROTECTED field " & declClass & "." & member & " can only be used inside class " & declClass & " and its subclasses"
+            End If
+            failureNodeOut = f
+            Return 0
+        End If
+    Next f
+    Return 1
+End Function
+
 Private Function Step3ValidateAssignments(ByRef ps As ParseState, ByRef errText As String, ByRef failureNodeOut As Integer) As Integer
     failureNodeOut = -1
     Dim i As Integer
@@ -2019,7 +2180,7 @@ Private Function Step3ValidateAssignments(ByRef ps As ParseState, ByRef errText 
                     Dim classAssignmentHandled As Integer
                     classAssignmentHandled = 0
                     If SemHasClassName(ps, UCase(Trim(rt))) <> 0 Then
-                        If SemHasClassName(ps, UCase(Trim(lt))) <> 0 Or SemFindInterfaceNode(ps, UCase(Trim(lt))) <> -1 Or UCase(Trim(lt)) = "OBJECT" Then
+                        If SemHasClassName(ps, UCase(Trim(lt))) <> 0 Or SemFindInterfaceNode(ps, UCase(Trim(lt))) <> -1 Or UCase(Trim(lt)) = "OBJECT" Or UCase(Trim(lt)) = "TYPE_OBJECT" Then
                             If SemCanAssignClassType(ps, UCase(Trim(lt)), UCase(Trim(rt))) = 0 Then
                                 errText = "type: assignment cannot convert " & rt & " to " & lt
                                 failureNodeOut = i
@@ -2524,8 +2685,11 @@ Function SemStep3SemanticTypeLayoutGate(ByRef ps As ParseState, ByRef errText As
     ' gate used to reject every declaration before lowering could preserve the
     ' pointee stride. Keep unsupported operations fail-closed at their
     ' operation-specific gates instead of rejecting the type itself.
+    UXB_SEM_MARK(".t1_tip_kayit")
     If Step3BindDeclarations(ps, errText) = 0 Then Return 0
+    UXB_SEM_MARK(".t2_bildirim")
     If Step3ValidateExpressions(ps, errText, diagnostic) = 0 Then Return 0
+    UXB_SEM_MARK(".t3_ifade")
     If Step3ValidateStatements(ps, errText) = 0 Then Return 0
     If Step3ValidateUnlabeledDataReadCapacity(ps, errText) = 0 Then Return 0
     Dim typeFailureNode As Integer = -1
@@ -2533,8 +2697,15 @@ Function SemStep3SemanticTypeLayoutGate(ByRef ps As ParseState, ByRef errText As
         Step3SetTypeFailureDiagnostic diagnostic, errText, typeFailureNode
         Return 0
     End If
+    UXB_SEM_MARK(".t4_deyim_dim")
     typeFailureNode = -1
     If Step3ValidateAssignments(ps, errText, typeFailureNode) = 0 Then
+        Step3SetTypeFailureDiagnostic diagnostic, errText, typeFailureNode
+        Return 0
+    End If
+    UXB_SEM_MARK(".t5_atama")
+    typeFailureNode = -1
+    If Step3ValidateMemberAccess(ps, errText, typeFailureNode) = 0 Then
         Step3SetTypeFailureDiagnostic diagnostic, errText, typeFailureNode
         Return 0
     End If
@@ -2543,9 +2714,11 @@ Function SemStep3SemanticTypeLayoutGate(ByRef ps As ParseState, ByRef errText As
     If Step3ValidateInterfaceArguments(ps, errText) = 0 Then Return 0
     If Step3ValidateGenericCollectionBuiltins(ps, errText) = 0 Then Return 0
     If Step3ValidateFFI(ps, errText) = 0 Then Return 0
+    UXB_SEM_MARK(".t6_cagri")
     If Step3ValidateTypeLeak(ps, errText) = 0 Then Return 0
     If Step3ValidateLayoutCoverage(ps, errText) = 0 Then Return 0
     If Step3ValidateTargetCoverage(ps, errText) = 0 Then Return 0
+    UXB_SEM_MARK(".t7_kapsam")
 
     Dim step5 As UXBSemanticStep5Result
     Dim step5Gate As UXBSemanticStep5GateResult

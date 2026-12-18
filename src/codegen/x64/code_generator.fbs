@@ -91,6 +91,7 @@ Declare Function X64FloatKindToExtFpTypeName(ByVal kind As Integer) As String
 Declare Function X64IsExtFpKind(ByVal kind As Integer) As Integer
 Declare Function X64EmitAddrOfFieldExpr(ByRef ps As ParseState, ByVal fieldNode As Integer, ByRef cg As X64CodegenContext, ByRef fieldTypeOut As String, ByRef fieldSizeOut As Integer, ByRef errText As String) As Integer
 ' S-095: defined in stmt_emitters/x64_codegen_stmt_field_addr.fbs (compiled later); X64EmitExprToXmm0As needs it.
+Declare Function X64ResolveFieldInfo(ByRef ps As ParseState, ByVal fieldNode As Integer, ByRef cg As X64CodegenContext, ByRef rootNameOut As String, ByRef pathTextOut As String, ByRef rootNodeOut As Integer, ByRef rootTypeOut As String, ByRef fieldOffsetOut As Integer, ByRef fieldTypeOut As String, ByRef fieldSizeOut As Integer, ByRef errText As String) As Integer
 Declare Function X64EmitLoadFieldExpr(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef cg As X64CodegenContext, ByRef errText As String) As Integer
 ' S-130: INCDEC on a field target (x64_codegen_runtime_emit_helpers.fbs) stores the new value back.
 Declare Function X64EmitStoreFieldExpr(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef cg As X64CodegenContext, ByRef errText As String) As Integer
@@ -796,10 +797,16 @@ Private Function X64EmitLoadFloatVarToXmm0As(ByRef ps As ParseState, ByRef cg As
 
     If cg.currentRoutineLabel <> "" Then
         If X64TryFindLocalInfo(cg, varName, localOffset, slotCount) <> 0 Then
+            ' S-801: a user BYREF float parameter's slot holds the caller's storage address.
+            Dim loadRef As String = X64FormatRbpRef(localOffset)
+            If X64LocalIsByRef(cg, varName) <> 0 Then
+                X64EmitText cg, "    mov r10, qword " & loadRef
+                loadRef = "[r10]"
+            End If
             If kind = UXF_F32 Then
-                X64EmitText cg, "    movss xmm0, " & X64FormatRbpRef(localOffset)
+                X64EmitText cg, "    movss xmm0, " & IIf(loadRef = "[r10]", "dword [r10]", loadRef)
             Else
-                X64EmitText cg, "    movsd xmm0, " & X64FormatRbpRef(localOffset)
+                X64EmitText cg, "    movsd xmm0, " & IIf(loadRef = "[r10]", "qword [r10]", loadRef)
             End If
             Return 1
         End If
@@ -834,6 +841,12 @@ Private Function X64EmitStoreXmm0ToFloatVarAs(ByRef cg As X64CodegenContext, ByR
 
     If cg.currentRoutineLabel <> "" Then
         If X64TryFindLocalInfo(cg, varName, localOffset, slotCount) <> 0 Then
+            ' S-801: store through the caller's address for a user BYREF float parameter.
+            If X64LocalIsByRef(cg, varName) <> 0 Then
+                X64EmitText cg, "    mov r10, qword " & X64FormatRbpRef(localOffset)
+                X64EmitText cg, IIf(kind = UXF_F32, "    movss dword [r10], xmm0", "    movsd qword [r10], xmm0")
+                Return 1
+            End If
             If kind = UXF_F32 Then
                 X64EmitText cg, "    movss " & X64FormatRbpRef(localOffset) & ", xmm0"
             Else
@@ -1500,6 +1513,24 @@ Private Function X64EmitExprToXmm0As(ByRef ps As ParseState, ByVal nodeIdx As In
         End If
         Return 1
     Case "CALL_EXPR"
+        ' S-798: an inline TYPE field array element (`k.f(i)`) is a dotted CALL_EXPR. Like the S-095
+        ' FIELD_EXPR case above, a float element is loaded straight into xmm0 by X64EmitLoadFieldExpr.
+        If InStr(Trim(ps.ast.nodes(nodeIdx).value), ".") > 1 Then
+            Dim inlineXmmKind As Integer = X64InferFloatKindOfExpr(ps, nodeIdx, cg)
+            If inlineXmmKind = UXF_F32 Or inlineXmmKind = UXF_F64 Then
+                Dim ilRoot As String, ilPath As String, ilRootNode As Integer, ilRootType As String
+                Dim ilOffset As Integer, ilType As String, ilSize As Integer, ilErr As String
+                If X64ResolveFieldInfo(ps, nodeIdx, cg, ilRoot, ilPath, ilRootNode, ilRootType, ilOffset, ilType, ilSize, ilErr) <> 0 Then
+                    If X64EmitLoadFieldExpr(ps, nodeIdx, cg, errText) = 0 Then Return 0
+                    If inlineXmmKind = UXF_F32 And targetKind = UXF_F64 Then
+                        X64EmitText cg, "    cvtss2sd xmm0, xmm0"
+                    ElseIf inlineXmmKind = UXF_F64 And targetKind = UXF_F32 Then
+                        X64EmitText cg, "    cvtsd2ss xmm0, xmm0"
+                    End If
+                    Return 1
+                End If
+            End If
+        End If
         Dim indexedBaseName As String
         Dim indexedExpr As Integer
         If X64TryExtractIndexedTarget(ps, nodeIdx, indexedBaseName, indexedExpr) <> 0 Then
@@ -2380,6 +2411,10 @@ Private Function X64BuiltinCallSymbol(ByRef callName As String) As String
     Select Case X64Upper(Trim(callName))
     Case "CSRLIN": Return "__uxb_rt_csrlin"
     Case "POS": Return "__uxb_rt_pos"
+    ' S-779: shared native runtime (native/uxb_runtime/uxb_runtime_mir.cpp), same as MIR-x64.
+    Case "ENVIRON": Return "__uxb_rt_environ"
+    Case "ARGC": Return "__uxb_rt_argc"
+    Case "ARGV": Return "__uxb_rt_argv"
     Case "INKEY"
         Return "__uxb_builtin_inkey"
     Case "GETKEY"
@@ -3418,7 +3453,7 @@ Private Function X64ExprReturnsString(ByRef ps As ParseState, ByVal nodeIdx As I
         Dim callName As String
         callName = X64Upper(Trim(ps.ast.nodes(nodeIdx).value))
         Select Case callName
-        Case "STR", "CHR", "UCASE", "LCASE", "LTRIM", "RTRIM", "SPACE", "STRING", "MID", "PEEKS"
+        Case "STR", "CHR", "UCASE", "LCASE", "LTRIM", "RTRIM", "SPACE", "STRING", "MID", "PEEKS", "ENVIRON", "ARGV"
             Return 1
         End Select
     End Select
@@ -5584,7 +5619,7 @@ Private Function X64EmitRuntimeInstanceOfSupport(ByRef ps As ParseState, ByVal r
     X64EmitText cg, "    mov rax, [r9 + rax*8]"
     X64EmitText cg, "    jmp .uxb_inst_chain"
     X64EmitText cg, ".uxb_inst_true:"
-    X64EmitText cg, "    mov rax, 1"
+    X64EmitText cg, "    mov rax, -1"   ' S-547: uXBasic TRUE is -1, as on every other engine
     X64EmitText cg, "    ret"
     X64EmitText cg, ".uxb_inst_false:"
     X64EmitText cg, "    xor rax, rax"
@@ -5886,10 +5921,17 @@ Private Function X64EmitProgram(ByRef ps As ParseState, ByVal nodeIdx As Integer
     X64EmitText cg, "extern __uxb_rt_cls"
     X64EmitText cg, "extern __uxb_rt_csrlin"
     X64EmitText cg, "extern __uxb_rt_pos"
+    X64EmitText cg, "extern __uxb_rt_environ"   ' S-779
+    X64EmitText cg, "extern __uxb_rt_argc"
+    X64EmitText cg, "extern __uxb_rt_argv"
     X64EmitText cg, "extern __uxb_rt_locate"
     X64EmitText cg, "extern __uxb_rt_color"
     X64EmitText cg, "extern __uxb_rt_getkey_i64"
     X64EmitText cg, "extern __uxb_rt_inkey_i64"
+    X64EmitText cg, "extern __uxb_rt_inkey_flags_i64"
+    X64EmitText cg, "extern __uxb_rt_input_i64"
+    X64EmitText cg, "extern __uxb_rt_input_f64"
+    X64EmitText cg, "extern __uxb_rt_input_str"
     X64EmitText cg, "extern __uxb_rt_instr"
     X64EmitText cg, "extern __uxb_rt_lcase"
     X64EmitText cg, "extern __uxb_rt_ucase"
@@ -6357,7 +6399,12 @@ Private Function X64EmitDimStmt(ByRef ps As ParseState, ByVal nodeIdx As Integer
                 If X64FindDeclaredTypeName(ps, declName, declType) <> 0 Then
                     Dim initFloatKind As Integer
                     initFloatKind = X64TypeToFloatKind(declType)
-                    If initFloatKind = UXF_F32 Or initFloatKind = UXF_F64 Then
+                    Dim initBigKind As String
+                    If X64BigNeedsPlainConversion(ps, initExpr, declType, cg, initBigKind) <> 0 Then
+                        ' S-789: `DIM d AS BIGINT = 41` stores the big value, not the raw integer.
+                        If X64EmitBigFromPlainExprToRax(ps, initExpr, initBigKind, cg, errText) = 0 Then Return 0
+                        X64EmitStoreVar cg, declName
+                    ElseIf initFloatKind = UXF_F32 Or initFloatKind = UXF_F64 Then
                         If X64EmitExprToXmm0As(ps, initExpr, cg, initFloatKind, errText) = 0 Then Return 0
                         ' Keep the declaration width at the store boundary.  The
                         ' old helper always stored as F64, so a literal F32 was
@@ -6462,6 +6509,17 @@ Private Function X64EmitDimStmt(ByRef ps As ParseState, ByVal nodeIdx As Integer
             X64EmitStoreVar cg, declName
         End If
 
+        If X64BigKindOfTypeName(declTypeName) <> "" And hasInitExpr = 0 And hasBounds = 0 Then
+            ' S-789: an unassigned big-number variable is the big value 0 (it was a null text pointer, so
+            ' `DIM z AS BIGINT : PRINT z + 1` stopped with "BIGI operation failed").
+            Dim zeroBigKind As String = X64BigKindOfTypeName(declTypeName)
+            X64EmitText cg, "    lea rdx, [rel " & X64CreateCStringConstant(cg, "0", "big_zero") & "]"
+            X64EmitText cg, "    xor r8d, r8d"
+            X64EmitText cg, "    lea rcx, [rel " & X64CreateCStringConstant(cg, zeroBigKind, "big_kind") & "]"
+            X64EmitCall0 cg, "__uxb_rt_biginit_text"
+            X64BigEmitFailUnless cg, "test rax, rax", "jnz", "BIGINIT rejected value for " & zeroBigKind
+            X64EmitStoreVar cg, declName
+        End If
         If X64Upper(declTypeName) = "LIST" And hasInitExpr = 0 And hasBounds = 0 Then
             X64EmitCall0 cg, "__uxb_rt_list_new"
             X64EmitStoreVar cg, declName
@@ -8521,6 +8579,43 @@ Private Function X64EmitBuiltinCall(ByRef ps As ParseState, ByVal nodeIdx As Int
         Return 1
     End If
 
+    If X64Upper(Trim(builtinName)) = "INKEY" AndAlso argCount = 2 Then
+        ' S-785 / R2 F-021: INKEY(flags, state) -- key in rax, state variable = 1 when a key came, else 0
+        ' (the same meaning as the AST interpreter and the shared MIR lowering).
+        handledOut = 1
+        Dim inkeyStateNode As Integer = X64ChildAt(ps, nodeIdx, 1)
+        If inkeyStateNode = -1 OrElse X64Upper(ps.ast.nodes(inkeyStateNode).kind) <> "IDENT" Then
+            errText = "x64-codegen: INKEY state target must be variable"
+            Return 0
+        End If
+        If X64EmitExprToRax(ps, X64ChildAt(ps, nodeIdx, 0), cg, errText) = 0 Then Return 0
+        ' S-788: the runtime refuses flags other than 0/1 (R2 F-022), then reads without waiting.
+        X64EmitText cg, "    mov rcx, rax"
+        X64EmitCall0 cg, "__uxb_rt_inkey_flags_i64"
+        X64EmitText cg, "    push rax"
+        X64EmitText cg, "    push rax"
+        If X64EmitAddrOfVar(cg, ps.ast.nodes(inkeyStateNode).value, errText) = 0 Then Return 0
+        X64EmitText cg, "    mov rcx, rax"
+        X64EmitText cg, "    pop rax"
+        X64EmitText cg, "    pop rax"
+        X64EmitText cg, "    xor edx, edx"
+        X64EmitText cg, "    test rax, rax"
+        X64EmitText cg, "    setne dl"
+        Dim inkeyStateType As String = ""
+        X64FindDeclaredTypeName ps, ps.ast.nodes(inkeyStateNode).value, inkeyStateType
+        Select Case X64Upper(Trim(inkeyStateType))
+        Case "I64", "U64"
+            X64EmitText cg, "    mov qword [rcx], rdx"
+        Case "I16", "U16"
+            X64EmitText cg, "    mov word [rcx], dx"
+        Case "I8", "U8"
+            X64EmitText cg, "    mov byte [rcx], dl"
+        Case Else
+            X64EmitText cg, "    mov dword [rcx], edx"
+        End Select
+        Return 1
+    End If
+
     Dim builtinSymbol As String
     builtinSymbol = X64BuiltinCallSymbol(builtinName)
     If builtinSymbol = "" Then Return 1
@@ -8793,6 +8888,29 @@ Private Function X64EmitRoutineArgToRax(ByRef ps As ParseState, ByVal argNode As
     Return X64SyncEmitArgument(ps, argNode, cg, 0, errText, textOffset)
 End Function
 
+' S-167-L / S-229: rax = the storage address of a user BYREF argument. A plain variable (a BYREF local forwards its
+' own incoming address), a TYPE field (`t.x`, `t.ic.x`) or an inline array field element (`t.vals(1)`, `t.k(i).x`).
+' The callee reads and writes through the address with the parameter's own width, so a field of another width is an
+' explicit error rather than a partial or overlapping write.
+Private Function X64EmitByRefArgAddress(ByRef ps As ParseState, ByVal argNode As Integer, ByRef cg As X64CodegenContext, ByRef paramType As String, ByRef errText As String) As Integer
+    Dim argKind As String = X64Upper(Trim(ps.ast.nodes(argNode).kind))
+    If argKind = "IDENT" Or argKind = "IDENTIFIER" Then Return X64EmitAddrOfVar(cg, Trim(ps.ast.nodes(argNode).value), errText)
+    Dim isField As Integer = 0
+    If argKind = "FIELD_EXPR" Then isField = 1
+    If argKind = "CALL_EXPR" AndAlso InStr(Trim(ps.ast.nodes(argNode).value), ".") > 1 Then isField = 1
+    If isField = 0 Then
+        errText = "legacy AST-x64: BYREF argumani duz degisken, alan ya da alan dizisi ogesi olmali (dizi ogesi S-167-L kalan kisim; MIR tabanli native x64 destekler: `uxb bld` varsayilan motoru) -- satir " & LTrim(Str(ps.ast.nodes(argNode).lineNo))
+        Return 0
+    End If
+    Dim fieldType As String, fieldSize As Integer
+    If X64EmitAddrOfFieldExpr(ps, argNode, cg, fieldType, fieldSize, errText) = 0 Then Return 0
+    If fieldSize <> X64ByRefValueBytes(paramType) Then
+        errText = "legacy AST-x64: BYREF alan argumaninin genisligi parametreyle ayni olmali (" & LTrim(Str(fieldSize)) & " bayt alan, " & Trim(paramType) & " parametre) -- satir " & LTrim(Str(ps.ast.nodes(argNode).lineNo))
+        Return 0
+    End If
+    Return 1
+End Function
+
 Private Function X64EmitRoutineCallRaw(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef cg As X64CodegenContext, ByRef calleeName As String, ByVal argCount As Integer, ByVal methodPrependReceiver As Integer, ByRef methodReceiverOwner As String, ByRef methodReceiverType As String, ByRef methodName As String, ByVal methodVirtualSlot As Integer, ByVal methodReceiverNodeIdx As Integer, ByRef errText As String, ByVal argNodeOffset As Integer) As Integer
     Dim expectedArgCount As Integer
     Dim calleeIsFunction As Integer
@@ -8885,7 +9003,11 @@ Private Function X64EmitRoutineCallRaw(ByRef ps As ParseState, ByVal nodeIdx As 
         If dstIndex < 4 Then
             Dim spillOffset As Integer
             spillOffset = 32 + (stackArgCount * 8) + (dstIndex * 8)
-            If argFloatKind = UXF_F32 Or argFloatKind = UXF_F64 Then
+            If X64RoutineParamByRefKind(ps, calleeName, dstIndex) = 1 Then
+                ' S-801: user BYREF (float included) passes the storage address in an integer register.
+                If X64EmitByRefArgAddress(ps, argNode, cg, argType, errText) = 0 Then Return 0
+                X64EmitText cg, "    mov [rsp + " & X64ToStr(spillOffset) & "], rax"
+            ElseIf argFloatKind = UXF_F32 Or argFloatKind = UXF_F64 Then
                 If X64SyncEmitArgument(ps, argNode, cg, argFloatKind, errText) = 0 Then Return 0
                 X64EmitText cg, "    mov qword [rsp + " & X64ToStr(spillOffset) & "], 0"
                 If argFloatKind = UXF_F32 Then
@@ -8894,22 +9016,17 @@ Private Function X64EmitRoutineCallRaw(ByRef ps As ParseState, ByVal nodeIdx As 
                     X64EmitText cg, "    movsd [rsp + " & X64ToStr(spillOffset) & "], xmm0"
                 End If
             Else
-                Dim byRefKind As Integer = X64RoutineParamByRefKind(ps, calleeName, dstIndex)
-                If byRefKind = 1 Then
-                    If X64Upper(ps.ast.nodes(argNode).kind) <> "IDENT" AndAlso X64Upper(ps.ast.nodes(argNode).kind) <> "IDENTIFIER" Then
-                        errText = "legacy AST-x64: BYREF argumani duz degisken olmali -- satir " & LTrim(Str(ps.ast.nodes(argNode).lineNo))
-                        Return 0
-                    End If
-                    If X64EmitAddrOfVar(cg, Trim(ps.ast.nodes(argNode).value), errText) = 0 Then Return 0
-                Else
-                    If X64EmitRoutineArgToRax(ps, argNode, cg, argType, errText, arrayDescOffset(i)) = 0 Then Return 0
-                End If
+                If X64EmitRoutineArgToRax(ps, argNode, cg, argType, errText, arrayDescOffset(i)) = 0 Then Return 0
                 X64EmitText cg, "    mov [rsp + " & X64ToStr(spillOffset) & "], rax"
             End If
         Else
             Dim stackOffset As Integer
             stackOffset = 32 + ((dstIndex - 4) * 8)
-            If argFloatKind = UXF_F32 Or argFloatKind = UXF_F64 Then
+            If X64RoutineParamByRefKind(ps, calleeName, dstIndex) = 1 Then
+                ' S-801: user BYREF (float included) passes the storage address.
+                If X64EmitByRefArgAddress(ps, argNode, cg, argType, errText) = 0 Then Return 0
+                X64EmitText cg, "    mov [rsp + " & X64ToStr(stackOffset) & "], rax"
+            ElseIf argFloatKind = UXF_F32 Or argFloatKind = UXF_F64 Then
                 If X64SyncEmitArgument(ps, argNode, cg, argFloatKind, errText) = 0 Then Return 0
                 X64EmitText cg, "    mov qword [rsp + " & X64ToStr(stackOffset) & "], 0"
                 If argFloatKind = UXF_F32 Then
@@ -8918,16 +9035,7 @@ Private Function X64EmitRoutineCallRaw(ByRef ps As ParseState, ByVal nodeIdx As 
                     X64EmitText cg, "    movsd [rsp + " & X64ToStr(stackOffset) & "], xmm0"
                 End If
             Else
-                Dim byRefKindStack As Integer = X64RoutineParamByRefKind(ps, calleeName, dstIndex)
-                If byRefKindStack = 1 Then
-                    If X64Upper(ps.ast.nodes(argNode).kind) <> "IDENT" AndAlso X64Upper(ps.ast.nodes(argNode).kind) <> "IDENTIFIER" Then
-                        errText = "legacy AST-x64: BYREF argumani duz degisken olmali -- satir " & LTrim(Str(ps.ast.nodes(argNode).lineNo))
-                        Return 0
-                    End If
-                    If X64EmitAddrOfVar(cg, Trim(ps.ast.nodes(argNode).value), errText) = 0 Then Return 0
-                Else
-                    If X64EmitRoutineArgToRax(ps, argNode, cg, argType, errText, arrayDescOffset(i)) = 0 Then Return 0
-                End If
+                If X64EmitRoutineArgToRax(ps, argNode, cg, argType, errText, arrayDescOffset(i)) = 0 Then Return 0
                 X64EmitText cg, "    mov [rsp + " & X64ToStr(stackOffset) & "], rax"
             End If
         End If
@@ -8941,6 +9049,7 @@ Private Function X64EmitRoutineCallRaw(ByRef ps As ParseState, ByVal nodeIdx As 
         loadParamType = ""
         loadFloatKind = 0
         If X64TryGetRoutineParamType(cg, calleeName, i, loadParamType) <> 0 Then loadFloatKind = X64TypeToFloatKind(loadParamType)
+        If X64RoutineParamByRefKind(ps, calleeName, i) = 1 Then loadFloatKind = 0   ' S-801: an address, not a float value
         If loadFloatKind = UXF_F32 Then
             X64EmitText cg, "    movss " & xmmRegOrder(i) & ", [rsp + " & X64ToStr(loadOffset) & "]"
         ElseIf loadFloatKind = UXF_F64 Then
@@ -9139,6 +9248,8 @@ Private Function X64EmitByRefWriteback(ByRef ps As ParseState, ByVal nodeIdx As 
                     Dim ak As String = X64Upper(ps.ast.nodes(argNode).kind)
                     Dim argName As String = Trim(ps.ast.nodes(argNode).value)
                     Dim knownType As String
+                    ' S-229: a dotted indexed target (`c.vals(2)`, `c.k(1).x`) is an inline array field element
+                    If ak = "CALL_EXPR" AndAlso InStr(argName, ".") > 1 AndAlso X64TryGetVarType(cg, argName, knownType) = 0 Then ak = "FIELD_EXPR"
                     If ak = "IDENT" Or ak = "IDENTIFIER" Then
                         If savedDone = 0 Then
                             savedDone = 1
@@ -9208,6 +9319,10 @@ Private Function X64EmitByRefWriteback(ByRef ps As ParseState, ByVal nodeIdx As 
                                 End If
                             End If
                         End If
+                    Else
+                        ' S-229: never drop a result silently
+                        errText = "legacy AST-x64: kayit sonucu cikis argumani yazilamiyor (" & argName & ") -- satir " & LTrim(Str(ps.ast.nodes(argNode).lineNo))
+                        Return 0
                     End If
                 End If
             End If
@@ -9685,6 +9800,16 @@ Private Function X64InferFloatKindOfExpr(ByRef ps As ParseState, ByVal nodeIdx A
                 Return X64TypeToFloatKind(ceBaseType)
             End If
         End If
+        ' S-798: an element of an inline TYPE field array (`k.f(0)`) is a dotted CALL_EXPR. Its value was
+        ' loaded into xmm0, but answering "not float" here made PRINT/assignment convert rax (the element
+        ' address) instead -- F64/F32 field array elements printed as a pointer.
+        If InStr(Trim(ps.ast.nodes(nodeIdx).value), ".") > 1 Then
+            Dim ceRoot As String, cePath As String, ceRootNode As Integer, ceRootType As String
+            Dim ceOffset As Integer, ceFieldType As String, ceFieldSize As Integer, ceErr As String
+            If X64ResolveFieldInfo(ps, nodeIdx, cg, ceRoot, cePath, ceRootNode, ceRootType, ceOffset, ceFieldType, ceFieldSize, ceErr) <> 0 Then
+                Return X64TypeToFloatKind(ceFieldType)
+            End If
+        End If
         Return 0
     Case "FIELD_EXPR"
         Dim rootName As String
@@ -9840,7 +9965,7 @@ Private Function X64ExprIsStringLike(ByRef ps As ParseState, ByVal exprNode As I
         If routineName = "BIGINIT" Then Return 1
         If routineName = "HEX" Or routineName = "OCT" Or routineName = "BIN" Then Return 1
         Select Case routineName
-        Case "LEFT", "LEFT$", "RIGHT", "RIGHT$", "MID", "MID$", "UCASE", "UCASE$", "LCASE", "LCASE$", "LTRIM", "LTRIM$", "RTRIM", "RTRIM$", "TRIM", "TRIM$", "SPACE", "SPACE$", "STRING", "STRING$", "CHR", "CHR$", "STR", "STR$", "PEEKS"
+        Case "LEFT", "LEFT$", "RIGHT", "RIGHT$", "MID", "MID$", "UCASE", "UCASE$", "LCASE", "LCASE$", "LTRIM", "LTRIM$", "RTRIM", "RTRIM$", "TRIM", "TRIM$", "SPACE", "SPACE$", "STRING", "STRING$", "CHR", "CHR$", "STR", "STR$", "PEEKS", "ENVIRON", "ARGV"
             Return 1
         End Select
         If routineName <> "" Then
@@ -10615,6 +10740,17 @@ Private Function X64EmitAssignStmt(ByRef ps As ParseState, ByVal nodeIdx As Inte
         lhsFloatKind = X64InferFloatKindOfExpr(ps, lhs, cg)
     End If
 
+    ' S-789: an ordinary number assigned to a big-number variable (`c = 12`) becomes that big value; it used to be
+    ' stored as a raw integer, which PRINT then read as a text pointer (access violation).
+    If lhsIsIndexed = 0 AndAlso (lhsKind = "IDENT" Or lhsKind = "IDENTIFIER") AndAlso (opText = "=" Or opText = "") Then
+        Dim assignBigKind As String
+        If X64BigNeedsPlainConversion(ps, rhs, lhsTypeText, cg, assignBigKind) <> 0 Then
+            If X64EmitBigFromPlainExprToRax(ps, rhs, assignBigKind, cg, errText) = 0 Then Return 0
+            X64EmitStoreVar cg, lhsName
+            Return 1
+        End If
+    End If
+
     If lhsFloatKind = UXF_F32 Or lhsFloatKind = UXF_F64 Or lhsFloatKind = UXF_F80 Or lhsFloatKind = UXF_F128 Then
         If X64IsExtFpKind(lhsFloatKind) <> 0 Then
             If opText <> "=" And opText <> "" Then
@@ -11274,7 +11410,12 @@ Private Function GenerateX64Code(ByRef ps As ParseState, ByRef outputText As Str
         If Right(byRefParamType, 2) = "[]" Then Continue For
         ' B2: SUB/FUNCTION tamsayi/BOOLEAN/F64 BYREF deger-sonuc ile desteklenir (X64EmitByRefWriteback)
         If (byRefOwnerKind = "SUB_STMT" Or byRefOwnerKind = "FUNCTION_STMT") AndAlso X64ByRefScalarKind(ps, byRefScanIdx) <> 0 Then Continue For
-        errText = "legacy AST-x64: BYREF parametre desteklenmiyor (S-167-L kalan kisim: metot, F32, STRING ve TYPE BYREF; SUB/FUNCTION tamsayi/BOOLEAN/F64 desteklenir; MIR tabanli native x64 destekler: `uxb bld` varsayilan motoru) -- " & Trim(ps.ast.nodes(byRefOwner).value) & "." & Trim(ps.ast.nodes(byRefScanIdx).value) & " satir " & LTrim(Str(ps.ast.nodes(byRefScanIdx).lineNo))
+        ' S-801: F32 uses the same address ABI as F64 (movss through the incoming address)
+        If (byRefOwnerKind = "SUB_STMT" Or byRefOwnerKind = "FUNCTION_STMT") Then
+            Dim byRefFloatType As String = X64Upper(Trim(X64ExtractParamType(ps, byRefScanIdx)))
+            If (byRefFloatType = "F32" Or byRefFloatType = "SINGLE") AndAlso X64ByRefIsCompilerOutParam(ps, byRefScanIdx) = 0 Then Continue For
+        End If
+        errText = "legacy AST-x64: BYREF parametre desteklenmiyor (S-167-L kalan kisim: metot, STRING ve TYPE BYREF; SUB/FUNCTION tamsayi/BOOLEAN/F32/F64 desteklenir; MIR tabanli native x64 destekler: `uxb bld` varsayilan motoru) -- " & Trim(ps.ast.nodes(byRefOwner).value) & "." & Trim(ps.ast.nodes(byRefScanIdx).value) & " satir " & LTrim(Str(ps.ast.nodes(byRefScanIdx).lineNo))
         Return 0
     Next byRefScanIdx
 

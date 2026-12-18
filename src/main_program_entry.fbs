@@ -791,6 +791,7 @@ If debugMode Then UxbDebug "astJsonOut=" & astJsonOutPath
 If debugMode Then UxbDebug "astContractJsonOut=" & astContractJsonOutPath
 If debugMode Then UxbDebug "astContractCheck=" & Str(astContractCheckMode)
 If debugMode Then UxbDebug "sourcePath=" & sourcePath
+UXBProgramEnvSetProgramPath sourcePath   ' S-779: ARGV(0) under `uxb run`
 If debugMode Then UxbDebug "consoleMode=" & consoleMode
 If debugMode Then UxbDebug "programOutputOut=" & programOutputOutPath
 If debugMode Then UxbDebug "programOutputJsonOut=" & programOutputJsonOutPath
@@ -1348,6 +1349,7 @@ If needMirModule <> 0 Then
         UxbTraceEnd "MIR_BUILD", "FAIL", mirBuildErr
         End 11
     End If
+    UXBCliR2Mark ".m1_kur"
 
     If MIROptimizeModule(mirModule, mirOptErr) = 0 Then
         UXBLayerEventDiagnostic "MIR_BUILD", "UXB_MIR_OPTIMIZE_FAILED", mirOptErr
@@ -1358,6 +1360,7 @@ If needMirModule <> 0 Then
     End If
 
     mirModuleReady = 1
+    UXBCliR2Mark ".m2_iyilestir"
 
     If Trim(outputContractPaths.semanticMirJsonOutPath) <> "" Then
         Dim semanticMirJsonErr As String
@@ -1379,6 +1382,7 @@ If needMirModule <> 0 Then
         If debugMode Then UxbInfo "MIR module JSON yazildi: " & mirModuleJsonOutPath
     End If
 
+    UXBCliR2Mark ".m3_json"
     ' ADIM11: MIR verifier artik zorunlu gate.
     Dim As UXBMIRGateResult mirGateResult
     Dim As String mirGateErr
@@ -1395,6 +1399,7 @@ If needMirModule <> 0 Then
     End If
     UXBActiveBindPlanAdd activeBindPlan, "MIR", "semantic_mir_verify", "UXBMIRMandatoryGate/UXBMIRWriteGateJson", "PASS", outputContractPaths.mirVerifySemanticJsonOutPath
 
+    UXBCliR2Mark ".m4_dogrula"
     Dim canonicalBridgeErr As String
     UxbTraceBegin "MIR_CANONICAL_BUILD", "shared verified execution view"
     If UXBSemanticMIRToCanonicalMIR(mirModule, canonicalBridge, canonicalBridgeErr, 1) = 0 Then
@@ -1410,6 +1415,7 @@ If needMirModule <> 0 Then
         End 18
     End If
     canonicalBridgeReady = 1
+    UXBCliR2Mark ".m5_kanonik"
     UxbTraceEnd "MIR_CANONICAL_BUILD", "OK", "shared verified execution view ready"
     If UXBSemanticCanonicalMIRBridgeWriteJson(canonicalBridge, outputContractPaths.canonicalMirJsonOutPath, canonicalBridgeErr) = 0 Then
         UxbError "canonical_mir.json yazilamadi: " & canonicalBridgeErr
@@ -1648,7 +1654,34 @@ If UXBBackendWebCliArgsAnyRequested(webCli) <> 0 Then
             End 23
         End If
         UXBCliR2Mark "JS"
-        Dim r2NodeExit As Integer = Shell("node " & Chr(34) & webCli.jsOutPath & Chr(34))
+        ' S-788: the program's own arguments (after "--", like `uxb run p.uxb -- a b`) go to node, so
+        ' ARGC/ARGV see them; each is quoted with the C runtime's rules (a quote as \", backslashes before
+        ' a quote doubled).
+        Dim r2NodeCmd As String = "node " & Chr(34) & webCli.jsOutPath & Chr(34)
+        Dim r2ArgIdx As Integer
+        For r2ArgIdx = 1 To UXBProgramArgc()
+            Dim r2ArgText As String = UXBProgramArgv(r2ArgIdx)
+            Dim r2Quoted As String = Chr(34)
+            Dim r2Slashes As Integer = 0
+            Dim r2Ch As Integer
+            For r2Ch = 1 To Len(r2ArgText)
+                Dim r2C As String = Mid(r2ArgText, r2Ch, 1)
+                If r2C = "\" Then
+                    r2Slashes += 1
+                    r2Quoted &= "\"
+                ElseIf r2C = Chr(34) Then
+                    ' the backslashes already written are doubled, then one escapes the quote
+                    r2Quoted &= String(r2Slashes + 1, "\") & Chr(34)
+                    r2Slashes = 0
+                Else
+                    r2Slashes = 0
+                    r2Quoted &= r2C
+                End If
+            Next r2Ch
+            r2Quoted &= String(r2Slashes, "\") & Chr(34)
+            r2NodeCmd &= " " & r2Quoted
+        Next r2ArgIdx
+        Dim r2NodeExit As Integer = Shell(r2NodeCmd)
         If r2NodeExit = -1 Then
             UxbError "UXB_RUN_NODE_MISSING: node calistirilamadi (Node.js kurulu ve PATH'te olmali)"
             End 23

@@ -89,6 +89,17 @@ Private Function UXBMIRInterpRotateResult(ByRef ins As UXBMIRInstructionRecord, 
     Return UXBMIRInterpIntResult(ins, CLngInt(rawBits))
 End Function
 
+' S-818: sonuc tipi 8/16/32 bitlik tamsayi mi (kaydirma sonucunu bu genislige kirpmak icin).
+Private Function UXBMIRInterpIsNarrowInteger(ByRef ins As UXBMIRInstructionRecord) As Integer
+    Dim t As String = UCase(Trim(ins.resultType))
+    If Left(t, 5) = "TYPE_" Then t = Mid(t, 6)
+    Select Case t
+    Case "U8", "UBYTE", "I8", "BYTE", "SBYTE", "U16", "USHORT", "I16", "SHORT", "U32", "UINTEGER", "UINT", "ULONG", "I32", "INTEGER", "INT", "LONG"
+        Return 1
+    End Select
+    Return 0
+End Function
+
 Private Function UXBMIRInterpRotateByWidth(ByRef ins As UXBMIRInstructionRecord, ByRef sourceValue As UXBInterpValue, ByVal countValue As LongInt, ByVal rotateRight As Integer) As ULongInt
     Dim t As String = UCase(Trim(ins.resultType))
     If Left(t, 5) = "TYPE_" Then t = Mid(t, 6)
@@ -298,11 +309,15 @@ Function UXBMIRInterpExecArith(ByRef ins As UXBMIRInstructionRecord, ByRef ctx A
     Case "MIR_NAND", "MIR_NOR", "MIR_XNOR", "MIR_IMP", "MIR_CIMP", "MIR_NIMP", "MIR_NCIMP", "MIR_IDA", "MIR_IDB", "MIR_NOTA", "MIR_NOTB"
         Return UXBMIRInterpLogic16Value(op, leftValue, rightValue)
     Case "MIR_SHL"
+        ' S-818: dar tamsayida (8/16/32 bit) sonuc soldaki islenenin genisliginde (U8 129 SHL 1 = 2), x64 ile ayni.
+        If UXBMIRInterpIsNarrowInteger(ins) <> 0 Then Return UXBMIRInterpRotateResult(ins, CULngInt(UXBMIRInterpAsInt(leftValue)) Shl (UXBMIRInterpAsInt(rightValue) And 63))
         If UXBMIRInterpIsUnsignedInteger(leftValue) <> 0 Then Return UXBInterpValueUInt(leftValue.uintValue Shl (UXBMIRInterpAsInt(rightValue) And 63))
         Return UXBInterpValueInt(CLngInt(CULngInt(UXBMIRInterpAsInt(leftValue)) Shl (UXBMIRInterpAsInt(rightValue) And 63)))
     Case "MIR_SHR"
+        If UXBMIRInterpIsNarrowInteger(ins) <> 0 Then Return UXBMIRInterpRotateResult(ins, CULngInt(UXBMIRInterpArithmeticShr64(UXBMIRInterpAsInt(leftValue), UXBMIRInterpAsInt(rightValue))))
         Return UXBInterpValueInt(UXBMIRInterpArithmeticShr64(UXBMIRInterpAsInt(leftValue), UXBMIRInterpAsInt(rightValue)))
     Case "MIR_USHR"
+        If UXBMIRInterpIsNarrowInteger(ins) <> 0 Then Return UXBMIRInterpRotateResult(ins, CULngInt(UXBMIRInterpAsInt(leftValue)) Shr (UXBMIRInterpAsInt(rightValue) And 63))
         Return UXBInterpValueUInt(CULngInt(UXBMIRInterpAsInt(leftValue)) Shr (UXBMIRInterpAsInt(rightValue) And 63))
     Case "MIR_ROL"
         Dim rolResult As ULongInt = UXBMIRInterpRotateByWidth(ins, leftValue, UXBMIRInterpAsInt(rightValue), 0)

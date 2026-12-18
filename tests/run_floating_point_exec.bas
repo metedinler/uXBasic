@@ -46,9 +46,28 @@ Private Sub Main()
     ok And= RTAssertEq(VMemPeekD(9466), 1, "COS(0)")
     ok And= RTAssertEq(VMemPeekD(9470), 3, "EXP(1)")
 
-    If RTExecExpectFail("x = LOG(0)", "LOG domain error", errText) = 0 Then
-        Print "FAIL floating LOG domain fail-fast | "; errText
+    ' S-437 (S-691 IEEE decision, 2026-12-17): outside the domain the IEEE value, no runtime error:
+    ' LOG(0) = -INF, SQR(-1) = NAN -- the same on all six engines.
+    Dim psDom As ParseState
+    If RTParseProgram("x = LOG(0)" & Chr(10) & "y = SQR(-1)" & Chr(10) & "POKED 9474, x" & Chr(10) & "POKED 9478, y", psDom, errText) = 0 Then
+        Print "FAIL floating domain parse | "; errText
         End 1
+    End If
+    If RTExecProgram(psDom, errText) = 0 Then
+        Print "FAIL floating domain exec (LOG(0)/SQR(-1) must not stop the program) | "; errText
+        End 1
+    End If
+    Dim logZero As Double = VMemPeekD(9474)
+    Dim sqrNeg As Double = VMemPeekD(9478)
+    Dim logBits As ULongInt = (*CPtr(ULongInt Ptr, @logZero))
+    Dim sqrBits As ULongInt = ((*CPtr(ULongInt Ptr, @sqrNeg)) Shl 1)
+    If logBits <> &hFFF0000000000000ull Then
+        Print "FAIL floating LOG(0) is not -INF"
+        ok = 0
+    End If
+    If sqrBits <= &hFFE0000000000000ull Then
+        Print "FAIL floating SQR(-1) is not NAN"
+        ok = 0
     End If
 
     If ok = 0 Then End 1

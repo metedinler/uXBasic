@@ -60,6 +60,7 @@ Declare Function ExecRunLockStmt(ByRef ps As ParseState, ByRef es As ExecState, 
 Declare Function ExecRunUnsafeStmt(ByRef ps As ParseState, ByRef es As ExecState, ByVal stmtIdx As Integer, ByRef errText As String) As Integer
 #include once "../common/uxb_rng.fbs"
 #include once "../common/uxb_clock.fbs"
+#include once "../common/uxb_program_env.fbs"   ' S-779 ENVIRON / ARGC / ARGV
 #include once "../common/uxb_val_text.fbs"
 #include once "../common/uxb_text_instr.fbs"
 #include once "../common/uxb_parse_num.fbs"
@@ -2058,10 +2059,7 @@ Private Function ExecApplyNumericBuiltin(ByVal builtinName As String, ByRef argV
         End If
         ExecValueSetInteger result, IIf(ieeeHit <> 0, -1, 0)
     Case "SQR"
-        If argFloat < 0 Then
-            errText = "exec: SQR domain error"
-            Return 0
-        End If
+        ' S-437 (S-691 IEEE decision): outside the domain the IEEE value, as on every engine: SQR(-1) = NAN.
         ExecValueSetFloat result, Sqr(argFloat)
     Case "SIN": ExecValueSetFloat result, Sin(argFloat)
     Case "COS": ExecValueSetFloat result, Cos(argFloat)
@@ -2069,10 +2067,7 @@ Private Function ExecApplyNumericBuiltin(ByVal builtinName As String, ByRef argV
     Case "ATN": ExecValueSetFloat result, Atn(argFloat)
     Case "EXP": ExecValueSetFloat result, Exp(argFloat)
     Case "LOG"
-        If argFloat <= 0 Then
-            errText = "exec: LOG domain error"
-            Return 0
-        End If
+        ' S-437: LOG(0) = -INF, LOG(-1) = NAN (IEEE, same as native/JS/WASM).
         ExecValueSetFloat result, Log(argFloat)
     Case Else
         errText = "exec: unsupported numeric builtin " & builtinName
@@ -2992,6 +2987,7 @@ Private Function ExecIsBuiltinCallName(ByRef callName As String) As Integer
     If UXBStep3EnumBaseType(callName) <> "" Then Return 1
     If UXBParseFamilyIsStatusBuiltin(callName) <> 0 OrElse UXBParseFamilyValueBuiltinKind(callName) <> 0 Then Return 1   ' TIP-P2b
     If UCase(callName) = "CSRLIN" Or UCase(callName) = "POS" Then Return 1
+    If UCase(callName) = "ENVIRON" OrElse UCase(callName) = "ARGC" OrElse UCase(callName) = "ARGV" Then Return 1   ' S-779
     Select Case UCase(callName)
     Case "DLL", "API", "CALL", "SIZEOF", "OFFSETOF", "INSTANCEOF", "BOOLEAN", "BOOL", "I8", "U8", "I16", "U16", "I32", "U32", "I64", "U64", "F32", "F64", "PTR", "REF", "ERASE", "LEN", "ABS", "INT", "SGN", "ISNAN", "ISINF", "ISFINITE", "VAL", "ASC", "CINT", "CLNG", "CDBL", "CSNG", "FIX", "ROUND", "SQR", "SIN", "COS", "TAN", "ATN", "EXP", "LOG", "UCASE", "LCASE", "LTRIM", "RTRIM", "TRIM", "LEFT", "RIGHT", "MID", "INSTR", "SPACE", "STRING", "CHR", "STR", "RND", "TIMER", "LOF", "EOF", "INKEY", "GETKEY", "PEEK", "PEEKB", "PEEKW", "PEEKD", "PEEKQ", "VARPTR", "SADD", "LPTR", "CODEPTR", "LBOUND", "UBOUND", _
          "HEX", "OCT", "BIN", "BIGINIT", "BIGF", "BIGD", "BALL", "BIGI", "BIGINT", "EXTFP", "FP80", "FP128", _
@@ -3686,6 +3682,29 @@ Private Function ExecResolveFieldPolicy(ByRef ps As ParseState, ByRef rootTypeRa
     Return 1
 End Function
 
+' S-793: is `fieldName` an array field of `typeName` (or of one of its base types)? A CLASS method called
+' with one argument (`o.Scale(2)`) has the same shape as an inline field array (`p.vals(2)`); only a real
+' array field may take the inline-field path, everything else goes to the normal call dispatch.
+Private Function ExecLayoutHasArrayField(ByRef typeName As String, ByRef fieldName As String) As Integer
+    Dim cur As String = UCase(Trim(typeName))
+    Dim guard As Integer = 0
+    Do While cur <> "" AndAlso guard < 64
+        guard += 1
+        Dim li As Integer = FindTypeLayoutIndex(cur)
+        If li < 0 Then Return 0
+        For f As Integer = gTypeLayouts(li).firstField To gTypeLayouts(li).firstField + gTypeLayouts(li).fieldCount - 1
+            If f >= 0 AndAlso f < gTypeLayoutFieldCount Then
+                If UCase(Trim(gTypeLayoutFields(f).fieldName)) = fieldName Then
+                    If gTypeLayoutFields(f).isArray <> 0 Then Return 1
+                    Return 0
+                End If
+            End If
+        Next f
+        cur = UCase(Trim(gTypeLayouts(li).baseTypeName))
+    Loop
+    Return 0
+End Function
+
 Function ExecTryResolveInlineFieldArray(ByRef ps As ParseState, ByRef es As ExecState, ByVal nodeIdx As Integer, ByRef fieldRefOut As ExecResolvedField, ByRef errText As String) As Integer
     If nodeIdx < 0 Or nodeIdx >= ps.ast.count Then Return 0
     If UCase(Trim(ps.ast.nodes(nodeIdx).kind)) <> "CALL_EXPR" Then Return 0
@@ -3701,6 +3720,28 @@ Function ExecTryResolveInlineFieldArray(ByRef ps As ParseState, ByRef es As Exec
     If Left(rootType, 5) = "TYPE_" Then rootType = Mid(rootType, 6)
     Dim fieldName As String = UCase(Trim(Mid(fieldPath, dotPos + 1)))
     If rootType = "" Or fieldName = "" Or ExecChildCount(ps, nodeIdx) <> 1 Then Return 0
+    ' S-337: a CLASS root (a class variable, THIS / ME inside a member) is a reference: the element lives in the
+    ' object the variable points to, not in the variable's own slot (the layout offsets already include the
+    ' object header). The runtime class decides the layout, as for plain field access.
+    Dim rootBaseAddr As UInteger = ExecVarAt(es, rootIdx).addr
+    If rootType = "OBJECT" OrElse ExecFindClassDeclNode(ps, rootType) <> -1 Then
+        If ExecLayoutHasArrayField(rootType, fieldName) = 0 AndAlso rootType <> "OBJECT" Then Return 0
+        rootBaseAddr = CUInt(ExecValueToInteger(ExecVarAt(es, rootIdx).value))
+        If rootBaseAddr = 0 OrElse ExecObjectIsDead(rootBaseAddr) <> 0 Then
+            ' an untyped OBJECT root may be a method call; the normal dispatch reports its own null error
+            If rootType = "OBJECT" Then Return 0
+            errText = "exec: field access on a null object reference: " & rootName
+            Return -1
+        End If
+        Dim runtimeClass As String
+        If ExecTryResolveRuntimeClassByObjectAddr(ps, es, rootBaseAddr, runtimeClass) <> 0 AndAlso Trim(runtimeClass) <> "" Then rootType = UCase(Trim(runtimeClass))
+    End If
+    ' S-786: a scalar root (I64, F64, an ATOMIC counter...) has no fields, so `x.NAME(n)` is a method call
+    ' (`PRINT sayac.ADD(2)`), not an inline field array; leave it to the normal call dispatch.
+    If FindTypeLayoutIndex(rootType) = -1 Then Return 0
+    ' S-793: a method of the root's class (`o.Scale(2)`) is a call, not an inline field array -- decided
+    ' before the index is evaluated, so the argument is evaluated once, by the call.
+    If ExecLayoutHasArrayField(rootType, fieldName) = 0 Then Return 0
     Dim indexValue As Integer = ExecEvalNode(ps, es, ExecChildAt(ps, nodeIdx, 0), errText)
     If errText <> "" Then Return -1
     Dim elemOffset As Integer, elemSize As Integer, elemType As String, layoutErr As String
@@ -3708,12 +3749,12 @@ Function ExecTryResolveInlineFieldArray(ByRef ps As ParseState, ByRef es As Exec
         errText = "exec: inline field array resolve failed " & layoutErr
         Return -1
     End If
-    If ExecVarAt(es, rootIdx).addr = 0 Then errText = "exec: inline field root has no storage": Return -1
-    fieldRefOut.address = ExecVarAt(es, rootIdx).addr + CUInt(elemOffset)
+    If rootBaseAddr = 0 Then errText = "exec: inline field root has no storage": Return -1
+    fieldRefOut.address = rootBaseAddr + CUInt(elemOffset)
     fieldRefOut.typeText = UCase(Trim(elemType))
     fieldRefOut.byteSize = elemSize
     fieldRefOut.rootType = rootType
-    fieldRefOut.rootAddress = ExecVarAt(es, rootIdx).addr
+    fieldRefOut.rootAddress = rootBaseAddr
     fieldRefOut.pathText = fieldName & "(" & LTrim(Str(indexValue)) & ")"
     Return 1
 End Function
@@ -3727,6 +3768,36 @@ Private Function ExecResolveFieldAccess(ByRef ps As ParseState, ByRef es As Exec
         ' factory().method().child. Evaluate that receiver and resolve only the
         ' current field against the returned runtime class.
         If nodeIdx < 0 Or nodeIdx >= ps.ast.count OrElse UCase(Trim(ps.ast.nodes(nodeIdx).kind)) <> "FIELD_EXPR" OrElse ps.ast.nodes(nodeIdx).left = -1 Then Return 0
+
+        ' S-334: a member of an inline record-array element (`s.kose(i).x`, `s.kose(i).p.x`). The chain's base is
+        ' the element's storage inside the root; the remaining member path resolves in the element's layout.
+        Dim memberPath As String = "", chainNode As Integer = nodeIdx, chainGuard As Integer = 0
+        Do While chainNode >= 0 AndAlso chainNode < ps.ast.count AndAlso UCase(Trim(ps.ast.nodes(chainNode).kind)) = "FIELD_EXPR" AndAlso chainGuard < 64
+            Dim memberName As String = UCase(Trim(ps.ast.nodes(chainNode).value))
+            If memberName = "" Then Exit Do
+            memberPath = IIf(memberPath = "", memberName, memberName & "." & memberPath)
+            chainNode = ps.ast.nodes(chainNode).left
+            chainGuard += 1
+        Loop
+        If memberPath <> "" AndAlso chainNode >= 0 AndAlso chainNode < ps.ast.count AndAlso UCase(Trim(ps.ast.nodes(chainNode).kind)) = "CALL_EXPR" Then
+            Dim elemRef As ExecResolvedField
+            errText = ""
+            Dim elemRv As Integer = ExecTryResolveInlineFieldArray(ps, es, chainNode, elemRef, errText)
+            If elemRv < 0 Then Return 0
+            If elemRv > 0 Then
+                Dim memberOffset As Integer, memberErr As String
+                If TypeLayoutResolvePath(ps, elemRef.typeText, memberPath, memberOffset, targetTypeOut, targetSizeOut, memberErr) = 0 Then
+                    errText = "exec: inline record element member resolve failed " & memberErr
+                    Return 0
+                End If
+                rootAddrOut = elemRef.rootAddress
+                rootTypeOut = elemRef.rootType
+                baseAddrOut = elemRef.address + CUInt(memberOffset)
+                pathOut = elemRef.pathText & "." & memberPath
+                targetTypeOut = UCase(Trim(targetTypeOut))
+                Return 1
+            End If
+        End If
 
         Dim dynamicReceiver As ExecValue
         errText = ""
@@ -4600,13 +4671,13 @@ Private Function ExecEvalBuiltinCall(ByRef ps As ParseState, ByRef es As ExecSta
     Case "BOOLEAN", "BOOL", "I8", "U8", "I16", "U16", "I32", "U32", "I64", "U64", "F32", "F64", "PTR", "LEN", "ASC"
         Return ExecEvalBuiltinScalarCategory(ps, es, callName, callNodeIdx, errText)
 
-    Case "HEX", "OCT", "BIN", "UCASE", "LCASE", "LTRIM", "RTRIM", "TRIM", "LEFT", "RIGHT", "MID", "INSTR", "SPACE", "STRING", "CHR", "STR"
+    Case "HEX", "OCT", "BIN", "UCASE", "LCASE", "LTRIM", "RTRIM", "TRIM", "LEFT", "RIGHT", "MID", "INSTR", "SPACE", "STRING", "CHR", "STR", "ENVIRON", "ARGV"
         Dim textCompat As String
         If ExecEvalNodeAsText(ps, es, callNodeIdx, textCompat, errText) = 0 Then Return 0
         ' Numeric execution path keeps integer return contract; text call side-effects are captured by text evaluator.
         Return 0
 
-    Case "RND", "TIMER", "CSRLIN", "POS"
+    Case "RND", "TIMER", "CSRLIN", "POS", "ARGC"
         Return ExecEvalBuiltinTimeRandomCategory(ps, es, callName, callNodeIdx, errText)
 
     Case "BIGINIT", "BIGF", "BIGD", "BALL", "BIGI", "BIGINT", "EXTFP", "FP80", "FP128"

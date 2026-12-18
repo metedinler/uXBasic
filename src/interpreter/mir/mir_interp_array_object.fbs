@@ -216,6 +216,40 @@ Function UXBMIRInterpExecArrayObject(ByRef ins As UXBMIRInstructionRecord, ByRef
             Return UXBInterpValueError(UXB_INTERP_ERR_RUNTIME_SERVICE, "object field cannot be written: " & fieldName)
         End If
         Return UXBInterpValueVoid()
+    Case "MIR_OBJECT_FIELD_ARRAY_LOAD", "MIR_OBJECT_FIELD_ARRAY_STORE"
+        ' S-337: element of an array field of a CLASS object. The interpreter keeps object fields by name, so
+        ' one element is the per-object cell "FIELD(pos)" (+ ".MEMBER" for a TYPE element), pos = index - lower.
+        ' LOAD  object, field, member, index, lower, count, stride, offset
+        ' STORE object, field, member, value, index, lower, count, stride, offset
+        Dim ofaStore As Integer = IIf(op = "MIR_OBJECT_FIELD_ARRAY_STORE", 1, 0)
+        If ins.operandCount < 8 + ofaStore Or (ofaStore = 0 AndAlso Trim(ins.resultName) = "") Then Return UXBInterpValueError(UXB_INTERP_ERR_MIR_OPCODE, op & " operands invalid")
+        Dim ofaObj As UXBInterpValue = UXBMIRInterpGetOperand(st, ins.operands(0))
+        Dim ofaField As String = UCase(Trim(ins.operands(1)))
+        Dim ofaMember As String = UCase(Trim(ins.operands(2)))
+        Dim ofaIdx As UXBInterpValue = UXBMIRInterpGetOperand(st, ins.operands(3 + ofaStore))
+        Dim ofaLower As LongInt = CLngInt(Val(Trim(ins.operands(4 + ofaStore))))
+        Dim ofaCount As LongInt = CLngInt(Val(Trim(ins.operands(5 + ofaStore))))
+        If UXBMIRInterpObjectRefLive(ctx, ofaObj) = 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_RUNTIME_SERVICE, "field access on a null object reference: " & ofaField)
+        Dim ofaPos As LongInt = CLngInt(ofaIdx.intValue) - ofaLower
+        If ofaIdx.kind = UXB_VAL_F64 Or ofaIdx.kind = UXB_VAL_F32 Then ofaPos = CLngInt(ofaIdx.floatValue) - ofaLower
+        If ofaPos < 0 Or ofaPos >= ofaCount Then Return UXBInterpValueError(UXB_INTERP_ERR_RUNTIME_SERVICE, "inline field array index out of bounds: " & ofaField)
+        Dim ofaKey As String = ofaField & "(" & LTrim(Str(ofaPos)) & ")"
+        If ofaMember <> "" AndAlso ofaMember <> "-" Then ofaKey &= "." & ofaMember
+        Dim ofaObjId As Integer = UXBMIRInterpObjectId(ofaObj)
+        If ofaStore <> 0 Then
+            Dim ofaVal As UXBInterpValue = UXBMIRInterpGetOperand(st, ins.operands(3))
+            If UXBInterpHeapSetField(ctx.heap, ofaObjId, ofaKey, ofaVal) = 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_RUNTIME_SERVICE, "field access on a null object reference: " & ofaField)
+            Return UXBInterpValueVoid()
+        End If
+        Dim ofaOut As UXBInterpValue = UXBInterpValueVoid()
+        If UXBInterpHeapGetField(ctx.heap, ofaObjId, ofaKey, ofaOut) = 0 Then
+            Select Case UXBInterpCanonicalType(Trim(ins.resultType))
+            Case UXB_VAL_BOOL, UXB_VAL_I32, UXB_VAL_U32, UXB_VAL_I64, UXB_VAL_U64, UXB_VAL_F32, UXB_VAL_F64, UXB_VAL_STRING, UXB_VAL_WSTRING, UXB_VAL_BIGF, UXB_VAL_BIGD, UXB_VAL_BALL, UXB_VAL_BIGINT
+                Return UXBInterpValueDefaultForType(Trim(ins.resultType))
+            End Select
+            Return UXBInterpValueInt(0)
+        End If
+        Return ofaOut
     Case "MIR_ARRAY_FIELD_LOAD"
         ' S-050: real fix for array-of-TYPE field reads with a runtime index
         ' (e.g. pts(i).X). Previously this case fell through generic

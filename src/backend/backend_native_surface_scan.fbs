@@ -72,6 +72,24 @@ Function UXBAstNodeRequiresNativeTarget(ByRef p As ASTPool, ByVal nodeIdx As Int
             surfaceOut = "CALL_NATIVE"
             Return 1
         End If
+        ' S-822: SADD(s) is the native process address of a string's bytes; web targets have no such
+        ' address (same as VARPTR), so it is rejected at compile time instead of failing at run time.
+        If v = "SADD" Then
+            surfaceOut = "SADD"
+            Return 1
+        End If
+        ' S-780: the expression form `r = CALL(DLL, "lib", "sym", ...)` is a CALL_EXPR named CALL whose first
+        ' argument is the DLL / API / EXTERNAL selector; it is native-only exactly like the statement form.
+        If v = "CALL" Then
+            Dim ffiSelector As Integer = p.nodes(nodeIdx).firstChild
+            If ffiSelector >= 0 AndAlso ffiSelector < p.count Then
+                Select Case UCase(Trim(p.nodes(ffiSelector).value))
+                Case "DLL", "API", "EXTERNAL"
+                    surfaceOut = "CALL_NATIVE"
+                    Return 1
+                End Select
+            End If
+        End If
     End Select
 
     Return 0

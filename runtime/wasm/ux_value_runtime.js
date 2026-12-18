@@ -96,6 +96,154 @@ const setMember = (value, kind) => (kind|0) === 3 ? text(value) : ((kind|0) === 
 // linear memory. Browser hosts may supply the existing host_call16 contract.
 const wasmFileFs = typeof require === 'function' && typeof process !== 'undefined' && process.versions?.node
   ? require('node:fs') : null;
+// S-788: Node terminal provider for WASM (R2 motor sozlesmesi "Konsol, klavye, saat"). WASM host calls are
+// synchronous, so standard input is read with blocking fs reads: INPUT and GETKEY wait as they do natively.
+// Rules are the native runtime's: one shared byte stream, CR LF is one Enter (13), a lone LF is 13, INPUT
+// takes one whole line, GETKEY fails when standard input has ended. A pipe or file is read to its end on first
+// use (its bytes are the waiting keys); INKEY on a terminal keyboard cannot look without waiting inside a
+// synchronous WASM call, so it is refused there instead of returning a false 0. Without Node every one of these
+// is refused (UXB_HOST_BINDING_MISSING) unless the host supplies globalThis.uxbHostCall4.
+const wasmTerminal = {
+  bytes: [], ended: false, loaded: false, lastWasCr: false, raw: false,
+  keySequences: { '[A': 72, '[B': 80, '[C': 77, '[D': 75, '[H': 71, '[F': 79, 'OH': 71, 'OF': 79, '[2~': 82, '[3~': 83, '[5~': 73, '[6~': 81 },
+  node() {
+    if (!wasmFileFs || !process.stdin) throw new Error('UXB_HOST_BINDING_MISSING: standard input needs the Node host or a host provider');
+    return process.stdin;
+  },
+  isTty() { return !!this.node().isTTY; },
+  setRaw(on) {
+    const stdin = this.node();
+    if (!stdin.isTTY || typeof stdin.setRawMode !== 'function' || this.raw === on) return;
+    stdin.setRawMode(on);
+    this.raw = on;
+    if (on) process.once('exit', () => { try { stdin.setRawMode(false); } catch (_) {} });
+  },
+  readChunk() {
+    const buf = Buffer.alloc(4096);
+    for (;;) {
+      try { return buf.subarray(0, wasmFileFs.readSync(0, buf, 0, buf.length, null)); }
+      catch (error) { if (error && error.code === 'EAGAIN') continue; if (error && error.code === 'EOF') return buf.subarray(0, 0); throw error; }
+    }
+  },
+  // Pipes and files: everything at once, the first time standard input is used.
+  loadAll() {
+    if (this.loaded || this.isTty()) return;
+    this.loaded = true;
+    for (;;) { const chunk = this.readChunk(); if (!chunk.length) break; for (const b of chunk) this.bytes.push(b); }
+    this.ended = true;
+  },
+  // Terminal: one read (a key in raw mode, a line otherwise).
+  readTty() {
+    const chunk = this.readChunk();
+    if (!chunk.length) { this.ended = true; return; }
+    if (this.raw && chunk.length > 1 && chunk[0] === 27) {
+      const code = this.keySequences[chunk.subarray(1).toString('latin1')];
+      if (code !== undefined) { this.bytes.push(224, code); return; }
+    }
+    for (const b of chunk) this.bytes.push(b);
+  },
+  takeKey() {
+    while (this.bytes.length) {
+      const b = this.bytes.shift();
+      if (b === 10 && this.lastWasCr) { this.lastWasCr = false; continue; }
+      this.lastWasCr = b === 13;
+      return b === 10 ? 13 : b;
+    }
+    return null;
+  },
+  getkey() {
+    this.setRaw(true);
+    this.loadAll();
+    for (;;) {
+      const key = this.takeKey();
+      if (key !== null) return key;
+      if (this.ended || !this.isTty()) throw new Error('UXB_GETKEY_NO_INPUT: GETKEY() has no key to wait for: standard input ended');
+      this.readTty();
+    }
+  },
+  inkey(flags) {
+    if ((flags | 0) !== flags || (flags !== 0 && flags !== 1)) throw new Error('UXB_INKEY_FLAGS: INKEY flags must be 0 or 1, not ' + String(flags));
+    if (this.isTty()) throw new Error('UXB_INKEY_HOST_UNSUPPORTED: INKEY() cannot check the terminal keyboard without waiting inside a WASM call; use GETKEY(), or the native or JS target');
+    this.loadAll();
+    const key = this.takeKey();
+    return key === null ? 0 : key;
+  },
+  line() {
+    this.setRaw(false);
+    this.loadAll();
+    if (this.lastWasCr && this.bytes[0] === 10) this.bytes.shift();
+    while (this.bytes.indexOf(10) < 0 && !this.ended && this.isTty()) this.readTty();
+    let end = this.bytes.indexOf(10);
+    const lineBytes = this.bytes.splice(0, end < 0 ? this.bytes.length : end + 1);
+    if (lineBytes.length && lineBytes[lineBytes.length - 1] === 10) lineBytes.pop();
+    if (lineBytes.length && lineBytes[lineBytes.length - 1] === 13) lineBytes.pop();
+    this.lastWasCr = false;
+    return Buffer.from(lineBytes).toString('utf8');
+  },
+  // INPUT into a number: the leading number of the line, 0 when it does not start with one (native rule).
+  inputFloat() { const m = /^\s*[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?/.exec(this.line()); return m ? Number(m[0]) : 0; },
+  inputInt() { const m = /^\s*[+-]?\d+/.exec(this.line()); return m ? Number(m[0]) | 0 : 0; },
+};
+// host_call4 services of the terminal provider; undefined = not a terminal id.
+const wasmTerminalCall4 = (id, a) => {
+  if (!wasmFileFs && typeof globalThis.uxbHostCall4 === 'function') return undefined;   // a browser host's own provider
+  switch (id | 0) {
+    case 2: return (a | 0) === 3 ? internText(wasmTerminal.line()) : wasmTerminal.inputInt();
+    case 190: return wasmTerminal.getkey();
+    case 191: return wasmTerminal.inkey(a);
+    case 192: wasmTerminal.node(); return Math.max(0, process.argv.length - 2);
+    case 193: { wasmTerminal.node(); const i = a | 0; return internText(i < 0 ? '' : String(process.argv[i === 0 ? 1 : i + 1] ?? '')); }
+    case 194: wasmTerminal.node(); return internText(String(process.env[text(a)] ?? ''));
+  }
+  return undefined;
+};
+// S-778: BIGINT on the WASM target. The value is a managed decimal-text handle (0 = never assigned = 0); host_call4
+// id 195 does the exact BigInt work with the GMP (BIGI) rules of the native engines: / and \ truncate toward zero,
+// MOD is never negative (mpz_mod), and the error words match theirs.
+//   a = operation, b and c = operands (text handles), d = 1 when the caller wants an I32 number instead of text.
+//   0 BIGINIT, 1 +, 2 -, 3 *, 4 /, 5 \, 6 MOD, 7 =, 8 <>, 9 <, 10 <=, 11 >, 12 >=, 13 negate, 14 text, 15 as I32, 16 from I32
+const wasmBigValue = handle => {
+  const source = text(handle).trim();
+  if (source === '') return 0n;
+  if (!/^[+-]?\d+$/.test(source)) throw new Error(`rejected value for BIGI: ${source}`);
+  return BigInt(source);
+};
+const wasmBigNumber = value => {
+  if (value < -2147483648n || value > 2147483647n) throw new Error(`BIGI value does not fit a 32-bit number: ${value}`);
+  return Number(value);
+};
+const wasmBigCall4 = (id, a, b, c, d) => {
+  if ((id | 0) !== 195) return undefined;
+  const op = a | 0;
+  if (op === 16) return internText(String(b | 0));
+  const x = wasmBigValue(b);
+  if (op === 0 || op === 14) return internText(x.toString());
+  if (op === 15) return wasmBigNumber(x);
+  if (op === 13) return (d | 0) === 1 ? wasmBigNumber(-x) : internText((-x).toString());
+  const y = wasmBigValue(c);
+  let r;
+  switch (op) {
+    case 1: r = x + y; break;
+    case 2: r = x - y; break;
+    case 3: r = x * y; break;
+    case 4: case 5:
+      if (y === 0n) throw new Error(`BIGI operation failed: ${op === 4 ? '/' : '\\'}`);
+      r = x / y; break;
+    case 6: {
+      if (y === 0n) throw new Error('BIGI operation failed: MOD');
+      const m = x % y;
+      r = m < 0n ? m + (y < 0n ? -y : y) : m; break;
+    }
+    case 7: return x === y ? -1 : 0;
+    case 8: return x !== y ? -1 : 0;
+    case 9: return x < y ? -1 : 0;
+    case 10: return x <= y ? -1 : 0;
+    case 11: return x > y ? -1 : 0;
+    case 12: return x >= y ? -1 : 0;
+    default: throw new Error(`external-number operation unsupported: ${op}`);
+  }
+  return (d | 0) === 1 ? wasmBigNumber(r) : internText(r.toString());
+};
 const wasmFiles = new Map();
 const wasmFilePrint = [];
 const fileInteger = (value, label, minimum = 0) => {
@@ -273,13 +421,18 @@ const stringOp = (id, a, b) => {
     case 7: return internText(b > 0 ? text(a).slice(-b) : '');
     case 8: return internText(text(a).toUpperCase());
     case 9: return internText(text(a).toLowerCase());
-    case 10: return internText(text(a).trim());
-    case 11: return internText(text(a).replace(/^\s+/, ''));
-    case 12: return internText(text(a).replace(/\s+$/, ''));
+    // S-824: TRIM ailesi yalniz bosluk (CHR(32)) kirpar; sekme/satir sonu korunur (AST/MIR/native ile ayni).
+    case 10: return internText(text(a).replace(/^ +| +$/g, ''));
+    case 11: return internText(text(a).replace(/^ +/, ''));
+    case 12: return internText(text(a).replace(/ +$/, ''));
     case 13: return internText(radixText(a, 16));
     case 14: return internText(radixText(a, 8));
     case 15: return internText(radixText(a, 2));
     case 16: { const raw = new TextEncoder().encode(text(a)); const p = b|0; if (p < 0 || p >= raw.length) return 1; const c = raw[p]; return c < 192 ? 1 : c < 224 ? 2 : c < 240 ? 3 : 4; }
+    // S-823: SPACE(n) -> n bosluk; n <= 0 bos metin (AST/MIR/native ile ayni).
+    case 17: return internText(' '.repeat(Math.max(0, a | 0)));
+    // S-807: CPLEN(s) / LEN(CODEPOINT, s) -> UTF-8 baytlarindan devam bayti (10xxxxxx) olmayanlarin sayisi.
+    case 18: { const t = text(a); let n = 0; for (let i = 0; i < t.length; i++) if ((t.charCodeAt(i) & 192) !== 128) n++; return n; }
     case 99: throw new Error(text(a));
     default: throw new Error('UXB_WASM_STRING_OPERATION_UNBOUND:' + id);
   }
@@ -388,6 +541,7 @@ const uxbParseNum = (() => {
 const hostNumber4 = (id, a, b, c, d) => {
   switch (id | 0) {
     case 1: write(a); return a;
+    case 2: return wasmTerminal.inputFloat(); // S-788: INPUT into F32/F64
     case 3: { const d = new Date(); return d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds() + d.getMilliseconds() / 1000; } // S-624: TIMER = yerel gece yarisindan beri kesirli saniye
     case 4: return Math.random();
     case 10: return Math.abs(a);

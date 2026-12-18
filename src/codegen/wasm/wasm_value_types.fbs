@@ -347,8 +347,35 @@ Public Function UXBWasmEmitLiteral(ByVal bits As ULongInt, ByVal kind As Integer
     Return "      i32.const " & LTrim(Str(v)) & Chr(10)
 End Function
 
+' S-778: BIGINT on the WASM target is a managed decimal-text handle (i32 lane); every operation on it is a host
+' BigInt service (host_call4 id 195), exact like GMP on the native engines.
+Public Function UXBWasmIsBigInteger(ByVal t As String) As Integer
+    Select Case UXBWasmSourceType(t)
+    Case "BIGINT", "BIGI": Return 1
+    End Select
+    Return 0
+End Function
+
+' host_call4(195, op, a, b, wantNumber): op 14 = canonical text of a BIGINT, 15 = BIGINT as an I32 number (stops when
+' it does not fit), 16 = an I32 number as BIGINT text.
+Public Function UXBWasmBigService(ByVal opIndex As Integer, ByRef operandCode As String) As String
+    Dim s As String = "      i32.const 195" & Chr(10) & "      i32.const " & LTrim(Str(opIndex)) & Chr(10) & operandCode
+    s &= "      i32.const 0" & Chr(10) & "      i32.const 0" & Chr(10) & "      call $uxb_host_call4" & Chr(10)
+    Return s
+End Function
+
 Public Function UXBWasmTypedValue(ByVal rawValue As String, ByVal targetType As String) As String
     Dim litBits As ULongInt
+    Dim bigSourceType As String = UXBWasmValueType(rawValue)
+    If UXBWasmIsBigInteger(targetType) <> 0 AndAlso UXBWasmIsBigInteger(bigSourceType) = 0 AndAlso UXBWasmIsText(bigSourceType) = 0 Then
+        ' A number becomes BIGINT text: the 64-bit lane exactly through the host BigInt text, narrower lanes through op 16.
+        If UXBWasmCarrier(bigSourceType) = "i32" Then Return UXBWasmBigService(16, UXBWasmTypedValue(rawValue, "I32"))
+        Dim bigLane As String = IIf(UXBWasmSourceType(bigSourceType) = "U64", "U64", "I64")
+        Return UXBWasmTypedValue(rawValue, bigLane) & "      i32.const " & IIf(bigLane = "U64", "1", "0") & Chr(10) & "      call $ux_str_i64" & Chr(10)
+    End If
+    If UXBWasmIsBigInteger(bigSourceType) <> 0 AndAlso UXBWasmIsBigInteger(targetType) = 0 AndAlso UXBWasmIsText(targetType) = 0 Then
+        Return UXBWasmBigService(15, UXBWasmEmitValue(rawValue)) & UXBWasmConvert("I32", targetType)
+    End If
     Dim litKind As Integer = UXBWasmLiteralKind(rawValue, litBits)
     If litKind <> 0 Then Return UXBWasmEmitLiteral(litBits, litKind, targetType)
     Return UXBWasmEmitValue(rawValue) & UXBWasmConvert(UXBWasmValueType(rawValue), targetType)

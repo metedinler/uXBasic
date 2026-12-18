@@ -192,6 +192,70 @@ Private Function UXBWasmTypedInstruction(ByRef m As MIRModule, ByRef ins As MIRI
     Dim resultType As String = UXBWasmValueType(ins.result)
     Dim s As String, i As Integer, target As Integer
     handled = 1
+    ' S-778: BIGINT arithmetic, comparison, negation, BIGINIT, PRINT and STR go to the host BigInt service (id 195).
+    Dim bigOpIndex As Integer = 0
+    Select Case op
+    Case "ADD": bigOpIndex = 1
+    Case "SUB": bigOpIndex = 2
+    Case "MUL": bigOpIndex = 3
+    Case "DIV": bigOpIndex = IIf(InStr(UCase(ins.opcode), "IDIV") > 0 Or InStr(ins.opcode, "\") > 0, 5, 4)
+    Case "MOD": bigOpIndex = 6
+    Case "EQ": bigOpIndex = 7
+    Case "NE": bigOpIndex = 8
+    Case "LT": bigOpIndex = 9
+    Case "LE": bigOpIndex = 10
+    Case "GT": bigOpIndex = 11
+    Case "GE": bigOpIndex = 12
+    Case "NEG": bigOpIndex = 13
+    End Select
+    If bigOpIndex > 0 AndAlso Trim(ins.result) <> "" AndAlso ins.operandCount >= IIf(bigOpIndex = 13, 1, 2) Then
+        Dim bigLeft As Integer = UXBWasmIsBigInteger(UXBWasmValueType(ins.operands(0)))
+        Dim bigRight As Integer = 0
+        If bigOpIndex <> 13 Then bigRight = UXBWasmIsBigInteger(UXBWasmValueType(ins.operands(1)))
+        If bigLeft <> 0 Or bigRight <> 0 Or (bigOpIndex < 7 AndAlso UXBWasmIsBigInteger(resultType) <> 0) Then
+            If UXBWasmIsText(UXBWasmValueType(ins.operands(0))) <> 0 Or (bigOpIndex <> 13 AndAlso UXBWasmIsText(UXBWasmValueType(ins.operands(1))) <> 0) Then
+                errText = "UXB_MIXED_STRING_NUMERIC: BIGINT and text do not mix without an explicit BIGINIT or STR"
+                Return ""
+            End If
+            s = "      i32.const 195" & Chr(10) & "      i32.const " & LTrim(Str(bigOpIndex)) & Chr(10)
+            s &= UXBWasmTypedValue(ins.operands(0), "BIGINT")
+            If bigOpIndex = 13 Then s &= "      i32.const 0" & Chr(10) Else s &= UXBWasmTypedValue(ins.operands(1), "BIGINT")
+            Dim bigWantsNumber As Integer = IIf(bigOpIndex >= 7 And bigOpIndex <= 12, 1, IIf(UXBWasmIsBigInteger(resultType) = 0, 1, 0))
+            s &= "      i32.const " & LTrim(Str(bigWantsNumber)) & Chr(10) & "      call $uxb_host_call4" & Chr(10)
+            If bigWantsNumber <> 0 Then s &= UXBWasmConvert("I32", resultType)
+            Return s & UXBWasmEmitVarSet(ins.result)
+        End If
+    End If
+    If (op = "CALL" Or op = "HOST_IMPORT") AndAlso ins.operandCount >= 1 Then
+        Dim bigCallName As String = UCase(Trim(ins.operands(0)))
+        If bigCallName = "BIGINIT" Then
+            If ins.operandCount <> 3 Then errText = "BIGINIT requires a kind and a value": Return ""
+            Dim bigKind As String = UCase(Trim(ins.operands(1)))
+            If Left(bigKind, 1) = Chr(34) Then bigKind = Mid(bigKind, 2, Len(bigKind) - 2)
+            If bigKind <> "BIGINT" And bigKind <> "BIGI" Then
+                errText = "UXB_WASM_BIG_RUNTIME_REQUIRED: BIGINIT " & bigKind & " needs the external precision runtime (native targets); the WASM target has BIGINT only"
+                Return ""
+            End If
+            Dim bigInitValueType As String = UXBWasmValueType(ins.operands(2))
+            s = UXBWasmBigService(0, UXBWasmTypedValue(ins.operands(2), IIf(UXBWasmIsText(bigInitValueType) <> 0, "STRING", "BIGINT")))
+            If ins.result <> "" Then
+                ' The lowering stamps BIGINIT's temp with a generic big type; on this target it holds BIGINT text, and
+                ' the instructions that read it must see that (a store would otherwise convert the handle as a number).
+                Dim bigInitSlot As Integer = UXBWasmVtSlot(UXBWasmSafeName(ins.result), 1)
+                If bigInitSlot >= 0 Then gWasmVtTypes(bigInitSlot) = "BIGINT"
+                Return s & UXBWasmEmitVarSet(ins.result)
+            End If
+            Return s & "      drop" & Chr(10)
+        End If
+        If (bigCallName = "PRINT" Or bigCallName = "STR" Or bigCallName = "STR$") AndAlso ins.operandCount >= 2 Then
+            If UXBWasmIsBigInteger(UXBWasmValueType(ins.operands(1))) <> 0 Then
+                s = UXBWasmBigService(14, UXBWasmEmitValue(ins.operands(1)))
+                If bigCallName = "PRINT" Then Return s & "      call $uxb_print_string" & Chr(10)
+                If ins.result <> "" Then Return s & UXBWasmEmitVarSet(ins.result)
+                Return s & "      drop" & Chr(10)
+            End If
+        End If
+    End If
     Select Case op
     Case "LOAD_CONST", "LOAD_VAR", "CAST"
         If ins.operandCount < 1 Or Trim(ins.result) = "" Then errText = "WASM typed load/cast requires value and result": Return ""
@@ -430,6 +494,7 @@ Private Function UXBWasmTypedInstruction(ByRef m As MIRModule, ByRef ins As MIRI
     Case "HOST_IMPORT"
         If ins.operandCount < 1 Then handled = 0: Return ""
         Dim callName As String = UCase(Trim(ins.operands(0)))
+        If callName = "INSTANCEOF" Then Return UXBWasmEmitInstanceOf(m, ins, errText)   ' S-547 (host 98)
         Select Case callName
         Case "OPEN", "CLOSE", "GET", "PUT", "SEEK", "EOF", "LOF", "INPUTF", "FILE_PRINT_BEGIN", "FILE_PRINT_ITEM", "FILE_PRINT_END"
             Dim fileId As Integer = UXBWasmHostCallId(callName)
@@ -537,6 +602,8 @@ Private Function UXBWasmTypedInstruction(ByRef m As MIRModule, ByRef ins As MIRI
         Case "OCT", "OCT$": stringId = 14
         Case "BIN", "BIN$": stringId = 15
         Case "CPLEN": stringId = 16
+        Case "CPCOUNT": stringId = 18 ' S-807: kod noktasi sayisi
+        Case "SPACE", "SPACE$": stringId = 17 ' S-823: n boslukluk metin (ilk islenen sayi)
         End Select
         If stringId <> 0 Then
             s = "      i32.const " & LTrim(Str(stringId)) & Chr(10)
@@ -544,7 +611,7 @@ Private Function UXBWasmTypedInstruction(ByRef m As MIRModule, ByRef ins As MIRI
                 If i < ins.operandCount Then s &= UXBWasmTypedValue(ins.operands(i), "I32") Else s &= "      i32.const 0" & Chr(10)
             Next i
             s &= "      call $__uxb_str_op" & Chr(10)
-            If callName = "LEN" Or callName = "CPLEN" Then s &= UXBWasmConvert("I32", resultType)
+            If callName = "LEN" Or callName = "CPLEN" Or callName = "CPCOUNT" Then s &= UXBWasmConvert("I32", resultType)
             If ins.result <> "" Then Return s & UXBWasmEmitVarSet(ins.result)
             Return s & "      drop" & Chr(10)
         End If

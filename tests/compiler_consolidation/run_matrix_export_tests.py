@@ -15,6 +15,7 @@ report = Path(args.report).resolve()
 root = report.parent / (report.stem + "_runs")
 root.mkdir(parents=True, exist_ok=True)
 rows = []
+# S-781 (Mete 2026-12-16): the mtx status line is an INFO diagnostic, so it is read from stderr.
 for name in ("default", "explicit_root_with_spaces", "unwritable_target"):
     case = root / name
     case.mkdir(parents=True, exist_ok=True)
@@ -28,10 +29,10 @@ for name in ("default", "explicit_root_with_spaces", "unwritable_target"):
         extra += ["--run-id", "matrix_blocked"]
     result = invoke([compiler, "mtx", *extra], case)
     if name == "unwritable_target":
-        ok = result["exit"] != 0 and "PASS" not in result["stdout"]
+        ok = result["exit"] != 0 and "PASS" not in result["stderr"]
     else:
         found = []
-        match = re.search(r"matris dosyasi uretildi -> (.+)", result["stdout"])
+        match = re.search(r"matris dosyasi uretildi -> (.+)", result["stderr"])
         matrix_dir = Path(match[1].strip()) if match else output / "matrices"
         if not matrix_dir.is_absolute():
             matrix_dir = case / matrix_dir
@@ -41,7 +42,7 @@ for name in ("default", "explicit_root_with_spaces", "unwritable_target"):
             if path.is_file() and isinstance(json.loads(path.read_text(encoding="utf-8")), (dict, list)):
                 found.append(str(path))
         result["files"] = found
-        ok = result["exit"] == 0 and len(found) == 5 and "PASS" in result["stdout"]
+        ok = result["exit"] == 0 and len(found) == 5 and "PASS" in result["stderr"]
     result.update(test=name, **{"pass": ok})
     rows.append(result)
     print(f"{'PASS' if ok else 'FAIL'} {name} exit={result['exit']}", flush=True)

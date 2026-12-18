@@ -150,6 +150,21 @@ Function UXBInterpExtNumIsValue(ByRef value As UXBInterpValue) As Integer
     Return 0
 End Function
 
+' S-789: a machine number stored into a BIGINT variable (`c = 12`, `c = k` with k AS I64) becomes that big value,
+' as on the AST interpreter; it used to keep the integer under the BIGINT name and PRINT showed an empty line.
+Function UXBInterpExtNumApplyDeclared(ByRef v As UXBInterpValue, ByRef declaredType As String, ByRef handled As Integer) As UXBInterpValue
+    handled = 0
+    ' Hot path (every typed store): no text is built unless the declared type can be a big integer.
+    If InStr(declaredType, "BIG") = 0 AndAlso InStr(declaredType, "big") = 0 AndAlso InStr(declaredType, "Big") = 0 Then Return v
+    Dim t As String = UCase(Trim(declaredType))
+    If Left(t, 5) = "TYPE_" Then t = Mid(t, 6)
+    If t <> "BIGINT" AndAlso t <> "BIGI" AndAlso t <> "BIGINTEGER" Then Return v
+    If UXBInterpExtNumIsValue(v) <> 0 OrElse UXBInterpIsMachineNumeric(v) = 0 Then Return v
+    handled = 1
+    Dim bigErr As String
+    Return UXBInterpExtNumCreate("BIGI", UXBInterpValueToString(v), 0, bigErr)
+End Function
+
 Private Function UXBInterpExtNumCoerce(ByRef sourceValue As UXBInterpValue, ByRef peerValue As UXBInterpValue, ByRef errText As String) As UXBInterpValue
     If UXBInterpExtNumIsValue(sourceValue) <> 0 Then Return sourceValue
     ' S-760: only a machine number (integer/float/boolean) widens to the peer's big kind; a string needs an

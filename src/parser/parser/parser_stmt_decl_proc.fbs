@@ -261,6 +261,23 @@ Private Function ParseParamDeclarator(ByRef ps As ParseState) As Integer
         ps.ast.nodes(paramNode).typeName = canonicalParamType
     End If
 
+    ' S-561: `b AS I32 = 10` -- a default value. The expression is kept under a PARAM_DEFAULT child
+    ' (left); semantic_param_defaults.fbs checks it, fills the missing arguments at every call and
+    ' removes the node before any other semantic step.
+    Dim eqTok As Token = CurToken(ps)
+    If eqTok.kind = "OP" AndAlso eqTok.lexeme = "=" Then
+        AdvanceTok ps
+        Dim defaultExpr As Integer = ParseExpression(ps)
+        If defaultExpr = -1 Then
+            If ps.lastError = "" Then ps.lastError = "parameter default value expected after ="
+            Return -1
+        End If
+        Dim defaultNode As Integer = MakeNodeFromToken(ps, "PARAM_DEFAULT", "", "", eqTok)
+        If defaultNode = -1 Then Return -1
+        ASTSetLeft ps.ast, defaultNode, defaultExpr
+        ASTAddChild ps.ast, paramNode, defaultNode
+    End If
+
     Return paramNode
 End Function
 

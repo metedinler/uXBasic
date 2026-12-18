@@ -1,5 +1,7 @@
 [CmdletBinding()]
-param([string]$Uxb = ".\bin\uxb.exe", [string]$Filtre = "", [int]$Paralel = 0, [string]$Programlar = "", [string]$Haric = "", [string]$Motorlar = "")
+param([string]$Uxb = ".\bin\uxb.exe", [string]$Filtre = "", [int]$Paralel = 0, [string]$Programlar = "", [string]$Haric = "", [string]$Motorlar = "", [string]$Kok = "")
+# -Kok <klasor> (2026-12-17): ayni bicimdeki baska bir paket klasorunu kosar (<klasor>\*.uxb + <klasor>\expected\);
+#   verilmezse bu betigin klasoru (tests\kv_kapanis). Ornek: -Kok tests\anahtar_kapsam
 # Kilavuz V2 kayitlarinin (SORUN_TAKIP S-numaralari) kapanis testleri. Dosya adi onekleri kaydi gosterir (s623_..., s569_...).
 # Secim (2026-12-11): -Filtre <parca> (ad icerir), -Programlar a,b (tam ad, uzantisiz), -Haric a,b* (joker),
 #   -Motorlar AST,MIR,x64,AST-x64,JS,WASM (expected listesiyle kesisim). -Paralel N: programlar N ayri
@@ -12,8 +14,13 @@ param([string]$Uxb = ".\bin\uxb.exe", [string]$Filtre = "", [int]$Paralel = 0, [
 # Native yollar icin yalitilmis calisma ani dizini UXB_NATIVE_RUNTIME_DIR ortam degiskeniyle verilebilir (derleyiciye aktarilir).
 $ErrorActionPreference = "Continue"
 . (Join-Path $PSScriptRoot '..\support\controlled_process.ps1')
-$root = $PSScriptRoot
 $repo = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+$root = $PSScriptRoot
+if ($Kok) {
+  $kokYol = if ([IO.Path]::IsPathRooted($Kok)) { $Kok } else { Join-Path $repo $Kok }
+  if (-not (Test-Path -LiteralPath $kokYol -PathType Container)) { Write-Host "HATA: -Kok klasoru yok: $kokYol" -ForegroundColor Red; exit 2 }
+  $root = (Resolve-Path -LiteralPath $kokYol).Path
+}
 $wat2wasmExe = Join-Path $repo "tools\wabt\bin\wat2wasm.exe"
 $nodeExe = (Get-Command node -ErrorAction SilentlyContinue).Source
 if (-not [IO.Path]::IsPathRooted($Uxb)) { $Uxb = (Resolve-Path $Uxb).Path }
@@ -95,6 +102,7 @@ if ($Paralel -gt 1 -and $secilen.Count -gt 1) {
         $f = $q.Dequeue(); $lg = Join-Path $tmpRoot ($f.BaseName + ".plog")
         $a = @('-NoProfile', '-File', $self, '-Uxb', $Uxb, '-Programlar', $f.BaseName)
         if ($Motorlar) { $a += @('-Motorlar', $Motorlar) }
+        if ($Kok) { $a += @('-Kok', $root) }
         $p = Start-Process pwsh -ArgumentList $a -WorkingDirectory $repo -RedirectStandardOutput $lg -RedirectStandardError ($lg + '.err') -PassThru -NoNewWindow
         $run[$p.Id] = @{ p = $p; f = $f; lg = $lg }
       }

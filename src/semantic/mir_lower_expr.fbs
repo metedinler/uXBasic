@@ -1716,7 +1716,9 @@ Private Function MIRLowerExprNode(ByRef ps As ParseState, ByVal nodeIdx As Integ
         ' S-219: ROL/ROR are width-preserving integer operations.  The
         ' machine implementation may use a 64-bit scratch register, but the
         ' language result has the left operand's declared integer type.
-        If binaryResultType = "" And (UCase(Trim(bop)) = "ROL" Or UCase(Trim(bop)) = "ROR") Then
+        ' S-818 (2026-12-17): SHL/SHR de soldaki islenenin genisligini korur; native x64 zaten
+        ' `U8 129 SHL 1` = 2 veriyordu, MIR/JS/WASM ise 258 (motorlar ayrisiyordu).
+        If binaryResultType = "" And (UCase(Trim(bop)) = "ROL" Or UCase(Trim(bop)) = "ROR" Or UCase(Trim(bop)) = "SHL" Or UCase(Trim(bop)) = "SHR") Then
             Dim rotateResultType As String
             If MIRTryInferExprTypeName(ps, n.left, rotateResultType) <> 0 Then
                 rotateResultType = MIRCanonicalTypeName(rotateResultType)
@@ -1815,6 +1817,33 @@ Private Function MIRLowerExprNode(ByRef ps As ParseState, ByVal nodeIdx As Integ
         Dim injectReceiver As Integer
         Dim receiverVar As String
         callName = UCase(Trim(n.value))
+
+        If callName = "INKEY" AndAlso MIRChildCount(ps, nodeIdx) = 2 Then
+            ' S-785 / R2 F-021: INKEY(flags, state) is key = INKEY(flags) followed by state = 1 when a key
+            ' came, else 0 -- in shared MIR, so the MIR interpreter and native x64 write the state like AST.
+            Dim inkeyStateNode As Integer = MIRChildAt(ps, nodeIdx, 1)
+            If inkeyStateNode < 0 OrElse UCase(Trim(ps.ast.nodes(inkeyStateNode).kind)) <> "IDENT" Then errText = "mir: INKEY state target must be variable": Return 0
+            Dim inkeyFlags As String
+            If MIRLowerExprNode(ps, MIRChildAt(ps, nodeIdx, 0), module, fnIdx, blkIdx, tempSeed, inkeyFlags, errText) = 0 Then Return 0
+            MIRSetCurrentSourceFromAstNode ps, nodeIdx
+            Dim inkeyKey As String = MIRNextTemp(tempSeed)
+            MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, inkeyKey, 2, "INKEY", inkeyFlags
+            MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "I32"
+            Dim inkeyZero As String = MIRNextTemp(tempSeed)
+            MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_LOAD_CONST, inkeyZero, 1, "0"
+            Dim inkeyHit As String = MIRNextTemp(tempSeed)
+            MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_NE, inkeyHit, 2, inkeyKey, inkeyZero
+            MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "BOOLEAN"
+            Dim inkeyState As String = MIRNextTemp(tempSeed)
+            MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_NEG, inkeyState, 1, inkeyHit   ' TRUE (-1) -> 1
+            MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "I32"
+            Dim inkeyStateType As String
+            If MIRTryInferExprTypeName(ps, inkeyStateNode, inkeyStateType) = 0 Then inkeyStateType = "I32"
+            MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_STORE_VAR, Trim(ps.ast.nodes(inkeyStateNode).value), 1, inkeyState
+            MIRSetLastInstructionMetadata module, fnIdx, blkIdx, MIRCanonicalTypeName(inkeyStateType)
+            valueNameOut = inkeyKey
+            Return 1
+        End If
 
         If callName = "ERASE" Then
             If MIRChildCount(ps, nodeIdx) <> 1 Then errText = "mir: ERASE expects exactly one array identifier": Return 0
@@ -2351,6 +2380,30 @@ If callName = "CHAIN" Then Return MIRLowerChainExpr(ps, nodeIdx, module, fnIdx, 
             End If
         End If
 
+        ' S-807 (2026-12-18): the public text-length surface is lowered to two target-neutral services:
+        ' LEN(s) / LEN(UTF8|BYTES, s) = UTF-8 byte count, and CPLEN(s) / LEN(CODEPOINT|UTF32|GRAPHEME, s) =
+        ' code point count (CPCOUNT). The two-operand CPLEN(text, pos) that FOR EACH over a STRING emits
+        ' (iterator_lowering.fbs) is appended directly and never comes through here. The selector node is
+        ' skipped the same way as a ROUND mode node. UTF16/ASCII keep the selector form (MIR/JS services).
+        If skipFirstCallChild = 0 AndAlso UCase(Trim(callName)) = "CPLEN" Then
+            Dim cpArg As Integer = n.firstChild
+            If cpArg <> -1 AndAlso ps.ast.nodes(cpArg).nextSibling = -1 Then callName = "CPCOUNT"
+        ElseIf skipFirstCallChild = 0 AndAlso UCase(Trim(callName)) = "LEN" Then
+            Dim lenSel As Integer = n.firstChild
+            If lenSel <> -1 AndAlso ps.ast.nodes(lenSel).nextSibling <> -1 Then
+                Dim lenSelKind As String = UCase(Trim(ps.ast.nodes(lenSel).kind))
+                If lenSelKind = "IDENT" OrElse lenSelKind = "KEYWORD_REF" Then
+                    Select Case UCase(Trim(ps.ast.nodes(lenSel).value))
+                    Case "UTF8", "BYTES"
+                        roundModeNode = lenSel
+                    Case "CODEPOINT", "UTF32", "GRAPHEME"
+                        roundModeNode = lenSel
+                        callName = "CPCOUNT"
+                    End Select
+                End If
+            End If
+        End If
+
         Dim childCount As Integer
         childCount = 0
         Dim ch As Integer
@@ -2486,8 +2539,10 @@ If callName = "CHAIN" Then Return MIRLowerChainExpr(ps, nodeIdx, module, fnIdx, 
         Dim nestedInlineOffset As Integer, nestedInlineStride As Integer
         If MIRTryResolveInlineFieldArray(ps, nodeIdx, nestedInlineRoot, nestedInlineField, nestedInlineType, nestedInlineOffset, nestedInlineStride) <> 0 Then
             Dim nestedInlineIndex As String, nestedInlineTemp As String
-            If MIRInlineFieldStaticIndex(ps, ps.ast.nodes(nodeIdx).left, nestedInlineRoot, nestedInlineField, nestedInlineIndex) = 0 Then
-                If MIRLowerExprNode(ps, MIRChildAt(ps, ps.ast.nodes(nodeIdx).left, 0), module, fnIdx, blkIdx, tempSeed, nestedInlineIndex, errText) = 0 Then Return 0
+            ' S-334: the element call sits at the base of the member chain (`s.kutular(i).sol.x`).
+            Dim nestedInlineCall As Integer = MIRInlineFieldChainCall(ps, nodeIdx)
+            If MIRInlineFieldStaticIndex(ps, nestedInlineCall, nestedInlineRoot, nestedInlineField, nestedInlineIndex) = 0 Then
+                If MIRLowerExprNode(ps, MIRChildAt(ps, nestedInlineCall, 0), module, fnIdx, blkIdx, tempSeed, nestedInlineIndex, errText) = 0 Then Return 0
             End If
             nestedInlineTemp = MIRNextTemp(tempSeed)
             Dim nestedInlineRootType As String, nestedInlineLower As Integer, nestedInlineCount As Integer

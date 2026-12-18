@@ -756,6 +756,39 @@ Function MIRX64EmitLoadIndexed(ByRef ins As MIRIRInstruction, ByRef cg As MIRX64
         If MIRX64StoreXmmToVar(cg, "xmm0", ins.result, errText) = 0 Then Return 0
         MIRX64MarkOperandTypeName cg, ins.result, "F64"
         Return 1
+    ElseIf elemType = "F128" Or elemType = "FLOAT128" Or elemType = "QUAD" Then
+        ' S-826: the 16-byte cell holds an IEEE binary128. Its sign+15-bit exponent word is
+        ' the x87 extended one, so rebuild the 80-bit value (fraction bits shifted back,
+        ' explicit integer bit set for a non-zero exponent) and narrow it via `fld tword`.
+        Dim f128TempOffset As Integer
+        If MIRX64EnsureLocalSlot(cg, ins.result, f128TempOffset) = 0 Then
+            errText = "MIR x64 arrays: cannot allocate F128 indexed-load result"
+            Return 0
+        End If
+        MIRX64SetLocalType cg, ins.result, "F64"
+        MIRX64Emit cg, "    mov rax, qword [rcx+8]"
+        MIRX64Emit cg, "    mov r8, qword [rcx]"
+        MIRX64Emit cg, "    mov rdx, rax"
+        MIRX64Emit cg, "    shr rdx, 48"
+        MIRX64Emit cg, "    shl rax, 16"
+        MIRX64Emit cg, "    shr r8, 48"
+        MIRX64Emit cg, "    or rax, r8"
+        MIRX64Emit cg, "    shr rax, 1"
+        MIRX64Emit cg, "    xor r9d, r9d"
+        MIRX64Emit cg, "    test edx, 32767"
+        MIRX64Emit cg, "    setnz r9b"
+        MIRX64Emit cg, "    shl r9, 63"
+        MIRX64Emit cg, "    or rax, r9"
+        MIRX64Emit cg, "    sub rsp, 16"
+        MIRX64Emit cg, "    mov qword [rsp], rax"
+        MIRX64Emit cg, "    mov word [rsp+8], dx"
+        MIRX64Emit cg, "    fld tword [rsp]"
+        MIRX64Emit cg, "    fstp qword [rsp]"
+        MIRX64Emit cg, "    movsd xmm0, qword [rsp]"
+        MIRX64Emit cg, "    add rsp, 16"
+        If MIRX64StoreXmmToVar(cg, "xmm0", ins.result, errText) = 0 Then Return 0
+        MIRX64MarkOperandTypeName cg, ins.result, "F64"
+        Return 1
     End If
 
     ' The element's SIGNEDNESS decides how a narrow cell widens into the 64-bit register:
@@ -834,6 +867,27 @@ Function MIRX64EmitStoreIndexed(ByRef ins As MIRIRInstruction, ByRef cg As MIRX6
         MIRX64Emit cg, "    fld qword [rsp]"
         MIRX64Emit cg, "    add rsp, 16"
         MIRX64Emit cg, "    fstp tword [rcx]"
+        Return 1
+    ElseIf elemType = "F128" Or elemType = "FLOAT128" Or elemType = "QUAD" Then
+        ' S-826: write a real IEEE binary128: widen through x87 extended (same sign+exponent
+        ' word), drop the explicit integer bit and spread the 63 fraction bits over the
+        ' 112-bit binary128 fraction (rcx is untouched by the float operand load).
+        If MIRX64LoadFloatOperandToXmm(cg, ins.operands(2), "xmm0", errText) = 0 Then Return 0
+        MIRX64Emit cg, "    sub rsp, 16"
+        MIRX64Emit cg, "    movsd qword [rsp], xmm0"
+        MIRX64Emit cg, "    fld qword [rsp]"
+        MIRX64Emit cg, "    fstp tword [rsp]"
+        MIRX64Emit cg, "    mov rax, qword [rsp]"
+        MIRX64Emit cg, "    movzx rdx, word [rsp+8]"
+        MIRX64Emit cg, "    add rsp, 16"
+        MIRX64Emit cg, "    shl rax, 1"
+        MIRX64Emit cg, "    mov r8, rax"
+        MIRX64Emit cg, "    shl r8, 48"
+        MIRX64Emit cg, "    mov qword [rcx], r8"
+        MIRX64Emit cg, "    shr rax, 16"
+        MIRX64Emit cg, "    shl rdx, 48"
+        MIRX64Emit cg, "    or rax, rdx"
+        MIRX64Emit cg, "    mov qword [rcx+8], rax"
         Return 1
     End If
 
@@ -962,6 +1016,10 @@ Function MIRX64EmitInlineFieldArrayLoad(ByRef ins As MIRIRInstruction, ByRef cg 
     If MIRX64EmitInlineFieldArrayAddress(ins, cg, "rcx", errText) = 0 Then Return 0
     Dim elemType As String = MIRCanonicalTypeName(ins.operands(3))
     Dim widthValue As Integer = ValInt(ins.operands(5))
+    ' S-334: for a member of a record element (`s.kutular(i).sol.x`) operand 5 is the element stride, not the
+    ' member's width; the scalar's own ABI size is the access width.
+    Dim typeWidth As Integer = MIRX64ArrayElementBytes(elemType)
+    If typeWidth > 0 Then widthValue = typeWidth
     If elemType = "STRING" Then
         MIRX64Emit cg, "    mov rax, qword [rcx]"
         MIRX64MarkOperandTypeName cg, ins.result, "STRING"
@@ -992,6 +1050,9 @@ Function MIRX64EmitInlineFieldArrayStore(ByRef ins As MIRIRInstruction, ByRef cg
     If MIRX64EmitInlineFieldArrayAddress(ins, cg, "rcx", errText) = 0 Then Return 0
     Dim elemType As String = MIRCanonicalTypeName(ins.operands(4))
     Dim widthValue As Integer = ValInt(ins.operands(6))
+    ' S-334: operand 6 is the element stride for a member of a record element; store the scalar's ABI width.
+    Dim typeWidth As Integer = MIRX64ArrayElementBytes(elemType)
+    If typeWidth > 0 Then widthValue = typeWidth
     If elemType = "STRING" Then
         If MIRX64LoadOperandToReg(cg, ins.operands(3), "rax", errText) = 0 Then Return 0
         MIRX64EmitOwnedStringStore cg, "    ; R2 inline TYPE STRING field", "rax"

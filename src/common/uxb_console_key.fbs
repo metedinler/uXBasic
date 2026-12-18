@@ -1,0 +1,74 @@
+#ifndef UXB_COMMON_UXB_CONSOLE_KEY_FBS
+#define UXB_COMMON_UXB_CONSOLE_KEY_FBS
+
+#include once "uxb_stdin.fbs"
+
+' S-785 (R2 F-021/F-022): one keyboard source for the interpreters (AST and MIR), with the same rules as the
+' native runtime (native/uxb_runtime/uxb_runtime_mir.cpp __uxb_rt_getkey_i64 / __uxb_rt_inkey_i64):
+'   GETKEY()  waits for one real key and returns its code (0..255)
+'   INKEY(f)  returns the code of a key that is already there, otherwise 0 (never waits)
+' The caller first takes a key from its debugger queue (deterministic tests, --debug key injection).
+' Key source: the console keyboard when standard input is a console; otherwise the bytes of standard input
+' (a file or a pipe: `uxb run p.uxb < tuslar.txt`), the same stream INPUT reads. Enter is 13 on both
+' (a CR LF or a lone LF of a text file reads as one 13). GETKEY never pretends with a fake 0 (F-022):
+' when the input has ended there is no key, and the caller reports UXB_GETKEY_NO_INPUT.
+
+Declare Function UxbCkGetch Cdecl Lib "msvcrt" Alias "_getch" () As Long
+Declare Function UxbCkKbhit Cdecl Lib "msvcrt" Alias "_kbhit" () As Long
+Declare Function UxbCkGetStdHandle StdCall Lib "kernel32" Alias "GetStdHandle" (ByVal nStdHandle As ULong) As Any Ptr
+Declare Function UxbCkGetConsoleMode StdCall Lib "kernel32" Alias "GetConsoleMode" (ByVal hConsole As Any Ptr, ByVal lpMode As ULong Ptr) As Long
+
+Const UXB_GETKEY_NO_INPUT_TEXT As String = "UXB_GETKEY_NO_INPUT: GETKEY() has no key to wait for: standard input ended"
+
+' S-788 (R2 F-022): INKEY's flags are 0 or 1. A constant is checked at compile time
+' (type_infer_expr.fbs); a value known only at run time is checked here, with the same words on every
+' engine (native runtime __uxb_rt_inkey_flags_i64, runtime/js, runtime/wasm). "" = valid.
+Function UXBInkeyFlagsError(ByVal flags As LongInt) As String
+    If flags = 0 OrElse flags = 1 Then Return ""
+    Return "UXB_INKEY_FLAGS: INKEY flags must be 0 or 1, not " & LTrim(Str(flags))
+End Function
+
+Dim Shared gUxbCkLastWasCr As Integer = 0
+
+' 1 when standard input is an interactive console (a real keyboard), 0 for files, pipes and no console.
+Function UXBConsoleHasKeyboard() As Integer
+    Const UXB_STD_INPUT_HANDLE As ULong = &hFFFFFFF6UL   ' (DWORD)-10
+    Dim h As Any Ptr = UxbCkGetStdHandle(UXB_STD_INPUT_HANDLE)
+    If h = 0 OrElse h = Cast(Any Ptr, -1) Then Return 0
+    Dim mode As ULong = 0
+    If UxbCkGetConsoleMode(h, @mode) = 0 Then Return 0
+    Return 1
+End Function
+
+' One key byte from redirected standard input; LF after CR is skipped and a lone LF reads as 13.
+Private Function UXBConsoleStdinKey(ByVal waitForKey As Integer, ByRef keyOut As Integer) As Integer
+    Do
+        If waitForKey = 0 AndAlso UxbStdinByteWaiting() = 0 Then Return 0
+        Dim b As Integer
+        If UxbStdinReadByte(b) = 0 Then Return 0
+        If b = 10 Then
+            If gUxbCkLastWasCr <> 0 Then
+                gUxbCkLastWasCr = 0
+                Continue Do
+            End If
+            b = 13
+        Else
+            gUxbCkLastWasCr = IIf(b = 13, 1, 0)
+        End If
+        keyOut = b
+        Return 1
+    Loop
+    Return 0
+End Function
+
+' waitForKey <> 0: GETKEY; waitForKey = 0: INKEY. Returns 1 and keyOut when a key came, 0 when none
+' (INKEY: nothing waiting; GETKEY: standard input ended -- the caller raises UXB_GETKEY_NO_INPUT).
+Function UXBConsoleReadKey(ByVal waitForKey As Integer, ByRef keyOut As Integer) As Integer
+    keyOut = 0
+    If UXBConsoleHasKeyboard() = 0 Then Return UXBConsoleStdinKey(waitForKey, keyOut)
+    If waitForKey = 0 AndAlso UxbCkKbhit() = 0 Then Return 0
+    keyOut = CInt(UxbCkGetch() And 255)
+    Return 1
+End Function
+
+#endif

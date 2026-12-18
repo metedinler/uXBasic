@@ -245,6 +245,19 @@ Function ParseForStmt(ByRef ps As ParseState, ByRef firstTok As Token) As Intege
     End If
     AdvanceTok ps
 
+    ' S-790 (R2 D30 STREAM example): `FOR i AS I32 = 1 TO n` declares the counter. The type is kept on
+    ' the FOR_STMT (role FOR_DECL); semantic_for_decl.fbs turns it into `DIM i AS I32` right before the loop.
+    Dim forDeclType As String = ""
+    If MatchKeyword(ps, "AS") Then
+        Dim forTypeTok As Token = CurToken(ps)
+        If ValidateTypeToken(ps, forTypeTok) = 0 Then
+            If ps.lastError = "" Then ps.lastError = "FOR: loop variable type expected after AS"
+            Return -1
+        End If
+        forDeclType = CanonicalTypeNameForParser(forTypeTok.lexeme)
+        AdvanceTok ps
+    End If
+
     If MatchOp(ps, "=") = 0 Then
         ps.lastError = "missing = in FOR"
         Return -1
@@ -273,6 +286,11 @@ Function ParseForStmt(ByRef ps As ParseState, ByRef firstTok As Token) As Intege
 
     Dim forNode As Integer
     forNode = MakeNodeFromToken(ps, "FOR_STMT", nameTok.lexeme, "", firstTok)
+    If forNode = -1 Then Return -1
+    If forDeclType <> "" Then
+        ps.ast.nodes(forNode).typeName = forDeclType
+        ps.ast.nodes(forNode).role = "FOR_DECL"
+    End If
     ASTAddChild ps.ast, forNode, startExpr
     ASTAddChild ps.ast, forNode, endExpr
     ASTAddChild ps.ast, forNode, stepExpr

@@ -571,7 +571,7 @@ Private Function UXBJsIsRuntimeBuiltinName(ByRef callName As String) As Integer
         Return 1
     Case "_UXB_VAL_STATUS", "_UXB_VALI8_VALUE", "_UXB_VALU8_VALUE", "_UXB_VALI16_VALUE", "_UXB_VALU16_VALUE", "_UXB_VALI32_VALUE", "_UXB_VALU32_VALUE", "_UXB_VALI64_VALUE", "_UXB_VALU64_VALUE", "_UXB_VALF32_VALUE", "_UXB_VALF64_VALUE"   ' TIP-P2b
         Return 1
-    Case "ASC", "CHR", "VAL", "STR", "CINT", "CLNG", "CSNG", "CDBL", "LEN", "CPLEN", "LEFT", "RIGHT", "MID", "INSTR", "LCASE", "UCASE", "LTRIM", "RTRIM", "TRIM", "SPACE", "STRING", "HEX", "OCT", "BIN", "BIGINIT", "RATIONAL.FROM_I64", "RATIONAL.FROM_PAIR", "RATIONAL.ADD", "RATIONAL.SUB", "RATIONAL.MUL", "RATIONAL.DIV", "RATIONAL.EQ", "RATIONAL.NE", "RATIONAL.LT", "RATIONAL.LE", "RATIONAL.GT", "RATIONAL.GE"
+    Case "ASC", "CHR", "VAL", "STR", "CINT", "CLNG", "CSNG", "CDBL", "LEN", "CPLEN", "CPCOUNT", "LEFT", "RIGHT", "MID", "INSTR", "LCASE", "UCASE", "LTRIM", "RTRIM", "TRIM", "SPACE", "STRING", "HEX", "OCT", "BIN", "BIGINIT", "RATIONAL.FROM_I64", "RATIONAL.FROM_PAIR", "RATIONAL.ADD", "RATIONAL.SUB", "RATIONAL.MUL", "RATIONAL.DIV", "RATIONAL.EQ", "RATIONAL.NE", "RATIONAL.LT", "RATIONAL.LE", "RATIONAL.GT", "RATIONAL.GE"
         Return 1
     End Select
     Return 0
@@ -583,7 +583,7 @@ Private Function UXBJsEmitRuntimeBuiltin(ByRef ins As MIRIRInstruction, ByRef ou
         If Trim(ins.result) <> "" Then outText &= "      " & UXBJsAssignTarget(ins.result) & " = ux.builtin(" & UXBJsQuote(callName) & ", []);" & Chr(10)
     Case "ABS", "SQR", "SQRT", "SIN", "COS", "TAN", "ATN", "LOG", "EXP", "FIX", "INT", "ROUND", "ROUND_EVEN", "ROUND_AWAY", "ROUND_TRUNC", "ROUND_FLOOR", "ROUND_CEIL", "SGN", "RND", "TIMER", "ISNAN", "ISINF", "ISFINITE", "_UXB_VAL_STATUS", "_UXB_VALI8_VALUE", "_UXB_VALU8_VALUE", "_UXB_VALI16_VALUE", "_UXB_VALU16_VALUE", "_UXB_VALI32_VALUE", "_UXB_VALU32_VALUE", "_UXB_VALI64_VALUE", "_UXB_VALU64_VALUE", "_UXB_VALF32_VALUE", "_UXB_VALF64_VALUE"
         If Trim(ins.result) <> "" Then outText &= "      " & UXBJsAssignTarget(ins.result) & " = ux.builtin(" & UXBJsQuote(callName) & ", [" & args & "]);" & Chr(10)
-    Case "ASC", "CHR", "VAL", "STR", "CINT", "CLNG", "CSNG", "CDBL", "LEN", "CPLEN", "LEFT", "RIGHT", "MID", "INSTR", "LCASE", "UCASE", "LTRIM", "RTRIM", "TRIM", "SPACE", "STRING", "HEX", "OCT", "BIN", "BIGINIT", "RATIONAL.FROM_I64", "RATIONAL.FROM_PAIR", "RATIONAL.ADD", "RATIONAL.SUB", "RATIONAL.MUL", "RATIONAL.DIV", "RATIONAL.EQ", "RATIONAL.NE", "RATIONAL.LT", "RATIONAL.LE", "RATIONAL.GT", "RATIONAL.GE"
+    Case "ASC", "CHR", "VAL", "STR", "CINT", "CLNG", "CSNG", "CDBL", "LEN", "CPLEN", "CPCOUNT", "LEFT", "RIGHT", "MID", "INSTR", "LCASE", "UCASE", "LTRIM", "RTRIM", "TRIM", "SPACE", "STRING", "HEX", "OCT", "BIN", "BIGINIT", "RATIONAL.FROM_I64", "RATIONAL.FROM_PAIR", "RATIONAL.ADD", "RATIONAL.SUB", "RATIONAL.MUL", "RATIONAL.DIV", "RATIONAL.EQ", "RATIONAL.NE", "RATIONAL.LT", "RATIONAL.LE", "RATIONAL.GT", "RATIONAL.GE"
         If Trim(ins.result) <> "" Then
             If callName = "STR" And ins.operandCount >= 2 And UXBJsTypeIsF32(UXBJsStaticTypeForOperand(ins.operands(1))) <> 0 Then
                 outText &= "      " & UXBJsAssignTarget(ins.result) & " = ux.formatF32(" & UXBJsOperand(ins.operands(1)) & ");" & Chr(10)
@@ -607,6 +607,9 @@ Private Function UXBJsEmitCall(ByRef ins As MIRIRInstruction, ByRef outText As S
     callName = UXBJsCallName(ins.operands(0))
     args = UXBJsArgsForCall(ins, 1, callName)
     If UXBJsNativeOnly(callName) <> 0 Then Return UXBJsEmitNativeBlocked(ins, outText, callName)
+    ' S-030 (2026-12-18): SLOT_DEF/SLOT_CAP only register a task lane's metadata (the MIR interpreter keeps
+    ' it in a table, native x64 emits nothing); SPAWN/TASKGROUP do not read it, so the web targets emit nothing.
+    If UCase(callName) = "SLOT_DEF" Or UCase(callName) = "SLOT_CAP" Then Return 1
 
     If callName = "__UXB_DATA_APPEND" Or callName = "__UXB_DATA_RESTORE" Then
         outText &= "      await ux.callHost(" & UXBJsQuote(callName) & ", [" & args & "]);" & Chr(10)
@@ -632,7 +635,15 @@ Private Function UXBJsEmitCall(ByRef ins As MIRIRInstruction, ByRef outText As S
     Case "PRINT_SEP_SPACE"
         outText &= "      ux.printSeparator(""space"");" & Chr(10)
     Case "INPUT"
+        ' S-788: the shared MIR lowering gives INPUT its target's type (S-787); the runtime converts the line
+        ' to it like the native runtime (leading number, else 0) instead of STORE_VAR's Number()/BigInt().
+        Dim inputTypeArg As String = UCase(Trim(ins.resultType))
+        If args = "" AndAlso inputTypeArg <> "" AndAlso inputTypeArg <> "MISSING" AndAlso inputTypeArg <> "INFERRED" Then args = UXBJsQuote(inputTypeArg)
         If Trim(ins.result) <> "" Then outText &= "      " & UXBJsAssignTarget(ins.result) & " = await ux.input(" & args & ");" & Chr(10)
+    Case "INSTANCEOF"
+        ' S-547: the second operand names a class; it is text, not a variable lookup.
+        If ins.operandCount <> 3 Then errText = "JS INSTANCEOF expects object and class": Return 0
+        If Trim(ins.result) <> "" Then outText &= "      " & UXBJsAssignTarget(ins.result) & " = ux.instanceOf(" & UXBJsOperand(ins.operands(1)) & ", " & UXBJsQuote(UCase(Trim(ins.operands(2)))) & ");" & Chr(10)
     Case "CLS"
         outText &= "      ux.cls();" & Chr(10)
     Case "COLOR"
@@ -848,9 +859,24 @@ End Function
 
 ' S-085: genis (I64/U64) sonuclu ikili islem BigInt uzerinde, 64 bite sarilarak; genis islenenli tamsayi karsilastirmasi
 ' BigInt uzerinde kesin yapilir. Islenmeyen durumda 0 doner ve Number yolu kullanilir.
+' S-778: BIGINT (GMP BIGI on the other engines) operand or result.
+Private Function UXBJsTypeIsBigInteger(ByRef rawType As String) As Integer
+    Select Case UXBJsNormType(rawType)
+    Case "BIGINT", "BIGI": Return 1
+    End Select
+    Return 0
+End Function
+
 Private Function UXBJsWideBinaryExpression(ByRef ins As MIRIRInstruction, ByRef op As String, ByRef exprOut As String) As Integer
     Dim l As String = UXBJsOperand(ins.operands(0))
     Dim r As String = UXBJsOperand(ins.operands(1))
+    ' S-778: arithmetic and comparison on BIGINT go through ux.bigOp: exact BigInt with the GMP rules of the
+    ' other engines (Number operands widened, \ and / truncate, MOD never negative, same error words).
+    If UXBJsTypeIsBigInteger(ins.resultType) <> 0 OrElse UXBJsTypeIsBigInteger(UXBJsStaticTypeForOperand(ins.operands(0))) <> 0 _
+       OrElse UXBJsTypeIsBigInteger(UXBJsStaticTypeForOperand(ins.operands(1))) <> 0 Then
+        exprOut = "ux.bigOp(" & UXBJsQuote(op) & ", " & l & ", " & r & ")"
+        Return 1
+    End If
     If UXBJsTypeIsWide(ins.resultType) <> 0 Then
         ' Aritmetik: hibrit yardimci (iki guvenli Number -> Number hizli yol; tasmada BigInt + 64 bit sarma).
         ' Bit islemleri: BigInt uzerinde, ux.bit64 ile hibrit bicime normalize.
@@ -961,6 +987,10 @@ Public Function UXBJsEmitInstruction(ByRef ins As MIRIRInstruction, ByRef outTex
         If ins.operandCount >= 2 Then
             Dim storeExpr As String = UXBJsOperand(ins.operands(1))
             Dim storeTargetType As String = UXBJsStaticTypeForOperand(ins.operands(0))
+            ' S-806: istisna degeri (THROW yuku) sayi da metin de olabilir; ortak istisna degiskeninin tipi
+            ' ilk THROW'dan cikarilip sonraki THROW'a donusum (ux.i64) uygulanirsa metin yuk BigInt(NaN) ile
+            ' cokuyordu. Bu degiskene yazis donusumsuzdur (degeri tasir, tipini degil).
+            If UXBJsIsSharedExceptionVar(ins.operands(0)) <> 0 Then storeTargetType = ""
             Dim storeSourceType As String = UXBJsStaticTypeForOperand(ins.operands(1))
             Dim storeTargetIsRef As Integer = IIf(Left(UCase(Trim(storeTargetType)), 7) = "REF TO ", 1, 0)
             If storeTargetIsRef = 0 And gJsCurrentModulePtr <> 0 Then
@@ -986,6 +1016,8 @@ Public Function UXBJsEmitInstruction(ByRef ins As MIRIRInstruction, ByRef outTex
         ElseIf ins.operandCount >= 1 And Trim(ins.result) <> "" Then
             Dim storeResultExpr As String = UXBJsOperand(ins.operands(0))
             Dim storeResultType As String = UXBJsStaticTypeForOperand(ins.result)
+            ' S-806: MIR'in STORE_VAR bicimi hedefi result'ta tasir; ortak istisna degiskeni burada da donusumsuz.
+            If UXBJsIsSharedExceptionVar(ins.result) <> 0 Then storeResultType = ""
             Dim storeResultIsRef As Integer = IIf(Left(UCase(Trim(storeResultType)), 7) = "REF TO ", 1, 0)
             If storeResultIsRef = 0 And gJsCurrentModulePtr <> 0 Then
                 For storeResultGlobalIdx As Integer = 0 To gJsCurrentModulePtr->globalVarCount - 1
@@ -1306,18 +1338,36 @@ Public Function UXBJsEmitInstruction(ByRef ins As MIRIRInstruction, ByRef outTex
         If Trim(ins.result) <> "" And ins.operandCount >= 2 Then outText &= "      " & UXBJsAssignTarget(ins.result) & " = ux.fieldLoad(" & UXBJsOperand(ins.operands(0)) & ", " & UXBJsQuote(ins.operands(1)) & ", " & UXBJsFieldDefaultLiteral(ins.resultType) & ");" & Chr(10)
     Case "FIELD_STORE"
         If ins.operandCount >= 3 Then outText &= "      ux.fieldStore(" & UXBJsOperand(ins.operands(0)) & ", " & UXBJsQuote(ins.operands(1)) & ", " & UXBJsOperand(ins.operands(2)) & ");" & Chr(10)
+    Case "OBJECT_FIELD_ARRAY_LOAD", "OBJECT_FIELD_ARRAY_STORE"
+        ' S-337: element of an array field of a CLASS object = the object's field cell "FIELD(pos)" (+ ".MEMBER"),
+        ' pos = checked index - lower (same key scheme as the MIR interpreter).
+        Dim ofaStoreJs As Integer = IIf(op = "OBJECT_FIELD_ARRAY_STORE", 1, 0)
+        If ins.operandCount <> 8 + ofaStoreJs Or (ofaStoreJs = 0 AndAlso Trim(ins.result) = "") Then errText = "JS " & op & " operands invalid": Return 0
+        Dim ofaFieldJs As String = UCase(Trim(ins.operands(1)))
+        Dim ofaMemberJs As String = UCase(Trim(ins.operands(2)))
+        Dim ofaKeyJs As String = UXBJsQuote(ofaFieldJs & "(") & " + ux.unionIndexOffset(" & UXBJsOperand(ins.operands(3 + ofaStoreJs)) & ", " & UXBJsOperand(ins.operands(4 + ofaStoreJs)) & ", " & UXBJsOperand(ins.operands(5 + ofaStoreJs)) & ", 1, " & UXBJsQuote(ofaFieldJs) & ") + " & UXBJsQuote(")" & IIf(ofaMemberJs <> "" AndAlso ofaMemberJs <> "-", "." & ofaMemberJs, ""))
+        If ofaStoreJs <> 0 Then
+            outText &= "      ux.fieldStore(" & UXBJsOperand(ins.operands(0)) & ", " & ofaKeyJs & ", " & UXBJsOperand(ins.operands(3)) & ");" & Chr(10)
+        Else
+            outText &= "      " & UXBJsAssignTarget(ins.result) & " = ux.fieldLoad(" & UXBJsOperand(ins.operands(0)) & ", " & ofaKeyJs & ", " & UXBJsFieldDefaultLiteral(ins.resultType) & ");" & Chr(10)
+        End If
     Case "UNION_FIELD_LOAD"
-        If Trim(ins.result) = "" Or ins.operandCount <> 5 Then
-            errText = "JS UNION_FIELD_LOAD requires root, field, offset, width, type and result"
+        If Trim(ins.result) = "" Or (ins.operandCount <> 5 And ins.operandCount <> 9) Then
+            errText = "JS UNION_FIELD_LOAD requires root, field, offset, width, type[, index, lower, count, stride] and result"
             Return 0
         End If
-        outText &= "      " & UXBJsAssignTarget(ins.result) & " = ux.unionFieldLoad(" & UXBJsQuote(ins.operands(0)) & ", " & UXBJsQuote(ins.operands(1)) & ", " & UXBJsOperand(ins.operands(2)) & ", " & UXBJsOperand(ins.operands(3)) & ", " & UXBJsQuote(ins.operands(4)) & ");" & Chr(10)
+        ' S-332: an element of an array field inside a UNION adds the checked (index - lower) * stride.
+        Dim unionLoadOffsetJs As String = UXBJsOperand(ins.operands(2))
+        If ins.operandCount = 9 Then unionLoadOffsetJs = "(" & unionLoadOffsetJs & " + ux.unionIndexOffset(" & UXBJsOperand(ins.operands(5)) & ", " & UXBJsOperand(ins.operands(6)) & ", " & UXBJsOperand(ins.operands(7)) & ", " & UXBJsOperand(ins.operands(8)) & ", " & UXBJsQuote(ins.operands(1)) & "))"
+        outText &= "      " & UXBJsAssignTarget(ins.result) & " = ux.unionFieldLoad(" & UXBJsQuote(ins.operands(0)) & ", " & UXBJsQuote(ins.operands(1)) & ", " & unionLoadOffsetJs & ", " & UXBJsOperand(ins.operands(3)) & ", " & UXBJsQuote(ins.operands(4)) & ");" & Chr(10)
     Case "UNION_FIELD_STORE"
-        If ins.operandCount <> 6 Then
-            errText = "JS UNION_FIELD_STORE requires root, field, value, offset, width and type"
+        If ins.operandCount <> 6 And ins.operandCount <> 10 Then
+            errText = "JS UNION_FIELD_STORE requires root, field, value, offset, width, type[, index, lower, count, stride]"
             Return 0
         End If
-        outText &= "      ux.unionFieldStore(" & UXBJsQuote(ins.operands(0)) & ", " & UXBJsQuote(ins.operands(1)) & ", " & UXBJsOperand(ins.operands(2)) & ", " & UXBJsOperand(ins.operands(3)) & ", " & UXBJsOperand(ins.operands(4)) & ", " & UXBJsQuote(ins.operands(5)) & ");" & Chr(10)
+        Dim unionStoreOffsetJs As String = UXBJsOperand(ins.operands(3))
+        If ins.operandCount = 10 Then unionStoreOffsetJs = "(" & unionStoreOffsetJs & " + ux.unionIndexOffset(" & UXBJsOperand(ins.operands(6)) & ", " & UXBJsOperand(ins.operands(7)) & ", " & UXBJsOperand(ins.operands(8)) & ", " & UXBJsOperand(ins.operands(9)) & ", " & UXBJsQuote(ins.operands(1)) & "))"
+        outText &= "      ux.unionFieldStore(" & UXBJsQuote(ins.operands(0)) & ", " & UXBJsQuote(ins.operands(1)) & ", " & UXBJsOperand(ins.operands(2)) & ", " & unionStoreOffsetJs & ", " & UXBJsOperand(ins.operands(4)) & ", " & UXBJsQuote(ins.operands(5)) & ");" & Chr(10)
 
     Case "OPEN", "CLOSE", "GET", "PUT", "SEEK", "DELETE", "EOF", "LOF", "MEMCOPY", "MEMFILL", "PEEK", "POKE", "BROWSER_CALL", "HOST_CALL", "LIBRARY_CALL", "JS_CALL", "EXTFP_CALL", "JSON", "REGEX", "HTTP", "OS", "STRINGX", "LLAMA", "LUA", "PROLOG", "SQLITE", "CURL", "CRYPTO", "ARCHIVE", "IMAGE", "AUDIO", "GRAPHICS", "SERVER", "ONNX", "WEBGPU", "CANVAS"
         args = UXBJsArgsFromInstruction(ins, 0)
@@ -1346,6 +1396,35 @@ Public Function UXBJsEmitInstruction(ByRef ins As MIRIRInstruction, ByRef outTex
                     outText &= "      " & UXBJsAssignTarget(ins.result) & " = " & UXBJsDivisorGuard(rhs, "division by zero", "Math.trunc((" & lhs & ") / (" & rhs & "))") & ";" & Chr(10)
                 Else
                     Dim binExpr As String = UXBJsBinaryExpression(op, lhs, rhs)
+                    If op = "SHL" OrElse op = "SHR" OrElse op = "USHR" Then
+                        ' S-818: dar tamsayida kaydirma sonucu soldaki islenenin genisliginde (U8 129 SHL 1 = 2,
+                        ' I32 1 SHL 31 = -2147483648); native x64 ve WASM ile ayni.
+                        Dim shiftBits As Integer = 0
+                        Dim shiftUnsigned As Integer = 0
+                        Dim shiftType As String = UCase(Trim(ins.resultType))
+                        If Left(shiftType, 5) = "TYPE_" Then shiftType = Mid(shiftType, 6)
+                        Select Case shiftType
+                        Case "U8", "UBYTE": shiftBits = 8: shiftUnsigned = 1
+                        Case "I8", "BYTE", "SBYTE": shiftBits = 8
+                        Case "U16", "USHORT": shiftBits = 16: shiftUnsigned = 1
+                        Case "I16", "SHORT": shiftBits = 16
+                        Case "U32", "UINTEGER", "UINT", "ULONG": shiftBits = 32: shiftUnsigned = 1
+                        Case "I32", "INTEGER", "INT", "LONG": shiftBits = 32
+                        End Select
+                        If shiftBits > 0 Then
+                            Dim shiftSrc As String = "ux.big(" & UXBJsOperand(ins.operands(0)) & ")"
+                            Dim shiftCnt As String = "(ux.big(" & UXBJsOperand(ins.operands(1)) & ") & 63n)"
+                            Dim shiftCore As String
+                            If op = "SHL" Then
+                                shiftCore = "(" & shiftSrc & " << " & shiftCnt & ")"
+                            ElseIf op = "USHR" OrElse shiftUnsigned <> 0 Then
+                                shiftCore = "(BigInt.asUintN(" & LTrim(Str(shiftBits)) & ", " & shiftSrc & ") >> " & shiftCnt & ")"
+                            Else
+                                shiftCore = "(BigInt.asIntN(" & LTrim(Str(shiftBits)) & ", " & shiftSrc & ") >> " & shiftCnt & ")"
+                            End If
+                            binExpr = "Number(BigInt.as" & IIf(shiftUnsigned <> 0, "Uint", "Int") & "N(" & LTrim(Str(shiftBits)) & ", " & shiftCore & "))"
+                        End If
+                    End If
                     If op = "MOD" Then binExpr = UXBJsDivisorGuard(rhs, "modulo by zero", binExpr)
                     If UXBJsTypeIsF32(ins.resultType) <> 0 Then binExpr = "Math.fround(Number(" & binExpr & "))"
                     outText &= "      " & UXBJsAssignTarget(ins.result) & " = " & UXBJsWrapIfU32(ins, op, lhs, rhs, binExpr) & ";" & Chr(10)

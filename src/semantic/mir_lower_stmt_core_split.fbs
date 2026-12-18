@@ -212,7 +212,10 @@ Private Function MIRLowerTopLevelStmtCoreA(ByRef ps As ParseState, ByVal stmtIdx
               Dim inlineRootType As String, inlineLower As Integer, inlineCount As Integer
               If MIRResolveFieldRootType(ps, st.left, inlineRootName, inlineRootType) = 0 Then inlineRootType = ""
               MIRInlineFieldBounds ps, inlineRootType, inlineFieldName, inlineLower, inlineCount
-              MIRAppendInstruction module, fnIdx, blkIdx, "MIR_INLINE_FIELD_ARRAY_STORE", "", 9, inlineRootName, inlineIndexName, inlineFieldName, rhsName, inlineElemType, LTrim(Str(inlineElemOffset)), LTrim(Str(inlineElemSize)), LTrim(Str(inlineLower)), LTrim(Str(inlineCount))
+              ' S-797: compound ops (+=, ...) were silently stored as plain "=" here.
+              Dim inlineStoreValue As String
+              If MIRInlineFieldCompoundValue(ps, stmtIdx, opText, rhsName, inlineRootName, inlineIndexName, inlineFieldName, inlineElemType, inlineElemOffset, inlineElemSize, inlineLower, inlineCount, module, fnIdx, blkIdx, tempSeed, inlineStoreValue, errText) = 0 Then Return 0
+              MIRAppendInstruction module, fnIdx, blkIdx, "MIR_INLINE_FIELD_ARRAY_STORE", "", 9, inlineRootName, inlineIndexName, inlineFieldName, inlineStoreValue, inlineElemType, LTrim(Str(inlineElemOffset)), LTrim(Str(inlineElemSize)), LTrim(Str(inlineLower)), LTrim(Str(inlineCount))
                 MIRSetLastInstructionMetadata module, fnIdx, blkIdx, inlineElemType
                 Return 1
             End If
@@ -964,6 +967,9 @@ Private Function MIRLowerTopLevelStmtCoreA(ByRef ps As ParseState, ByVal stmtIdx
             Dim inputValueTemp As String
             inputValueTemp = MIRNextTemp(tempSeed)
             MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, inputValueTemp, 1, "INPUT"
+            ' S-787: the call carries the target's type, so native x64 reads text / F64 / integer (the interpreters convert on STORE_VAR)
+            Dim inputTargetType As String
+            If MIRTryInferExprTypeName(ps, inputTarget, inputTargetType) <> 0 Then MIRSetLastInstructionMetadata module, fnIdx, blkIdx, MIRCanonicalTypeName(inputTargetType)
             MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_STORE_VAR, ps.ast.nodes(inputTarget).value, 1, inputValueTemp
         Next inputPos
         Return 1

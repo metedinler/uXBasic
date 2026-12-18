@@ -10,6 +10,49 @@ Declare Function UxbStdinGetHandle StdCall Lib "kernel32" Alias "GetStdHandle" (
 Declare Function UxbStdinReadFile StdCall Lib "kernel32" Alias "ReadFile" (ByVal h As Any Ptr, ByVal buf As Any Ptr, ByVal toRead As ULong, ByVal readOut As ULong Ptr, ByVal overlapped As Any Ptr) As Long
 #endif
 
+#ifdef __FB_WIN32__
+Declare Function UxbStdinGetFileType StdCall Lib "kernel32" Alias "GetFileType" (ByVal h As Any Ptr) As ULong
+Declare Function UxbStdinPeekNamedPipe StdCall Lib "kernel32" Alias "PeekNamedPipe" (ByVal h As Any Ptr, ByVal buf As Any Ptr, ByVal bufSize As ULong, ByVal readOut As ULong Ptr, ByVal availOut As ULong Ptr, ByVal leftOut As ULong Ptr) As Long
+#endif
+
+' S-785: one byte of standard input (the GETKEY/INKEY key source when there is no console keyboard).
+' 1 = read (byteOut), 0 = input ended. Same unbuffered handle as UxbStdinReadLine, so INPUT and GETKEY share it.
+Function UxbStdinReadByte(ByRef byteOut As Integer) As Integer
+    byteOut = 0
+#ifdef __FB_WIN32__
+    Dim ch As UByte
+    Dim n As ULong = 0
+    If UxbStdinReadFile(UxbStdinGetHandle(-10), @ch, 1, @n, 0) = 0 OrElse n = 0 Then Return 0
+    byteOut = ch
+    Return 1
+#else
+    If Eof(0) Then Return 0
+    Dim s As String = Input(1)
+    If Len(s) = 0 Then Return 0
+    byteOut = Asc(s)
+    Return 1
+#endif
+End Function
+
+' S-785: 1 when a byte can be read without waiting (a file always can; a pipe when it holds data), else 0.
+Function UxbStdinByteWaiting() As Integer
+#ifdef __FB_WIN32__
+    Dim h As Any Ptr = UxbStdinGetHandle(-10)
+    If h = 0 OrElse h = Cast(Any Ptr, -1) Then Return 0
+    Select Case UxbStdinGetFileType(h)
+    Case 1   ' FILE_TYPE_DISK
+        Return 1
+    Case 3   ' FILE_TYPE_PIPE
+        Dim avail As ULong = 0
+        If UxbStdinPeekNamedPipe(h, 0, 0, 0, @avail, 0) = 0 Then Return 0
+        Return IIf(avail > 0, 1, 0)
+    End Select
+    Return 0
+#else
+    Return 0
+#endif
+End Function
+
 ' 1 = satir okundu (lineOut, satir sonu olmadan), 0 = girdi bitti (lineOut bos).
 Function UxbStdinReadLine(ByRef lineOut As String) As Integer
     lineOut = ""

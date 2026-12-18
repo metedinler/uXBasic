@@ -1,4 +1,12 @@
 ' Extracted tail for semantic_pass modular split
+' --time-passes alt asama isareti (cli_main_bridge.fbs UXBCliR2Mark); CLI yoksa bos.
+#ifndef UXB_SEM_MARK
+#ifdef UXB_HAS_CLI_R2_MARK
+#define UXB_SEM_MARK(stageName) UXBCliR2Mark(stageName)
+#else
+#define UXB_SEM_MARK(stageName)
+#endif
+#endif
 #include once "semantic_implicit_this.fbs"
 #include once "semantic_null_literal.fbs"
 Private Function SemScopedRoutineName(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef routineNameRaw As String) As String
@@ -1492,7 +1500,7 @@ Private Function SemTaskArrayReceiverCheck(ByRef ps As ParseState, ByVal receive
     Return 1
 End Function
 
-Private Function SemValidateTaskOfTypes(ByRef ps As ParseState, ByRef errText As String) As Integer
+Private Function SemValidateTaskOfTypesCore(ByRef ps As ParseState, ByRef errText As String) As Integer
     Dim i As Integer
     For i = 0 To ps.ast.count - 1
         Dim k As String
@@ -1605,6 +1613,19 @@ Private Function SemValidateTaskOfTypes(ByRef ps As ParseState, ByRef errText As
         End Select
     Next i
     Return 1
+End Function
+
+' S-766: denetim agaci degistirmez; UXBTaskEnclosingRoutine'in `.parent`'i bos dugumlerdeki sahip aramasi
+' (ast_owner_index.fbs) bu sure boyunca tablodan okunur. Tabloyu zaten tutan bir kapsam onu korur ve kapatir.
+Private Function SemValidateTaskOfTypes(ByRef ps As ParseState, ByRef errText As String) As Integer
+    Dim ownsOwnerIndex As Integer = 0
+    If gUxbAstOwnerValid = 0 Then
+        UXBAstOwnerIndexBegin ps
+        ownsOwnerIndex = 1
+    End If
+    Dim ok As Integer = SemValidateTaskOfTypesCore(ps, errText)
+    If ownsOwnerIndex <> 0 Then UXBAstOwnerIndexEnd
+    Return ok
 End Function
 
 ' S-067: `MAIN` belongs to the `MAIN ... END MAIN` program-entry block, and the compiler
@@ -1934,6 +1955,8 @@ End Function
 #include once "semantic_using_ambiguity.fbs"
 #include once "semantic_undefined_call.fbs"
 #include once "semantic_contracts.fbs"
+#include once "semantic_param_defaults.fbs"
+#include once "semantic_for_decl.fbs"
 
 Function SemanticAnalyze(ByRef ps As ParseState, ByRef errText As String, ByRef diagnostic As UXBSemanticDiagnostic) As Integer
     errText = ""
@@ -1944,6 +1967,11 @@ Function SemanticAnalyze(ByRef ps As ParseState, ByRef errText As String, ByRef 
         Return 0
     End If
 
+    ' S-561: varsayilan parametre degerleri -> eksik argumanlar cagri yerinde yazilir, PARAM_DEFAULT dugumleri
+    ' kaldirilir (semantic_param_defaults.fbs). Sozlesme sarmalayicisindan once: o basligi kopyalar.
+    If SemNormalizeParamDefaults(ps, errText) = 0 Then Return 0
+    ' S-790: FOR i AS T = ... -> DIM i AS T + FOR i = ... (semantic_for_decl.fbs)
+    If SemNormalizeForDecls(ps, errText) = 0 Then Return 0
     ' R2 D30-25 / A12: REQUIRES/ENSURES/OLD/RESULT -> govde rutini + denetleyen sarmalayici (semantic_contracts.fbs);
     ' en once: sonraki her gecis duz kodu gorur.
     If SemNormalizeContracts(ps, errText) = 0 Then Return 0
@@ -1955,6 +1983,12 @@ Function SemanticAnalyze(ByRef ps As ParseState, ByRef errText As String, ByRef 
     ' TIP-P5: CHECK ... END CHECK -> tasma denetimli _UXB_CK_* yardimcilari, blok ust listeye acilir (semantic_check_block.fbs)
     If SemNormalizeCheckBlocks(ps, errText) = 0 Then Return 0
     If SemNormalizeStaticLocals(ps, errText) = 0 Then Return 0
+    ' --time-passes alt satirlari: gecitler gruplar halinde olculur (UXB_SEM_MARK, dosya basi)
+    UXB_SEM_MARK(".s1_normal")
+    ' S-766: ad dizini (ast_name_index.fbs) dugum sayisi degisince kendiliginden yenilenir; gecitler sayiyi
+    ' degistirmeden ad/tur da degistirebildiginden her grup sinirinda kusak artirilir (bir sonraki arama dizini
+    ' bir kez, O(N), yeniden kurar).
+    gUxbAstEpoch += 1
     ' 1-A (2026-11-23): alan ilk degerleri -- STATIC alan program basi, kayit bildirimleri, kurucusuz siniflara bos kurucu
     ' (statik yerellerin genel bildirimlerinden SONRA: statik kayit varsayilani bir kez kurulur)
     If SemNormalizeFieldInits(ps, errText) = 0 Then Return 0
@@ -1969,6 +2003,8 @@ Function SemanticAnalyze(ByRef ps As ParseState, ByRef errText As String, ByRef 
     If SemNormalizeParseFamilyCalls(ps, errText) = 0 Then Return 0
     ' S-564: NULL / NOTHING identifiers become the typed literal 0 for every engine
     If SemNormalizeNullLiterals(ps, errText) = 0 Then Return 0
+    UXB_SEM_MARK(".s2_normal")
+    gUxbAstEpoch += 1
 
     If SemValidateReservedRoutineNames(ps, errText) = 0 Then Return 0
     If SemValidateVariableClassNameConflicts(ps, errText) = 0 Then Return 0
@@ -1979,6 +2015,8 @@ Function SemanticAnalyze(ByRef ps As ParseState, ByRef errText As String, ByRef 
     If SemRewriteImplicitThis(ps, errText) = 0 Then Return 0
     If SemNormalizeDynamicClassArrays(ps, errText) = 0 Then Return 0
     If SemNormalizeMultidimClassArrays(ps, errText) = 0 Then Return 0
+    UXB_SEM_MARK(".s3_ad_dim")
+    gUxbAstEpoch += 1
     ' S-548 / S-549: FREEFILE, FILE_HANDLE (OPEN ... AS handle, CLOSE handle) and the channel ledger behind them (runs after the implicit-THIS step so class fields are THIS.<name>)
     If SemNormalizeFileHandles(ps, errText) = 0 Then Return 0
     ' TIP-P3: TipN (I8N..U64N) -> taban tip + _UXB_TN_* yardimcilari (semantic_tipn.fbs); TipN yoksa dokunmaz
@@ -1995,6 +2033,8 @@ Function SemanticAnalyze(ByRef ps As ParseState, ByRef errText As String, ByRef 
     ' S-329 / Mete K1 2026-10-28: a call of a name declared nowhere (no routine, variable or built-in) is one compile error on every engine
     If SemValidateUndefinedRoutineCalls(ps, errText) = 0 Then Return 0
     If SemValidateOverloadResolution(ps, errText) = 0 Then Return 0
+    UXB_SEM_MARK(".s4_cagri")
+    gUxbAstEpoch += 1
     ' S-229: kayit parametresi -> yaprak alan parametreleri (asiri yukleme cozuldukten sonra; semantic_value_copy.fbs)
     ' S-227: kayit donduren FUNCTION -> gizli BYREF yaprak cikis parametreli SUB (parametre acilimindan ONCE)
     If SemNormalizeRecordReturns(ps, errText) = 0 Then Return 0
@@ -2012,6 +2052,8 @@ Function SemanticAnalyze(ByRef ps As ParseState, ByRef errText As String, ByRef 
     If SemRewriteTimerUnitCalls(ps, errText) = 0 Then Return 0   ' S-651
     If SemValidateStrayReturns(ps, errText) = 0 Then Return 0   ' S-537
     If SemRewriteRotateAssignments(ps, errText) = 0 Then Return 0   ' S-520
+    UXB_SEM_MARK(".s5_kayit")
+    gUxbAstEpoch += 1
     If SemValidateTypeRefs(ps, errText) = 0 Then Return 0
     If SemValidateClassMixinDecoratorContracts(ps, errText) = 0 Then Return 0
     If SemValidateCallNodes(ps, errText) = 0 Then Return 0
@@ -2026,6 +2068,8 @@ Function SemanticAnalyze(ByRef ps As ParseState, ByRef errText As String, ByRef 
     If SemValidateSlotLaneNodes(ps, errText) = 0 Then Return 0
     If SemValidateIfSelectNodes(ps, errText) = 0 Then Return 0
     If SemValidateErrorFlowNodes(ps, errText) = 0 Then Return 0
+    UXB_SEM_MARK(".s6_dugum")
+    gUxbAstEpoch += 1
     If SemValidateRoutineNodes(ps, errText) = 0 Then Return 0
     If SemValidateConstNodes(ps, errText) = 0 Then Return 0
     If SemValidateNewExprNodes(ps, errText) = 0 Then Return 0
@@ -2034,6 +2078,8 @@ Function SemanticAnalyze(ByRef ps As ParseState, ByRef errText As String, ByRef 
     If SemValidateClassAssignments(ps, errText) = 0 Then Return 0
     If SemValidateDeleteNodes(ps, errText) = 0 Then Return 0
     If SemFoldConstants(ps, errText) = 0 Then Return 0
+    UXB_SEM_MARK(".s7_rutin")
+    gUxbAstEpoch += 1
     If SemValidateReachability(ps, errText) = 0 Then Return 0
     If SemValidateThisMeUsage(ps, errText) = 0 Then Return 0
     If SemValidateConstructorMeVirtualCalls(ps, errText) = 0 Then Return 0
@@ -2047,6 +2093,8 @@ Function SemanticAnalyze(ByRef ps As ParseState, ByRef errText As String, ByRef 
     If SemValidateClassOverrideContracts(ps, errText) = 0 Then Return 0
     If SemValidateInterfaceContracts(ps, errText) = 0 Then Return 0
     If SemAssignVtableSlots(ps, errText) = 0 Then Return 0
+    UXB_SEM_MARK(".s8_sinif")
+    gUxbAstEpoch += 1
 
     Dim step3Err As String
     If SemStep3SemanticTypeLayoutGate(ps, step3Err, diagnostic) = 0 Then
@@ -2055,8 +2103,12 @@ Function SemanticAnalyze(ByRef ps As ParseState, ByRef errText As String, ByRef 
         Return 0
     End If
 
+    UXB_SEM_MARK(".s9_tip_yer")
+    gUxbAstEpoch += 1
     ' S-146 (D6): SPAWN sinirinda gorev izolasyonu -- tip cikarimi hazir olduktan sonra.
     If SemValidateSpawnIsolation(ps, errText) = 0 Then Return 0
+    UXB_SEM_MARK(".s10_spawn")
+    gUxbAstEpoch += 1   ' S-766: MIR indirgemesi ad dizinini anlam adimlarinin son haliyle kurar
 
     Return 1
 End Function

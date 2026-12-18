@@ -44,6 +44,7 @@ Declare Function MIRFindChildByKind(ByRef ps As ParseState, ByVal nodeIdx As Int
 Declare Function MIRBuildVTableMap(ByRef ps As ParseState, ByRef module As MIRModule, ByRef errText As String) As Integer
 Declare Function MIRBuildFieldPath(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef pathOut As String, ByRef errText As String) As Integer
 Declare Function MIRTryResolveInlineFieldArray(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef rootNameOut As String, ByRef fieldNameOut As String, ByRef elemTypeOut As String, ByRef elemOffsetOut As Integer, ByRef elemSizeOut As Integer) As Integer
+Declare Function MIRInlineFieldChainCall(ByRef ps As ParseState, ByVal nodeIdx As Integer) As Integer
 Declare Function MIRInlineFieldStaticIndex(ByRef ps As ParseState, ByVal callNode As Integer, ByRef rootNameRaw As String, ByRef fieldNameRaw As String, ByRef indexOut As String) As Integer
 Declare Function MIRInlineFieldBounds(ByRef ps As ParseState, ByRef rootTypeRaw As String, ByRef fieldNameRaw As String, ByRef lowerOut As Integer, ByRef countOut As Integer) As Integer
 Declare Function MIRTryResolveInlineRefSource(ByRef ps As ParseState, ByRef refNameRaw As String, ByRef rootOut As String, ByRef fieldOut As String, ByRef elemTypeOut As String, ByRef offsetOut As Integer, ByRef sizeOut As Integer, ByRef lowerOut As Integer, ByRef countOut As Integer) As Integer
@@ -599,7 +600,7 @@ Private Function MIRInferExprFloatKind(ByRef ps As ParseState, ByVal nodeIdx As 
     Select Case MIRCanonicalTypeName(n.typeName)
     Case "F32": Return MIR_UXF_F32
     Case "F64": Return MIR_UXF_F64
-    Case "F80": Return MIR_UXF_F80
+    Case "F80", "F128": Return MIR_UXF_F80
     End Select
 
     Select Case k
@@ -615,7 +616,7 @@ Private Function MIRInferExprFloatKind(ByRef ps As ParseState, ByVal nodeIdx As 
             Select Case UCase(Trim(typeName))
             Case "F32": Return MIR_UXF_F32
             Case "F64": Return MIR_UXF_F64
-            Case "F80": Return MIR_UXF_F80
+            Case "F80", "F128": Return MIR_UXF_F80
             End Select
         End If
         Return MIR_UXF_UNKNOWN
@@ -648,7 +649,7 @@ Private Function MIRInferExprFloatKind(ByRef ps As ParseState, ByVal nodeIdx As 
         Select Case UCase(Trim(feFinalType))
         Case "F32": Return MIR_UXF_F32
         Case "F64": Return MIR_UXF_F64
-        Case "F80": Return MIR_UXF_F80
+        Case "F80", "F128": Return MIR_UXF_F80
         End Select
         Return MIR_UXF_UNKNOWN
 
@@ -697,7 +698,7 @@ Private Function MIRInferExprFloatKind(ByRef ps As ParseState, ByVal nodeIdx As 
             Select Case UCase(Trim(retType))
             Case "F32": Return MIR_UXF_F32
             Case "F64": Return MIR_UXF_F64
-            Case "F80": Return MIR_UXF_F80
+            Case "F80", "F128": Return MIR_UXF_F80
             End Select
         Else
             ' S-068: an indexed access to a float-typed ARRAY (or an `arr AS F64[]`
@@ -711,7 +712,7 @@ Private Function MIRInferExprFloatKind(ByRef ps As ParseState, ByVal nodeIdx As 
                 Select Case elemDeclType
                 Case "F32": Return MIR_UXF_F32
                 Case "F64": Return MIR_UXF_F64
-                Case "F80": Return MIR_UXF_F80
+                Case "F80", "F128": Return MIR_UXF_F80
                 End Select
             End If
         End If
@@ -799,6 +800,58 @@ Private Function MIRMapBinaryOpcode(ByRef opText As String, ByVal preferFloat As
         Return 0
     End Select
     Return 1
+End Function
+
+' S-814 (2026-12-18): type of an undeclared name from the DEFINT/DEFLNG/DEFSNG/DEFDBL/DEFEXT/DEFSTR/DEFBYT
+' statements that precede it in source order (a later one overrides). Same table as the MIR DEF_TYPE lowering
+' and the semantic gate (INTEGER/LONG = I32, SINGLE = F32, DOUBLE = F64, EXTENDED = F80, STRING, DEFBYT = I8).
+Private Function MIRDefTypeLetter(ByRef ps As ParseState, ByVal nodeIdx As Integer) As String
+    If nodeIdx < 0 OrElse nodeIdx >= ps.ast.count Then Return ""
+    Dim k As String = UCase(Trim(ps.ast.nodes(nodeIdx).kind))
+    If k <> "IDENT" AndAlso k <> "IDENTIFIER" AndAlso k <> "KEYWORD_REF" Then Return ""
+    Dim v As String = UCase(Trim(ps.ast.nodes(nodeIdx).value))
+    If Len(v) <> 1 OrElse v < "A" OrElse v > "Z" Then Return ""
+    Return v
+End Function
+
+Private Function MIRDefTypeForImplicitName(ByRef ps As ParseState, ByRef nameRaw As String, ByVal beforeNode As Integer, ByRef typeOut As String) As Integer
+    Dim c As String = UCase(Left(Trim(nameRaw), 1))
+    If c < "A" OrElse c > "Z" Then Return 0
+    Dim lastNode As Integer = beforeNode
+    If lastNode > ps.ast.count Then lastNode = ps.ast.count
+    Dim found As Integer = 0
+    Dim j As Integer
+    For j = 0 To lastNode - 1
+        If UCase(Trim(ps.ast.nodes(j).kind)) <> "DEFTYPE_STMT" Then Continue For
+        Dim tag As String = UCase(Trim(ps.ast.nodes(j).op))
+        If tag = "" Then tag = UCase(Trim(ps.ast.nodes(j).value))
+        Dim defT As String
+        Select Case tag
+        Case "DEFINT": defT = "I32"
+        Case "DEFLNG": defT = "I64"   ' Mete 2026-12-18: DEFLNG 64 bit
+        Case "DEFSNG": defT = "F32"
+        Case "DEFDBL": defT = "F64"
+        Case "DEFEXT": defT = "F80"
+        Case "DEFSTR": defT = "STRING"
+        Case "DEFBYT": defT = "I8"
+        Case Else: Continue For
+        End Select
+        Dim r As Integer = ps.ast.nodes(j).firstChild
+        Do While r <> -1
+            Dim lo As String = MIRDefTypeLetter(ps, r)
+            Dim hi As String = lo
+            If lo = "" AndAlso UCase(Trim(ps.ast.nodes(r).kind)) = "BINARY" AndAlso Trim(ps.ast.nodes(r).op) = "-" Then
+                lo = MIRDefTypeLetter(ps, ps.ast.nodes(r).left)
+                hi = MIRDefTypeLetter(ps, ps.ast.nodes(r).right)
+            End If
+            If lo <> "" AndAlso hi <> "" AndAlso c >= lo AndAlso c <= hi Then
+                typeOut = defT
+                found = 1
+            End If
+            r = ps.ast.nodes(r).nextSibling
+        Loop
+    Next j
+    Return found
 End Function
 
 Private Function MIRRegisterGlobal(ByRef module As MIRModule, ByRef varName As String, ByRef typeNameRaw As String, ByVal isArray As Integer) As Integer
@@ -1734,6 +1787,78 @@ Private Function MIRClassFieldHasFlag(ByRef ps As ParseState, ByVal fieldNode As
     Return 0
 End Function
 
+Private Function MIRNodeInSubtree(ByRef ps As ParseState, ByVal subtreeRoot As Integer, ByVal targetNode As Integer) As Integer
+    If subtreeRoot < 0 Or subtreeRoot >= ps.ast.count Then Return 0
+    If subtreeRoot = targetNode Then Return 1
+
+    If ps.ast.nodes(subtreeRoot).left <> -1 Then
+        If MIRNodeInSubtree(ps, ps.ast.nodes(subtreeRoot).left, targetNode) <> 0 Then Return 1
+    End If
+    If ps.ast.nodes(subtreeRoot).right <> -1 Then
+        If MIRNodeInSubtree(ps, ps.ast.nodes(subtreeRoot).right, targetNode) <> 0 Then Return 1
+    End If
+
+    Dim ch As Integer
+    ch = ps.ast.nodes(subtreeRoot).firstChild
+    Do While ch <> -1
+        If MIRNodeInSubtree(ps, ch, targetNode) <> 0 Then Return 1
+        ch = ps.ast.nodes(ch).nextSibling
+    Loop
+
+    Return 0
+End Function
+
+' S-819: alanin bildirildigi CLASS_STMT dugumu (yoksa -1).
+Private Function MIRFieldOwnerClassNode(ByRef ps As ParseState, ByVal fieldNode As Integer) As Integer
+    If fieldNode < 0 Or fieldNode >= ps.ast.count Then Return -1
+    Dim p As Integer = ps.ast.nodes(fieldNode).parent
+    Dim guard As Integer = 0
+    Do While p >= 0 And p < ps.ast.count
+        If UCase(Trim(ps.ast.nodes(p).kind)) = "CLASS_STMT" Then Return p
+        p = ps.ast.nodes(p).parent
+        guard += 1
+        If guard > ps.ast.count Then Exit Do
+    Loop
+    Dim i As Integer
+    For i = 0 To ps.ast.count - 1
+        If UCase(Trim(ps.ast.nodes(i).kind)) = "CLASS_STMT" AndAlso MIRNodeInSubtree(ps, i, fieldNode) <> 0 Then Return i
+    Next i
+    Return -1
+End Function
+
+Private Function MIRFieldOwnerClassName(ByRef ps As ParseState, ByVal fieldNode As Integer) As String
+    Dim c As Integer = MIRFieldOwnerClassNode(ps, fieldNode)
+    If c < 0 Then Return ""
+    Return UCase(Trim(ps.ast.nodes(c).value))
+End Function
+
+' S-819: sinif bildiriminde `IMMUTABLE CLASS` gibi bir CLASS_FLAG var mi.
+Private Function MIRFieldOwnerClassHasFlag(ByRef ps As ParseState, ByVal fieldNode As Integer, ByRef flagRaw As String) As Integer
+    Dim c As Integer = MIRFieldOwnerClassNode(ps, fieldNode)
+    If c < 0 Then Return 0
+    Dim wantFlag As String = UCase(Trim(flagRaw))
+    Dim ch As Integer = ps.ast.nodes(c).firstChild
+    Do While ch <> -1
+        If UCase(Trim(ps.ast.nodes(ch).kind)) = "CLASS_FLAG" AndAlso UCase(Trim(ps.ast.nodes(ch).value)) = wantFlag Then Return 1
+        ch = ps.ast.nodes(ch).nextSibling
+    Loop
+    Return 0
+End Function
+
+' S-819: dugum, adi verilen sinifin bir kurucusunun (CONSTRUCTOR) icinde mi.
+Private Function MIRNodeInsideConstructorOf(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef classNameRaw As String) As Integer
+    Dim className As String = UCase(Trim(classNameRaw))
+    If className = "" Or nodeIdx < 0 Or nodeIdx >= ps.ast.count Then Return 0
+    Dim i As Integer
+    For i = 0 To ps.ast.count - 1
+        If UCase(Trim(ps.ast.nodes(i).kind)) <> "CLASS_CONSTRUCTOR_DECL" Then Continue For
+        If MIRNodeInSubtree(ps, i, nodeIdx) = 0 Then Continue For
+        Dim owner As Integer = MIRFieldOwnerClassNode(ps, i)
+        If owner >= 0 AndAlso UCase(Trim(ps.ast.nodes(owner).value)) = className Then Return 1
+    Next i
+    Return 0
+End Function
+
 Private Function MIRFieldNodeTypeName(ByRef ps As ParseState, ByVal fieldNode As Integer, ByRef typeOut As String) As Integer
     typeOut = ""
     If fieldNode < 0 Or fieldNode >= ps.ast.count Then Return 0
@@ -1773,27 +1898,6 @@ Private Function MIRFindPropertyAccessorBody(ByRef ps As ParseState, ByVal prope
             bodyNodeOut = ch
             Return 1
         End If
-        ch = ps.ast.nodes(ch).nextSibling
-    Loop
-
-    Return 0
-End Function
-
-Private Function MIRNodeInSubtree(ByRef ps As ParseState, ByVal subtreeRoot As Integer, ByVal targetNode As Integer) As Integer
-    If subtreeRoot < 0 Or subtreeRoot >= ps.ast.count Then Return 0
-    If subtreeRoot = targetNode Then Return 1
-
-    If ps.ast.nodes(subtreeRoot).left <> -1 Then
-        If MIRNodeInSubtree(ps, ps.ast.nodes(subtreeRoot).left, targetNode) <> 0 Then Return 1
-    End If
-    If ps.ast.nodes(subtreeRoot).right <> -1 Then
-        If MIRNodeInSubtree(ps, ps.ast.nodes(subtreeRoot).right, targetNode) <> 0 Then Return 1
-    End If
-
-    Dim ch As Integer
-    ch = ps.ast.nodes(subtreeRoot).firstChild
-    Do While ch <> -1
-        If MIRNodeInSubtree(ps, ch, targetNode) <> 0 Then Return 1
         ch = ps.ast.nodes(ch).nextSibling
     Loop
 
@@ -2005,10 +2109,22 @@ Private Function MIRNormalizeFieldPathForAccess(ByRef ps As ParseState, ByVal no
     finalKind = UCase(Trim(ps.ast.nodes(finalNode).kind))
     If finalKind <> "CLASS_FIELD" And finalKind <> "CLASS_PROPERTY_DECL" Then Return 1
 
+    ' S-819 (2026-12-17): READONLY / IMMUTABLE alan ile IMMUTABLE CLASS'in her alani yalniz kendi sinifinin
+    ' kurucusunda THIS/ME uzerinden yazilabilir (alan ilk degeri kurucuya `THIS.alan = deger` olarak eklenir,
+    ' semantic_field_init.fbs). Onceden ilk deger bile reddediliyordu; IMMUTABLE CLASS ise hic denetlenmiyordu.
     If isWrite <> 0 And finalKind = "CLASS_FIELD" Then
-        If MIRClassFieldHasFlag(ps, finalNode, "READONLY") <> 0 Or MIRClassFieldHasFlag(ps, finalNode, "IMMUTABLE") <> 0 Then
-            errText = "MIR: readonly/immutable field assignment denied " & UCase(Trim(ps.ast.nodes(finalNode).value))
-            Return 0
+        Dim roField As Integer = 0
+        If MIRClassFieldHasFlag(ps, finalNode, "READONLY") <> 0 Or MIRClassFieldHasFlag(ps, finalNode, "IMMUTABLE") <> 0 Then roField = 1
+        If roField = 0 AndAlso MIRClassFieldHasFlag(ps, finalNode, "MUTABLE") = 0 AndAlso MIRFieldOwnerClassHasFlag(ps, finalNode, "IMMUTABLE") <> 0 Then roField = 1
+        If roField <> 0 Then
+            Dim ctorWrite As Integer = 0
+            If (rootName = "THIS" Or rootName = "ME") AndAlso InStr(memberPath, ".") = 0 Then
+                ctorWrite = MIRNodeInsideConstructorOf(ps, nodeIdx, MIRFieldOwnerClassName(ps, finalNode))
+            End If
+            If ctorWrite = 0 Then
+                errText = "MIR: readonly/immutable field assignment denied " & UCase(Trim(ps.ast.nodes(finalNode).value)) & " (yalniz kurucuda yazilabilir, S-819)"
+                Return 0
+            End If
         End If
     End If
 
@@ -2252,6 +2368,19 @@ Private Sub MIRSetCompoundFloatResultType(ByRef ps As ParseState, ByVal lhsNode 
     MIRSetLastInstructionMetadata module, fnIdx, blkIdx, operationType
 End Sub
 
+' S-334: the CALL_EXPR element at the base of a member chain (`s.kutular(i).sol.x` -> `s.kutular(i)`);
+' a CALL_EXPR returns itself; -1 when the chain has no element call at its base.
+Function MIRInlineFieldChainCall(ByRef ps As ParseState, ByVal nodeIdx As Integer) As Integer
+    Dim cur As Integer = nodeIdx, guard As Integer = 0
+    Do While cur >= 0 AndAlso cur < ps.ast.count AndAlso UCase(Trim(ps.ast.nodes(cur).kind)) = "FIELD_EXPR" AndAlso guard < 64
+        cur = ps.ast.nodes(cur).left
+        guard += 1
+    Loop
+    If cur < 0 OrElse cur >= ps.ast.count Then Return -1
+    If UCase(Trim(ps.ast.nodes(cur).kind)) <> "CALL_EXPR" Then Return -1
+    Return cur
+End Function
+
 Function MIRTryResolveInlineFieldArray(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef rootNameOut As String, ByRef fieldNameOut As String, ByRef elemTypeOut As String, ByRef elemOffsetOut As Integer, ByRef elemSizeOut As Integer) As Integer
     rootNameOut = "": fieldNameOut = "": elemTypeOut = "": elemOffsetOut = 0: elemSizeOut = 0
     If nodeIdx < 0 Or nodeIdx >= ps.ast.count Then Return 0
@@ -2266,7 +2395,20 @@ Function MIRTryResolveInlineFieldArray(ByRef ps As ParseState, ByVal nodeIdx As 
     ' INLINE_FIELD_ARRAY opcode already carries offset/stride/bounds; using a
     ' qualified field key keeps interpreter, JS, WASM and x64 storage names
     ' deterministic without materializing a record ExecValue.
-    If nk = "FIELD_EXPR" AndAlso UCase(Trim(ps.ast.nodes(baseIdx).kind)) = "CALL_EXPR" Then
+    ' S-334: the member chain may be deeper (`s.kutular(i).sol.x`): walk FIELD_EXPR nodes down to the
+    ' CALL_EXPR element and resolve the whole member path inside the element.
+    Dim chainMembers As String = "", chainBase As Integer = nodeIdx, chainGuard As Integer = 0
+    If nk = "FIELD_EXPR" Then
+        Do While chainBase >= 0 AndAlso chainBase < ps.ast.count AndAlso UCase(Trim(ps.ast.nodes(chainBase).kind)) = "FIELD_EXPR" AndAlso chainGuard < 64
+            Dim chainMember As String = UCase(Trim(ps.ast.nodes(chainBase).value))
+            If chainMember = "" Or InStr(chainMember, ".") > 0 Then chainMembers = "": Exit Do
+            chainMembers = IIf(chainMembers = "", chainMember, chainMember & "." & chainMembers)
+            chainBase = ps.ast.nodes(chainBase).left
+            chainGuard += 1
+        Loop
+        If chainMembers <> "" AndAlso chainBase >= 0 AndAlso chainBase < ps.ast.count AndAlso UCase(Trim(ps.ast.nodes(chainBase).kind)) = "CALL_EXPR" Then baseIdx = chainBase
+    End If
+    If nk = "FIELD_EXPR" AndAlso chainMembers <> "" AndAlso UCase(Trim(ps.ast.nodes(baseIdx).kind)) = "CALL_EXPR" Then
         Dim nestedCall As Integer = baseIdx
         Dim nestedBase As Integer = ps.ast.nodes(nestedCall).left
         If nestedBase < 0 OrElse UCase(Trim(ps.ast.nodes(nestedBase).kind)) <> "IDENT" OrElse MIRChildCount(ps, nestedCall) < 1 Then Return 0
@@ -2275,15 +2417,20 @@ Function MIRTryResolveInlineFieldArray(ByRef ps As ParseState, ByVal nodeIdx As 
         If nestedDot <= 1 Or nestedDot >= Len(nestedDotted) Then Return 0
         rootNameOut = UCase(Trim(Left(nestedDotted, nestedDot - 1)))
         Dim outerField As String = UCase(Trim(Mid(nestedDotted, nestedDot + 1)))
-        Dim nestedMember As String = UCase(Trim(ps.ast.nodes(nodeIdx).value))
+        Dim nestedMember As String = chainMembers
         If rootNameOut = "" Or outerField = "" Or nestedMember = "" Then Return 0
         Dim nestedRootType As String
         If MIRResolveFieldRootType(ps, nestedCall, rootNameOut, nestedRootType) = 0 Then Return 0
         If Left(UCase(Trim(nestedRootType)), 5) = "TYPE_" Then nestedRootType = Mid(UCase(Trim(nestedRootType)), 6)
         Dim fullOffset As Integer, fullSize As Integer, fullType As String, nestedErr As String
-        Dim zeroPath As String = outerField & "(0"
-        For zi As Integer = 1 To MIRChildCount(ps, nestedCall) - 1: zeroPath &= ",0": Next zi
-        zeroPath &= ")"
+        ' S-794: the first element's index uses the field's own lower bounds (`1 TO 3` has no index 0).
+        Dim zeroPath As String = TypeLayoutFieldFirstIndexText(ps, nestedRootType, outerField)
+        If zeroPath = "" Then
+            zeroPath = "(0"
+            For zi As Integer = 1 To MIRChildCount(ps, nestedCall) - 1: zeroPath &= ",0": Next zi
+            zeroPath &= ")"
+        End If
+        zeroPath = outerField & zeroPath
         If TypeLayoutResolvePath(ps, nestedRootType, zeroPath & "." & nestedMember, fullOffset, fullType, fullSize, nestedErr) = 0 Then Return 0
         Dim outerOffset As Integer, outerSize As Integer, outerType As String
         If TypeLayoutResolvePath(ps, nestedRootType, zeroPath, outerOffset, outerType, outerSize, nestedErr) = 0 Then Return 0
@@ -2324,7 +2471,10 @@ Function MIRTryResolveInlineFieldArray(ByRef ps As ParseState, ByVal nodeIdx As 
     End If
     If Left(UCase(Trim(rootType)), 5) = "TYPE_" Then rootType = Mid(UCase(Trim(rootType)), 6)
     Dim pathErr As String
-    If TypeLayoutResolvePath(ps, rootType, fieldNameOut & "(0)", elemOffsetOut, elemTypeOut, elemSizeOut, pathErr) = 0 Then Return 0
+    ' S-794: ask for the field's first element (its own lower bound), not index 0.
+    Dim firstIdxText As String = TypeLayoutFieldFirstIndexText(ps, rootType, fieldNameOut)
+    If firstIdxText = "" Then firstIdxText = "(0)"
+    If TypeLayoutResolvePath(ps, rootType, fieldNameOut & firstIdxText, elemOffsetOut, elemTypeOut, elemSizeOut, pathErr) = 0 Then Return 0
     elemTypeOut = UCase(Trim(elemTypeOut))
     Return IIf(elemTypeOut <> "" And elemSizeOut > 0, 1, 0)
 End Function
@@ -2380,7 +2530,9 @@ Function MIRInlineFieldStaticIndex(ByRef ps As ParseState, ByVal callNode As Int
         For j As Integer = k + 1 To dimCount - 1: stride *= extents(j): Next j
         flat += (idxValue - lowers(k)) * stride
     Next k
-    rootNameRaw = rootName: indexOut = LTrim(Str(flat))
+    ' S-334: the INLINE_FIELD_ARRAY opcodes subtract the field's lower bound from the index operand, so a
+    ' folded index keeps source meaning: first-dimension lower + flat position (`kutular(1 TO 2)`, index 1 -> 1).
+    rootNameRaw = rootName: indexOut = LTrim(Str(flat + lowers(0)))
     Return 1
 End Function
 
@@ -2392,41 +2544,13 @@ Function MIRInlineFieldBounds(ByRef ps As ParseState, ByRef rootTypeRaw As Strin
     Dim nestedFieldDot As Integer = InStr(wantField, ".")
     If nestedFieldDot > 0 Then wantField = Left(wantField, nestedFieldDot - 1)
     If wantType = "" Or wantField = "" Then Return 0
-    For typeIdx As Integer = 0 To ps.ast.count - 1
-        If UCase(Trim(ps.ast.nodes(typeIdx).kind)) <> "TYPE_STMT" Then Continue For
-        If UCase(Trim(ps.ast.nodes(typeIdx).value)) <> wantType Then Continue For
-        Dim fieldIdx As Integer = ps.ast.nodes(typeIdx).firstChild
-        Do While fieldIdx <> -1
-            If UCase(Trim(ps.ast.nodes(fieldIdx).kind)) = "TYPE_FIELD" And UCase(Trim(ps.ast.nodes(fieldIdx).value)) = wantField Then
-                Dim boundIdx As Integer = ps.ast.nodes(fieldIdx).firstChild
-                Do While boundIdx <> -1
-                    If UCase(Trim(ps.ast.nodes(boundIdx).kind)) = "DIM_BOUNDS" Then
-                        Dim rangeIdx As Integer = ps.ast.nodes(boundIdx).firstChild
-                        Dim dimSeen As Integer = 0, totalCount As Integer = 1
-                        Do While rangeIdx <> -1
-                            If UCase(Trim(ps.ast.nodes(rangeIdx).kind)) <> "RANGE_EXPR" Then Return 0
-                            Dim loNode As Integer = ps.ast.nodes(rangeIdx).left
-                            Dim hiNode As Integer = ps.ast.nodes(rangeIdx).right
-                            If loNode = -1 Or hiNode = -1 Then Return 0
-                            Dim loValue As Integer = CInt(Val(Trim(ps.ast.nodes(loNode).value)))
-                            Dim upperValue As Integer = CInt(Val(Trim(ps.ast.nodes(hiNode).value)))
-                            If dimSeen = 0 Then lowerOut = loValue
-                            Dim extentValue As Integer = upperValue - loValue + 1
-                            If extentValue <= 0 Then Return 0
-                            totalCount *= extentValue
-                            dimSeen += 1
-                            rangeIdx = ps.ast.nodes(rangeIdx).nextSibling
-                        Loop
-                        If dimSeen > 0 Then countOut = totalCount: Return 1
-                    End If
-                    boundIdx = ps.ast.nodes(boundIdx).nextSibling
-                Loop
-                Return 1
-            End If
-            fieldIdx = ps.ast.nodes(fieldIdx).nextSibling
-        Loop
-    Next typeIdx
-    Return 0
+    ' S-794: the bounds come from the layout table, the one authority that understands every bound
+    ' spelling (`vals(3)` = 0..3 like DIM, `vals(1 TO 3)`, CONST bounds) and base types. Re-reading the
+    ' AST here only knew `lo TO hi` and left `vals(3)` at lower 0 / count 1 (MIR and x64 then refused index 1).
+    Dim layLower As Integer, layCount As Integer
+    If TypeLayoutFieldArrayBounds(ps, wantType, wantField, layLower, layCount) = 0 Then Return 0
+    lowerOut = layLower: countOut = layCount
+    Return 1
 End Function
 
 Function MIRTryResolveInlineRefSource(ByRef ps As ParseState, ByRef refNameRaw As String, ByRef rootOut As String, ByRef fieldOut As String, ByRef elemTypeOut As String, ByRef offsetOut As Integer, ByRef sizeOut As Integer, ByRef lowerOut As Integer, ByRef countOut As Integer) As Integer

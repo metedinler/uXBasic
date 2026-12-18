@@ -220,6 +220,9 @@ End Function
 ' Mirrors UXBRuntimeMemoryCopyMode's real-native-pointer-loop pattern.
 Function UXBRuntimeMemoryReadSequence(ByVal modeText As String, ByVal addr As ULongInt, ByVal lengthValue As ULongInt, ByRef okOut As Integer) As String
     okOut = 0
+    ' S-825: zero length is an empty string; the loops below run to (length - 1), which wraps an
+    ' unsigned 0 to 2^64-1 and read until the process faulted (PEEKS(p, 0) crashed MIR).
+    If lengthValue = 0 Then okOut = 1: Return ""
     If UXBRuntimeMemoryMode(modeText) = 2 Then
         If lengthValue > 0 AndAlso UXBRuntimeNativeAddrReadable(addr, lengthValue) = 0 Then Return ""
         Dim nativeOut As String = String(CLng(lengthValue), Chr(0))
@@ -244,6 +247,7 @@ End Function
 
 Function UXBRuntimeMemoryWriteSequence(ByVal modeText As String, ByVal addr As ULongInt, ByVal sourceText As String, ByVal lengthValue As ULongInt) As Integer
     If lengthValue > CULngInt(Len(sourceText)) Then Return 0
+    If lengthValue = 0 Then Return 1 ' S-825: same unsigned (length - 1) wrap as ReadSequence
     If UXBRuntimeMemoryMode(modeText) = 2 Then
         If lengthValue > 0 AndAlso UXBRuntimeNativeAddrWritable(addr, lengthValue) = 0 Then Return 0
         Dim np As UByte Ptr = CPtr(UByte Ptr, addr)

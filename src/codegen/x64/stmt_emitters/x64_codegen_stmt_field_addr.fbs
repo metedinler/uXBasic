@@ -70,6 +70,70 @@ Private Function X64ClassStaticFieldLabel(ByRef cg As X64CodegenContext, ByRef c
     Return X64EnsureGlobalSymbol(cg, "__STATIC_" & X64Upper(Trim(classNameRaw)) & "_" & X64Upper(Trim(fieldNameRaw)), 1, IIf(byteSize > 8, byteSize, 8))
 End Function
 
+' S-794: `root.FIELD(expr)` where FIELD is a one-dimensional inline array field of root's TYPE and expr is not
+' an integer literal. The layout path then names the first element; X64EmitAddrOfFieldExpr adds the checked
+' (expr - lower) * stride at run time. Literal indexes keep the static layout path (checked at compile time).
+' S-334: the access may continue into a member of a record element (`s.kose(i).x`); the walk finds the
+' CALL_EXPR at the chain's base and returns the member path. strideOut is the element stride.
+' literalOut <> "" marks an integer-literal index (static path `FIELD(n)`); dynamic indexes leave it "".
+Private Function X64InlineFieldChainInfo(ByRef ps As ParseState, ByVal fieldNode As Integer, ByRef cg As X64CodegenContext, ByRef rootOut As String, ByRef fieldOut As String, ByRef firstIdxOut As String, ByRef idxNodeOut As Integer, ByRef lowerOut As Integer, ByRef countOut As Integer, ByRef strideOut As Integer, ByRef memberPathOut As String, ByRef literalOut As String) As Integer
+    rootOut = "": fieldOut = "": firstIdxOut = "": idxNodeOut = -1: lowerOut = 0: countOut = 0: strideOut = 0: memberPathOut = "": literalOut = ""
+    If fieldNode < 0 OrElse fieldNode >= ps.ast.count Then Return 0
+    Dim baseNode As Integer = fieldNode, guard As Integer = 0
+    Do While baseNode >= 0 AndAlso baseNode < ps.ast.count AndAlso X64Upper(ps.ast.nodes(baseNode).kind) = "FIELD_EXPR" AndAlso guard < 64
+        Dim memberName As String = X64Upper(Trim(ps.ast.nodes(baseNode).value))
+        If memberName = "" Then Return 0
+        memberPathOut = IIf(memberPathOut = "", memberName, memberName & "." & memberPathOut)
+        baseNode = ps.ast.nodes(baseNode).left
+        guard += 1
+    Loop
+    If baseNode < 0 OrElse baseNode >= ps.ast.count Then Return 0
+    If X64Upper(ps.ast.nodes(baseNode).kind) <> "CALL_EXPR" Then Return 0
+    Dim callName As String = Trim(ps.ast.nodes(baseNode).value)
+    Dim dotPos As Integer = InStr(callName, ".")
+    If dotPos <= 1 OrElse InStr(dotPos + 1, callName, ".") > 0 Then Return 0
+    Dim idxNode As Integer = X64ChildAt(ps, baseNode, 0)
+    If idxNode = -1 OrElse X64ChildAt(ps, baseNode, 1) <> -1 Then Return 0
+    If X64Upper(ps.ast.nodes(idxNode).kind) = "NUMBER" Then
+        Dim litText As String = Trim(ps.ast.nodes(idxNode).value)
+        If litText <> "" AndAlso InStr(litText, ".") = 0 Then literalOut = litText
+    End If
+    rootOut = X64Upper(Trim(Left(callName, dotPos - 1)))
+    Dim rootType As String
+    If X64FindDeclaredTypeName(ps, rootOut, rootType) = 0 Then
+        If X64TryGetVarType(cg, rootOut, rootType) = 0 Then
+            ' S-337: THIS / ME inside a member body is the enclosing CLASS_STMT
+            If rootOut <> "THIS" AndAlso rootOut <> "ME" Then Return 0
+            Dim ownerNode As Integer = ps.ast.nodes(baseNode).parent
+            Do While ownerNode >= 0 AndAlso ownerNode < ps.ast.count
+                If X64Upper(ps.ast.nodes(ownerNode).kind) = "CLASS_STMT" Then rootType = ps.ast.nodes(ownerNode).value: Exit Do
+                ownerNode = ps.ast.nodes(ownerNode).parent
+            Loop
+            If Trim(rootType) = "" Then Return 0
+        End If
+    End If
+    rootType = X64Upper(Trim(rootType))
+    ' S-337: a CLASS root is allowed too: its layout offsets include the object header and
+    ' X64EmitAddrOfFieldExpr loads the object reference (with the null check) before adding them.
+    fieldOut = X64Upper(Trim(Mid(callName, dotPos + 1)))
+    If TypeLayoutFieldArrayBounds(ps, rootType, fieldOut, lowerOut, countOut) = 0 Then Return 0
+    firstIdxOut = TypeLayoutFieldFirstIndexText(ps, rootType, fieldOut)
+    If firstIdxOut = "" OrElse InStr(firstIdxOut, ",") > 0 Then Return 0
+    Dim elemOffset As Integer, elemType As String, elemErr As String
+    If TypeLayoutResolvePath(ps, rootType, fieldOut & firstIdxOut, elemOffset, elemType, strideOut, elemErr) = 0 Then Return 0
+    If strideOut <= 0 Then Return 0
+    idxNodeOut = idxNode
+    Return 1
+End Function
+
+' S-794: dynamic (non-literal) index form of the chain above.
+Private Function X64InlineFieldDynInfo(ByRef ps As ParseState, ByVal fieldNode As Integer, ByRef cg As X64CodegenContext, ByRef fieldOut As String, ByRef firstIdxOut As String, ByRef idxNodeOut As Integer, ByRef lowerOut As Integer, ByRef countOut As Integer, ByRef strideOut As Integer, ByRef memberPathOut As String) As Integer
+    Dim rootName As String, literalText As String
+    If X64InlineFieldChainInfo(ps, fieldNode, cg, rootName, fieldOut, firstIdxOut, idxNodeOut, lowerOut, countOut, strideOut, memberPathOut, literalText) = 0 Then Return 0
+    If literalText <> "" Then Return 0
+    Return 1
+End Function
+
 Private Function X64ResolveFieldInfo(ByRef ps As ParseState, ByVal fieldNode As Integer, ByRef cg As X64CodegenContext, ByRef rootNameOut As String, ByRef pathTextOut As String, ByRef rootNodeOut As Integer, ByRef rootTypeOut As String, ByRef fieldOffsetOut As Integer, ByRef fieldTypeOut As String, ByRef fieldSizeOut As Integer, ByRef errText As String) As Integer
     rootNameOut = ""
     pathTextOut = ""
@@ -83,7 +147,16 @@ Private Function X64ResolveFieldInfo(ByRef ps As ParseState, ByVal fieldNode As 
     fieldKind = ""
     If fieldNode >= 0 And fieldNode < ps.ast.count Then fieldKind = X64Upper(ps.ast.nodes(fieldNode).kind)
 
-    If fieldKind = "CALL_EXPR" Then
+    Dim chRoot As String, chField As String, chFirst As String, chIdxNode As Integer, chLower As Integer, chCount As Integer
+    Dim chStride As Integer, chMembers As String, chLiteral As String
+    If (fieldKind = "CALL_EXPR" OrElse fieldKind = "FIELD_EXPR") AndAlso X64InlineFieldChainInfo(ps, fieldNode, cg, chRoot, chField, chFirst, chIdxNode, chLower, chCount, chStride, chMembers, chLiteral) <> 0 Then
+        ' S-794/S-334: inline array field element (and member of a record element). A literal index is the
+        ' static layout path; a dynamic one names the first element and X64EmitAddrOfFieldExpr adds the rest.
+        rootNameOut = chRoot
+        pathTextOut = chField & IIf(chLiteral <> "", "(" & chLiteral & ")", chFirst)
+        If chMembers <> "" Then pathTextOut &= "." & chMembers
+        rootNodeOut = -1
+    ElseIf fieldKind = "CALL_EXPR" Then
         Dim callName As String
         callName = Trim(ps.ast.nodes(fieldNode).value)
         Dim dotPos As Integer
@@ -672,6 +745,31 @@ Private Function X64EmitAddrOfFieldExpr(ByRef ps As ParseState, ByVal fieldNode 
 
     If fieldOffset <> 0 Then
         X64EmitText cg, "    add rax, " & X64ToStr(fieldOffset)
+    End If
+
+    ' S-794: run-time index into an inline array field; rax = first element's address here.
+    Dim dynField As String, dynFirst As String, dynIdxNode As Integer, dynLower As Integer, dynCount As Integer
+    Dim dynStride As Integer, dynMembers As String
+    If X64InlineFieldDynInfo(ps, fieldNode, cg, dynField, dynFirst, dynIdxNode, dynLower, dynCount, dynStride, dynMembers) <> 0 Then
+        X64EmitText cg, "    sub rsp, 16"
+        X64EmitText cg, "    mov [rsp], rax"
+        If X64EmitExprToRax(ps, dynIdxNode, cg, errText) = 0 Then Return 0
+        If dynLower <> 0 Then X64EmitText cg, "    sub rax, " & X64ToStr(dynLower)
+        Dim dynOk As String = X64NextLabel(cg, "inline_field_index_ok")
+        Dim dynMsg As String = X64NextLabel(cg, "inline_field_index_error")
+        X64EmitData cg, dynMsg & ": db ""uXBasic runtime error: array index out of bounds " & dynField & """, 10, 0"
+        X64EmitText cg, "    cmp rax, " & X64ToStr(dynCount)
+        X64EmitText cg, "    jb " & dynOk
+        X64EmitText cg, "    lea rcx, [rel " & dynMsg & "]"
+        X64EmitText cg, "    and rsp, -16"
+        X64EmitText cg, "    sub rsp, 32"
+        X64EmitText cg, "    call printf"
+        X64EmitText cg, "    mov ecx, 1"
+        X64EmitText cg, "    call exit"
+        X64EmitLabel cg, dynOk
+        If dynStride <> 1 Then X64EmitText cg, "    imul rax, rax, " & X64ToStr(dynStride)
+        X64EmitText cg, "    add rax, [rsp]"
+        X64EmitText cg, "    add rsp, 16"
     End If
 
     Return 1

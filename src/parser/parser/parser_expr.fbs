@@ -259,8 +259,12 @@ Private Function ParseIdentOrKeywordPrimary(ByRef ps As ParseState, ByRef tk As 
         Return callNode
     End If
 
+    ' S-783 (Mete 2026-12-16): a built-in is always written with parentheses, with or without arguments
+    ' (TIMER(), RND(), ARGC(), CSRLIN()). The bare TIMER / RND forms were the only exceptions; they are now
+    ' the same call-paren error as any other built-in or routine used without "(".
     If tk.kind = "KEYWORD" And (UCase(tk.lexeme) = "RND" Or UCase(tk.lexeme) = "TIMER") Then
-        Return MakeNodeFromToken(ps, "CALL_EXPR", tk.lexeme, "", tk)
+        ps.lastError = "UXB_CALL_PAREN_REQUIRED: " & UCase(tk.lexeme) & " is a built-in function and needs parentheses; use " & UCase(tk.lexeme) & "()"
+        Return -1
     End If
 
     If tk.kind = "KEYWORD" Then
@@ -887,6 +891,14 @@ Private Function ParseLogicalXor(ByRef ps As ParseState) As Integer
         If IsLogicXorFamily(CurToken(ps), opText) = 0 Then Exit Do
         Dim tk As Token
         tk = CurToken(ps)
+        ' S-809 (Mete 2026-12-17): mantiksal esdegerlik isleci tek addir: XNOR. Eski es adlar
+        ' NXOR / EQV / EQA ve islec olarak IFF dile girmez. IFF yalniz IFF(kosul, a, b) secim islevidir
+        ' (o bicim islenen konumunda ayristirilir, buraya gelmez).
+        Dim rawXorOp As String = UCase(Trim(tk.lexeme))
+        If rawXorOp = "NXOR" OrElse rawXorOp = "EQV" OrElse rawXorOp = "EQA" OrElse rawXorOp = "IFF" Then
+            ps.lastError = rawXorOp & " islec olarak kaldirildi; XNOR kullanin (S-809)"
+            Return -1
+        End If
         AdvanceTok ps
 
         Dim rightExpr As Integer

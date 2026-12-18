@@ -263,6 +263,13 @@ Private Function ParseClassMemberParamList(ByRef ps As ParseState, ByVal ownerNo
 
     SkipSeparators ps
     If MatchOp(ps, ")") = 0 Then
+        Dim memberEqTok As Token = CurToken(ps)
+        If memberEqTok.kind = "OP" AndAlso memberEqTok.lexeme = "=" Then
+            ' S-561: default parameter values are implemented for free SUB/FUNCTION; a class member's call site
+            ' needs the receiver's class to find the signature, so it is a named error here instead.
+            ps.lastError = "UXB_PARAM_DEFAULT_MEMBER_UNSUPPORTED: " & memberLabel & ": default parameter values are accepted on SUB/FUNCTION only, not on class members (S-561)"
+            Return 0
+        End If
         ps.lastError = memberLabel & ": missing ) in signature"
         Return 0
     End If
@@ -984,8 +991,40 @@ Private Function ParseClassOperatorDecl(ByRef ps As ParseState, ByVal classNode 
         Return -1
     End If
 
+    ' S-381 (2026-12-18): `OPERATOR + (b AS T) AS T ... END OPERATOR` inside a CLASS was parsed into a
+    ' CLASS_OPERATOR_DECL node that no MIR path bound, so `a + b` on two objects was typed as a number
+    ' ("assignment cannot convert TYPE_I32 to V"). It is the documented spelling of the MAGIC operator hook:
+    ' the block becomes the same CLASS_METHOD_DECL MAGIC_<NAME> (+ CLASS_METHOD_FLAG MAGIC) that
+    ' `MAGIC ADD(...)` produces, so every engine binds it the same way. A token with no MAGIC hook is rejected.
+    Dim opMagic As String = ""
+    Select Case UCase(opName)
+    Case "+": opMagic = "MAGIC_ADD"
+    Case "-": opMagic = "MAGIC_SUB"
+    Case "*": opMagic = "MAGIC_MUL"
+    Case "/": opMagic = "MAGIC_DIV"
+    Case "\": opMagic = "MAGIC_IDIV"
+    Case "MOD": opMagic = "MAGIC_MOD"
+    Case "AND": opMagic = "MAGIC_AND"
+    Case "OR": opMagic = "MAGIC_OR"
+    Case "XOR": opMagic = "MAGIC_XOR"
+    Case "SHL": opMagic = "MAGIC_SHL"
+    Case "SHR": opMagic = "MAGIC_SHR"
+    Case "ROL": opMagic = "MAGIC_ROL"
+    Case "ROR": opMagic = "MAGIC_ROR"
+    Case "=": opMagic = "MAGIC_EQ"
+    Case "<>": opMagic = "MAGIC_NE"
+    Case "<": opMagic = "MAGIC_LT"
+    Case "<=": opMagic = "MAGIC_LE"
+    Case ">": opMagic = "MAGIC_GT"
+    Case ">=": opMagic = "MAGIC_GE"
+    End Select
+    If opMagic = "" Then
+        ps.lastError = "OPERATOR: " & opName & " cannot be overloaded (overloadable: + - * / \ MOD AND OR XOR SHL SHR ROL ROR = <> < <= > >=)"
+        Return -1
+    End If
+
     Dim opNode As Integer
-    opNode = MakeNodeFromToken(ps, ASTK_CLASS_OPERATOR_DECL, UCase(opName), currentAccess, operatorTok)
+    opNode = MakeNodeFromToken(ps, "CLASS_METHOD_DECL", opMagic, currentAccess, operatorTok)
 
     If ParseClassMemberParamList(ps, opNode, "OPERATOR") = 0 Then Return -1
 
@@ -1004,6 +1043,10 @@ Private Function ParseClassOperatorDecl(ByRef ps As ParseState, ByVal classNode 
         retNode = MakeNodeFromToken(ps, "RETURN_TYPE", canonicalOperatorRet, "", retTok)
         ASTAddChild ps.ast, opNode, retNode
     End If
+
+    Dim opMagicFlag As Integer
+    opMagicFlag = MakeNodeFromToken(ps, "CLASS_METHOD_FLAG", "MAGIC", "", operatorTok)
+    ASTAddChild ps.ast, opNode, opMagicFlag
 
     Dim accessNode As Integer
     accessNode = MakeNodeFromToken(ps, "CLASS_ACCESS", currentAccess, "", operatorTok)
@@ -1313,6 +1356,9 @@ Function ParseClassStmt(ByRef ps As ParseState, ByRef firstTok As Token) As Inte
         classFlagText = "FINAL"
     Case "SEALED"
         classFlagText = "SEALED"
+    Case "IMMUTABLE"
+        ' S-819: IMMUTABLE CLASS -> butun alanlar yalniz kurucuda yazilabilir (MUTABLE isaretli alan haric).
+        classFlagText = "IMMUTABLE"
     End Select
 
     Dim nameTok As Token

@@ -42,7 +42,10 @@ Private Function UXBWasmTryEmitDataCall(ByRef ins As MIRIRInstruction, ByRef han
     End If
     If target = "__UXB_DATA_RESTORE" Then
         If ins.operandCount < 2 Then errText = "WASM RESTORE label missing": Return ""
-        outText &= "      i32.const 162" & Chr(10) & UXBWasmTypedValue(ins.operands(1), "I32")
+        ' S-804: unlabeled RESTORE has an empty label operand; host call 162
+        ' treats handle 0 as "rewind to the first DATA item".
+        outText &= "      i32.const 162" & Chr(10)
+        If Trim(ins.operands(1)) = "" Then outText &= "      i32.const 0" & Chr(10) Else outText &= UXBWasmTypedValue(ins.operands(1), "I32")
         outText &= "      i32.const 0" & Chr(10) & "      i32.const 0" & Chr(10) & "      i32.const 0" & Chr(10) & "      call $uxb_host_call4" & Chr(10) & "      drop" & Chr(10)
         Return outText
     End If
@@ -309,17 +312,52 @@ Private Function UXBWasmUnionAddress(ByRef rootRaw As String, ByRef errText As S
     Return "      global.get $__U_" & UXBWasmSafeName(rootRaw) & Chr(10)
 End Function
 
+' S-332: element of an array field inside a UNION. With the union address on the stack, adds the checked
+' (index - lower) * stride. An index outside the field makes the inline field array store host call (146:
+' root, field, index, value, lower, count), whose runtime reports "array index out of bounds", then traps.
+Private Function UXBWasmUnionDynOffset(ByRef ins As MIRIRInstruction, ByVal idxPos As Integer) As String
+    Dim t As String
+    t = UXBWasmTypedValue(ins.operands(idxPos), "I32")
+    t &= "      i32.const " & LTrim(Str(ValInt(ins.operands(idxPos + 1)))) & Chr(10)
+    t &= "      i32.sub" & Chr(10)
+    t &= "      local.tee $__uidx" & Chr(10)
+    t &= "      i32.const " & LTrim(Str(ValInt(ins.operands(idxPos + 2)))) & Chr(10)
+    t &= "      i32.ge_u" & Chr(10)
+    t &= "      if" & Chr(10)
+    t &= "      i32.const 146" & Chr(10)
+    t &= "      f64.const " & LTrim(Str(UXBWasmHashText(ins.operands(0)))) & Chr(10)
+    t &= "      f64.const " & LTrim(Str(UXBWasmHashText(ins.operands(1)))) & Chr(10)
+    t &= UXBWasmTypedValue(ins.operands(idxPos), "F64")
+    t &= "      f64.const 0" & Chr(10)
+    t &= "      f64.const " & LTrim(Str(ValInt(ins.operands(idxPos + 1)))) & Chr(10)
+    t &= "      f64.const " & LTrim(Str(ValInt(ins.operands(idxPos + 2)))) & Chr(10)
+    Dim z As Integer
+    For z = 1 To 10
+        t &= "      f64.const 0" & Chr(10)
+    Next z
+    t &= "      call $uxb_host_number16" & Chr(10)
+    t &= "      drop" & Chr(10)
+    t &= "      unreachable" & Chr(10)
+    t &= "      end" & Chr(10)
+    t &= "      local.get $__uidx" & Chr(10)
+    t &= "      i32.const " & LTrim(Str(ValInt(ins.operands(idxPos + 3)))) & Chr(10)
+    t &= "      i32.mul" & Chr(10)
+    t &= "      i32.add" & Chr(10)
+    Return t
+End Function
+
 Private Function UXBWasmEmitUnionFieldLoad(ByRef ins As MIRIRInstruction, ByRef errText As String) As String
     Dim outText As String
     Dim unionWidth As Integer
     Dim typeText As String
-    If ins.operandCount <> 5 Or Trim(ins.result) = "" Then errText = "WASM UNION_FIELD_LOAD requires root,field,offset,width,type and result": Return ""
+    If (ins.operandCount <> 5 And ins.operandCount <> 9) Or Trim(ins.result) = "" Then errText = "WASM UNION_FIELD_LOAD requires root,field,offset,width,type[,index,lower,count,stride] and result": Return ""
     unionWidth = Val(Trim(ins.operands(3)))
     typeText = Trim(ins.operands(4))
     If unionWidth <> 1 And unionWidth <> 2 And unionWidth <> 4 Then errText = "WASM UNION_FIELD_LOAD supports only 1, 2 or 4 byte integer fields": Return ""
     If UXBWasmUnionIsInteger(typeText) = 0 Then errText = "WASM UNION_FIELD_LOAD supports only integer fields in the i32 union storage lane": Return ""
     outText = UXBWasmUnionAddress(ins.operands(0), errText)
     If errText <> "" Then Return ""
+    If ins.operandCount = 9 Then outText &= UXBWasmUnionDynOffset(ins, 5)
     If unionWidth = 1 Then
         If UXBWasmUnionIsUnsigned(typeText) <> 0 Then outText &= "      i32.load8_u offset=" & Trim(ins.operands(2)) & Chr(10) Else outText &= "      i32.load8_s offset=" & Trim(ins.operands(2)) & Chr(10)
     ElseIf unionWidth = 2 Then
@@ -335,13 +373,14 @@ Private Function UXBWasmEmitUnionFieldStore(ByRef ins As MIRIRInstruction, ByRef
     Dim outText As String
     Dim unionWidth As Integer
     Dim typeText As String
-    If ins.operandCount <> 6 Then errText = "WASM UNION_FIELD_STORE requires root,field,value,offset,width,type": Return ""
+    If ins.operandCount <> 6 And ins.operandCount <> 10 Then errText = "WASM UNION_FIELD_STORE requires root,field,value,offset,width,type[,index,lower,count,stride]": Return ""
     unionWidth = Val(Trim(ins.operands(4)))
     typeText = Trim(ins.operands(5))
     If unionWidth <> 1 And unionWidth <> 2 And unionWidth <> 4 Then errText = "WASM UNION_FIELD_STORE supports only 1, 2 or 4 byte integer fields": Return ""
     If UXBWasmUnionIsInteger(typeText) = 0 Then errText = "WASM UNION_FIELD_STORE supports only integer fields in the i32 union storage lane": Return ""
     outText = UXBWasmUnionAddress(ins.operands(0), errText)
     If errText <> "" Then Return ""
+    If ins.operandCount = 10 Then outText &= UXBWasmUnionDynOffset(ins, 6)
     outText &= UXBWasmTypedValue(ins.operands(2), "I32")
     If unionWidth = 1 Then outText &= "      i32.store8 offset=" & Trim(ins.operands(3)) & Chr(10)
     If unionWidth = 2 Then outText &= "      i32.store16 offset=" & Trim(ins.operands(3)) & Chr(10)
@@ -350,6 +389,99 @@ Private Function UXBWasmEmitUnionFieldStore(ByRef ins As MIRIRInstruction, ByRef
 End Function
 
 #include once "wasm_typed_instructions.fbs"
+
+' S-828: TASK_* reach the emitter both as CALL and as HOST_IMPORT; one emitter for both.
+Private Function UXBWasmEmitTaskCall(ByRef module As MIRModule, ByRef ins As MIRIRInstruction, ByVal target As String, ByRef errText As String) As String
+    Dim outText As String = ""
+    ' S-828 (2026-12-18): task model, with the MIR interpreter's semantics (mir_interp_task.fbs):
+    ' SPAWN calls the THREAD lane at once inside WASM, then records the result -- or the uncaught
+    ' THROW left in __mir_exc_active/__mir_exc_value, which stays in the task and is cleared for the
+    ' caller -- in the host task table (host_number16 180..188, wasm_runtime_bridge.fbs).
+    Dim wasmTaskId As Integer = -1
+    Select Case target
+    Case "TASK_RESULT": wasmTaskId = 181
+    Case "TASK_JOIN": wasmTaskId = 181
+    Case "TASK_STATUS": wasmTaskId = 182
+    Case "TASK_ERROR": wasmTaskId = 183
+    Case "TASK_WAIT": wasmTaskId = 184
+    Case "TASK_CANCEL": wasmTaskId = 185
+    Case "TASK_GROUP_CREATE": wasmTaskId = 186
+    Case "TASK_GROUP_ADD": wasmTaskId = 187
+    Case "TASK_GROUP_JOIN": wasmTaskId = 188
+    End Select
+    If target = "TASK_SPAWN" Then
+        If ins.operandCount < 5 Then errText = "WASM TASK_SPAWN requires lane, kind, name and result type": Return ""
+        Dim spLane As String = UCase(Trim(ins.operands(1)))
+        If Left(spLane, 1) = Chr(34) Then spLane = Mid(spLane, 2)
+        If Right(spLane, 1) = Chr(34) Then spLane = Left(spLane, Len(spLane) - 1)
+        Dim spFn As Integer = UXBWasmFindFunctionIndex(module, spLane)
+        If spFn < 0 Then errText = "WASM SPAWN target routine not found: " & spLane: Return ""
+        outText &= "      i32.const 180" & Chr(10)
+        Dim spArg As Integer
+        For spArg = 5 To ins.operandCount - 1
+            outText &= UXBWasmEmitValue(ins.operands(spArg))
+        Next spArg
+        outText &= "      call $" & UXBWasmSafeName(module.functions(spFn).name) & Chr(10)
+        Dim spRet As String = module.functions(spFn).returnType
+        If Trim(spRet) = "" Then spRet = "I32"
+        Dim spRetSrc As String = UXBWasmSourceType(spRet)
+        If spRetSrc = "I64" Or spRetSrc = "U64" Then
+            outText &= UXBWasmConvert(spRet, "I64") & "      call $ux_task_put_i64" & Chr(10) & "      f64.const 0" & Chr(10)
+        Else
+            outText &= UXBWasmConvert(spRet, "F64")
+        End If
+        If gUxbWasmExceptionState <> 0 Then
+            outText &= UXBWasmTypedValue("__mir_exc_active", "F64")
+            outText &= UXBWasmTypedValue("__mir_exc_value", "F64")
+        Else
+            outText &= "      f64.const 0" & Chr(10) & "      f64.const 0" & Chr(10)
+        End If
+        outText &= UXBWasmTypedValue(ins.operands(3), "F64")
+        Dim spZ As Integer
+        For spZ = 1 To 12
+            outText &= "      f64.const 0" & Chr(10)
+        Next spZ
+        outText &= "      call $uxb_host_number16" & Chr(10)
+        If Trim(ins.result) <> "" Then
+            outText &= UXBWasmConvert("F64", UXBWasmValueType(ins.result)) & UXBWasmEmitVarSet(ins.result)
+        Else
+            outText &= "      drop" & Chr(10)
+        End If
+        If gUxbWasmExceptionState <> 0 Then
+            outText &= "      i32.const 0" & Chr(10) & UXBWasmEmitVarSet("__mir_exc_active")
+        End If
+        Return outText
+    ElseIf wasmTaskId >= 0 Then
+        outText &= "      i32.const " & LTrim(Str(wasmTaskId)) & Chr(10)
+        Dim tkArg As Integer
+        For tkArg = 1 To 2
+            If tkArg < ins.operandCount Then
+                outText &= UXBWasmTypedValue(ins.operands(tkArg), "F64")
+            Else
+                outText &= "      f64.const 0" & Chr(10)
+            End If
+        Next tkArg
+        outText &= "      f64.const " & IIf(target = "TASK_JOIN", "1", "0") & Chr(10)
+        Dim tkZ As Integer
+        For tkZ = 1 To 13
+            outText &= "      f64.const 0" & Chr(10)
+        Next tkZ
+        outText &= "      call $uxb_host_number16" & Chr(10)
+        If Trim(ins.result) <> "" Then
+            Dim tkResSrc As String = UXBWasmSourceType(UXBWasmValueType(ins.result))
+            If wasmTaskId = 181 And (tkResSrc = "I64" Or tkResSrc = "U64") Then
+                outText &= "      drop" & Chr(10) & "      call $ux_task_take_i64" & Chr(10) & UXBWasmConvert("I64", UXBWasmValueType(ins.result)) & UXBWasmEmitVarSet(ins.result)
+            Else
+                outText &= UXBWasmConvert("F64", UXBWasmValueType(ins.result)) & UXBWasmEmitVarSet(ins.result)
+            End If
+        Else
+            outText &= "      drop" & Chr(10)
+        End If
+        Return outText
+    End If
+    errText = "WASM task operation not supported: " & target
+    Return ""
+End Function
 
 Private Function UXBWasmEmitOneInstruction(ByRef module As MIRModule, ByRef ins As MIRIRInstruction, ByVal nextBlockId As Integer, ByRef errText As String) As String
     Dim op As String
@@ -380,6 +512,8 @@ Private Function UXBWasmEmitOneInstruction(ByRef module As MIRModule, ByRef ins 
         End If
     End If
 
+    ' S-828: TASK_* always go to the task emitter (the typed path would treat an I64 argument as a number service).
+    If (op = "CALL" Or op = "HOST_IMPORT") AndAlso ins.operandCount >= 1 AndAlso Left(UCase(Trim(ins.operands(0))), 5) = "TASK_" Then Return outText & UXBWasmEmitTaskCall(module, ins, UCase(Trim(ins.operands(0))), errText)
     Dim typedIns As MIRIRInstruction = ins
     If op = "CALL" Then typedIns.opcode = "CALL"
     Dim typedHandled As Integer
@@ -488,6 +622,7 @@ Private Function UXBWasmEmitOneInstruction(ByRef module As MIRModule, ByRef ins 
         wasmCallTarget = UCase(Trim(ins.operands(0)))
         Dim wasmCallFnIdx As Integer
         wasmCallFnIdx = UXBWasmFindFunctionIndex(module, wasmCallTarget)
+        If Left(wasmCallTarget, 5) = "TASK_" Then Return UXBWasmEmitTaskCall(module, ins, wasmCallTarget, errText)
         If wasmCallFnIdx >= 0 Then
             Dim wasmArgIdx As Integer
             For wasmArgIdx = 1 To ins.operandCount - 1
@@ -502,6 +637,9 @@ Private Function UXBWasmEmitOneInstruction(ByRef module As MIRModule, ByRef ins 
             End If
             Return outText
         End If
+        If wasmCallTarget = "INSTANCEOF" Then Return UXBWasmEmitInstanceOf(module, ins, errText)   ' S-547
+        ' S-030: task-lane metadata registration has no runtime effect on the web targets (as native x64)
+        If UCase(wasmCallTarget) = "SLOT_DEF" Or UCase(wasmCallTarget) = "SLOT_CAP" Then Return "      nop" & Chr(10)
         Return UXBWasmEmitHostCall4(wasmCallTarget, ins, 1, ins.result, errText)
 
     Case "ROL", "ROR"
@@ -650,6 +788,68 @@ Private Function UXBWasmEmitOneInstruction(ByRef module As MIRModule, ByRef ins 
         ' S-575: FIELD_STORE operands are (object, field, value); the host (id 92) stores x[2]. With startIndex 3 position 2 read
         ' operands(5), which does not exist, so every field write stored 0 (G-WASM-1: "fields of a NEW object read 0").
         Return UXBWasmEmitHostCall16(92, ins, 0, ins.result, ins.operands(0), LTrim(Str(UXBWasmFieldKey(ins.operands(1)))))
+
+    Case "OBJECT_FIELD_ARRAY_LOAD", "OBJECT_FIELD_ARRAY_STORE"
+        ' S-337: element of an array field of a CLASS object = one object field cell (host 91 / 92). Its key is
+        ' the integer key of "FIELD" / "FIELD.MEMBER" plus (pos + 1) / 2^21: exact in f64, never an integer, so it
+        ' cannot meet a plain field's key. pos = index - lower is checked first (out of range -> host 146 error).
+        Dim ofaStoreW As Integer = IIf(op = "OBJECT_FIELD_ARRAY_STORE", 1, 0)
+        If ins.operandCount <> 8 + ofaStoreW Or (ofaStoreW = 0 AndAlso Trim(ins.result) = "") Then
+            errText = "WASM " & op & " requires object, field, member, [value,] index, lower, count, stride, offset"
+            Return ""
+        End If
+        Dim ofaIdxW As Integer = 3 + ofaStoreW
+        Dim ofaCountW As LongInt = ValInt(ins.operands(ofaIdxW + 2))
+        If ofaCountW <= 0 Or ofaCountW >= 2097152 Then errText = "WASM " & op & ": array field size is out of range": Return ""
+        Dim ofaKeyText As String = UCase(Trim(ins.operands(1)))
+        If Trim(ins.operands(2)) <> "" AndAlso Trim(ins.operands(2)) <> "-" Then ofaKeyText &= "." & UCase(Trim(ins.operands(2)))
+        outText &= UXBWasmTypedValue(ins.operands(ofaIdxW), "I32")
+        outText &= "      i32.const " & LTrim(Str(ValInt(ins.operands(ofaIdxW + 1)))) & Chr(10)
+        outText &= "      i32.sub" & Chr(10)
+        outText &= "      local.tee $__uidx" & Chr(10)
+        outText &= "      i32.const " & LTrim(Str(ofaCountW)) & Chr(10)
+        outText &= "      i32.ge_u" & Chr(10)
+        outText &= "      if" & Chr(10)
+        outText &= "      i32.const 146" & Chr(10)
+        outText &= "      f64.const " & LTrim(Str(UXBWasmHashText(ins.operands(0)))) & Chr(10)
+        outText &= "      f64.const " & LTrim(Str(UXBWasmHashText(ins.operands(1)))) & Chr(10)
+        outText &= UXBWasmTypedValue(ins.operands(ofaIdxW), "F64")
+        outText &= "      f64.const 0" & Chr(10)
+        outText &= "      f64.const " & LTrim(Str(ValInt(ins.operands(ofaIdxW + 1)))) & Chr(10)
+        outText &= "      f64.const " & LTrim(Str(ofaCountW)) & Chr(10)
+        Dim ofaZ As Integer
+        For ofaZ = 1 To 10
+            outText &= "      f64.const 0" & Chr(10)
+        Next ofaZ
+        outText &= "      call $uxb_host_number16" & Chr(10)
+        outText &= "      drop" & Chr(10)
+        outText &= "      unreachable" & Chr(10)
+        outText &= "      end" & Chr(10)
+        outText &= "      i32.const " & IIf(ofaStoreW <> 0, "92", "91") & Chr(10)
+        outText &= UXBWasmTypedValue(ins.operands(0), "F64")
+        outText &= "      f64.const " & LTrim(Str(UXBWasmFieldKey(ofaKeyText))) & Chr(10)
+        outText &= "      local.get $__uidx" & Chr(10)
+        outText &= "      f64.convert_i32_u" & Chr(10)
+        outText &= "      f64.const 1" & Chr(10)
+        outText &= "      f64.add" & Chr(10)
+        outText &= "      f64.const 2097152" & Chr(10)
+        outText &= "      f64.div" & Chr(10)
+        outText &= "      f64.add" & Chr(10)
+        Dim ofaRest As Integer = 14
+        If ofaStoreW <> 0 Then
+            outText &= UXBWasmTypedValue(ins.operands(3), "F64")
+            ofaRest = 13
+        End If
+        For ofaZ = 1 To ofaRest
+            outText &= "      f64.const 0" & Chr(10)
+        Next ofaZ
+        outText &= "      call $uxb_host_number16" & Chr(10)
+        If ofaStoreW = 0 Then
+            outText &= UXBWasmConvert("F64", UXBWasmValueType(ins.result)) & UXBWasmEmitVarSet(ins.result)
+        Else
+            outText &= "      drop" & Chr(10)
+        End If
+        Return outText
 
     Case "UNION_FIELD_LOAD"
         Return UXBWasmEmitUnionFieldLoad(ins, errText)
@@ -866,7 +1066,6 @@ Private Function UXBWasmEmitOneInstruction(ByRef module As MIRModule, ByRef ins 
 
     Case "MEMORY_LOAD", "MIR_MEMORY_LOAD", "MIR_MEM_LOAD", "MIR_PEEK"
         If ins.operandCount <> 3 Or Trim(ins.result) = "" Then errText = "WASM MEMORY_LOAD requires mode,address,width": Return ""
-        If Val(Trim(ins.operands(2))) = 8 Then errText = "WASM MEMORY_LOAD: 8-byte (Q) access is not supported (linear-memory helpers are i32-only)": Return ""
         Dim memModeLoad As String
         memModeLoad = UCase(Trim(ins.operands(0)))
         If memModeLoad = "NATIVE" Then errText = "WASM MEMORY_LOAD cannot address native process memory": Return ""
@@ -874,18 +1073,30 @@ Private Function UXBWasmEmitOneInstruction(ByRef module As MIRModule, ByRef ins 
         modeValueLoad = IIf(memModeLoad = "VIRTUAL", 1, 0)
         outText &= "      i32.const " & LTrim(Str(modeValueLoad)) & Chr(10)
         outText &= UXBWasmTypedValue(ins.operands(1), "I32")
+        If Val(Trim(ins.operands(2))) = 8 Then
+            ' S-820: PEEKQ reads the full 64-bit cell (U64, S-061) on the i64 lane.
+            outText &= "      call $uxb_mem_load64" & Chr(10)
+            outText &= UXBWasmConvert("U64", UXBWasmValueType(ins.result)) & UXBWasmEmitVarSet(ins.result)
+            Return outText
+        End If
         outText &= UXBWasmTypedValue(ins.operands(2), "I32")
         outText &= "      call $uxb_mem_load" & Chr(10)
         outText &= UXBWasmConvert("I32", UXBWasmValueType(ins.result)) & UXBWasmEmitVarSet(ins.result)
         Return outText
     Case "MEMORY_STORE", "MIR_MEMORY_STORE", "MIR_MEM_STORE", "MIR_POKE"
         If ins.operandCount <> 4 Then errText = "WASM MEMORY_STORE requires mode,address,value,width": Return ""
-        If Val(Trim(ins.operands(3))) = 8 Then errText = "WASM MEMORY_STORE: 8-byte (Q) access is not supported (linear-memory helpers are i32-only)": Return ""
         Dim memModeStore As String
         memModeStore = UCase(Trim(ins.operands(0)))
         If memModeStore = "NATIVE" Then errText = "WASM MEMORY_STORE cannot address native process memory": Return ""
         outText &= "      i32.const " & LTrim(Str(IIf(memModeStore = "VIRTUAL", 1, 0))) & Chr(10)
         outText &= UXBWasmTypedValue(ins.operands(1), "I32")
+        If Val(Trim(ins.operands(3))) = 8 Then
+            ' S-820: POKEQ writes the full 64-bit value.
+            outText &= UXBWasmTypedValue(ins.operands(2), "I64")
+            outText &= "      call $uxb_mem_store64" & Chr(10)
+            outText &= "      drop" & Chr(10)
+            Return outText
+        End If
         outText &= UXBWasmTypedValue(ins.operands(2), "I32")
         outText &= UXBWasmTypedValue(ins.operands(3), "I32")
         outText &= "      call $uxb_mem_store" & Chr(10)
@@ -893,7 +1104,6 @@ Private Function UXBWasmEmitOneInstruction(ByRef module As MIRModule, ByRef ins 
         Return outText
     Case "MEMORY_COPY", "MIR_MEMORY_COPY", "MIR_MEM_COPY"
         If ins.operandCount <> 5 Then errText = "WASM MEMORY_COPY requires mode,src,dst,count,width": Return ""
-        If Val(Trim(ins.operands(4))) = 8 Then errText = "WASM MEMORY_COPY: 8-byte (Q) access is not supported (linear-memory helpers are i32-only)": Return ""
         Dim memModeCopy As String
         memModeCopy = UCase(Trim(ins.operands(0)))
         If memModeCopy = "NATIVE" Then errText = "WASM MEMORY_COPY cannot address native process memory": Return ""
@@ -904,11 +1114,17 @@ Private Function UXBWasmEmitOneInstruction(ByRef module As MIRModule, ByRef ins 
         Return outText
     Case "MEMORY_FILL", "MIR_MEMORY_FILL", "MIR_MEM_FILL"
         If ins.operandCount <> 5 Then errText = "WASM MEMORY_FILL requires mode,dst,value,count,width": Return ""
-        If Val(Trim(ins.operands(4))) = 8 Then errText = "WASM MEMORY_FILL: 8-byte (Q) access is not supported (linear-memory helpers are i32-only)": Return ""
         Dim memModeFill As String
         memModeFill = UCase(Trim(ins.operands(0)))
         If memModeFill = "NATIVE" Then errText = "WASM MEMORY_FILL cannot address native process memory": Return ""
         outText &= "      i32.const " & LTrim(Str(IIf(memModeFill = "VIRTUAL", 1, 0))) & Chr(10)
+        If Val(Trim(ins.operands(4))) = 8 Then
+            ' S-820: MEMFILLQ fills 64-bit cells (operands: mode, dst, value, count, width).
+            outText &= UXBWasmTypedValue(ins.operands(1), "I32") & UXBWasmTypedValue(ins.operands(2), "I64") & UXBWasmTypedValue(ins.operands(3), "I32")
+            outText &= "      call $uxb_mem_fill64" & Chr(10)
+            outText &= "      drop" & Chr(10)
+            Return outText
+        End If
         outText &= UXBWasmTypedValue(ins.operands(1), "I32") & UXBWasmTypedValue(ins.operands(2), "I32") & UXBWasmTypedValue(ins.operands(3), "I32") & UXBWasmTypedValue(ins.operands(4), "I32")
         outText &= "      call $uxb_mem_fill" & Chr(10)
         outText &= "      drop" & Chr(10)
@@ -970,6 +1186,8 @@ Private Function UXBWasmEmitOneInstruction(ByRef module As MIRModule, ByRef ins 
     Case "HOST_IMPORT"
         callName = UXBWasmCanonicalOpcode(ins.opcode)
         If callName = "HOST_IMPORT" And ins.operandCount >= 1 Then callName = UCase(Trim(ins.operands(0)))
+        If callName = "INSTANCEOF" Then Return UXBWasmEmitInstanceOf(module, ins, errText)   ' S-547
+        If Left(UCase(callName), 5) = "TASK_" Then Return UXBWasmEmitTaskCall(module, ins, UCase(callName), errText)   ' S-828
         Return UXBWasmEmitHostCall4(callName, ins, 1, ins.result, errText)
 
     Case "WASM_BLOCKED"
@@ -1078,6 +1296,7 @@ Private Function UXBWasmEmitFunction(ByRef module As MIRModule, ByRef originalFn
     Next p
     outText &= ")" & Chr(10)
     outText &= "    (local $__pc i32)" & Chr(10)
+    outText &= "    (local $__uidx i32)" & Chr(10)
     outText &= "    (local $__result " & UXBWasmCarrier(fn.returnType) & ")" & Chr(10)
     If gUxbWasmHasGosub <> 0 Then outText &= "    (local $__gosub_base i32)" & Chr(10)
 

@@ -116,6 +116,35 @@ Private Function SemClassHasMethodInHierarchy(ByRef ps As ParseState, ByRef clas
     Return 0
 End Function
 
+' S-795: `obj.vals(i)` names an element of an inline array field (CLASS_FIELD with DIM_BOUNDS) of the
+' class or one of its bases, not a method.
+Private Function SemClassHasArrayFieldInHierarchy(ByRef ps As ParseState, ByRef classTypeRaw As String, ByRef fieldNameRaw As String) As Integer
+    Dim curClass As String = UCase(Trim(classTypeRaw))
+    Dim fieldName As String = UCase(Trim(fieldNameRaw))
+    Dim guard As Integer = 0
+    Do While curClass <> "" AndAlso guard < 64
+        guard += 1
+        Dim classNode As Integer = SemFindClassNode(ps, curClass)
+        If classNode = -1 Then Exit Do
+        Dim ch As Integer = ps.ast.nodes(classNode).firstChild
+        Do While ch <> -1
+            If UCase(Trim(ps.ast.nodes(ch).kind)) = "CLASS_FIELD" AndAlso UCase(Trim(ps.ast.nodes(ch).value)) = fieldName Then
+                Dim fc As Integer = ps.ast.nodes(ch).firstChild
+                Do While fc <> -1
+                    If UCase(Trim(ps.ast.nodes(fc).kind)) = "DIM_BOUNDS" Then Return 1
+                    fc = ps.ast.nodes(fc).nextSibling
+                Loop
+                Return 0
+            End If
+            ch = ps.ast.nodes(ch).nextSibling
+        Loop
+        Dim baseName As String
+        If SemClassBaseName(ps, classNode, baseName) = 0 Then Exit Do
+        curClass = UCase(Trim(baseName))
+    Loop
+    Return 0
+End Function
+
 Private Function SemMethodNotFoundError(ByRef ownerKindRaw As String, ByRef ownerTypeRaw As String, ByRef methodNameRaw As String) As String
     Dim ownerKind As String
     ownerKind = UCase(Trim(ownerKindRaw))
@@ -215,7 +244,7 @@ Private Function SemValidateCallNodes(ByRef ps As ParseState, ByRef errText As S
                         Dim classNode As Integer
                         classNode = SemFindClassNode(ps, ownerType)
                         If classNode <> -1 Then
-                            If SemClassHasMethodInHierarchy(ps, ownerType, methodName) = 0 Then
+                            If SemClassHasMethodInHierarchy(ps, ownerType, methodName) = 0 AndAlso SemClassHasArrayFieldInHierarchy(ps, ownerType, methodName) = 0 Then
                                 errText = SemMethodNotFoundError("CLASS", ownerType, methodName)
                                 Return 0
                             End If
@@ -1346,7 +1375,7 @@ Private Function SemCanAssignClassType(ByRef ps As ParseState, ByRef declTypeRaw
     If actualType = "" Then Return 0
     If SemHasClassName(ps, actualType) = 0 Then Return 0
 
-    If declType = "OBJECT" Then Return 1
+    If declType = "OBJECT" Or declType = "TYPE_OBJECT" Then Return 1
     If SemFindInterfaceNode(ps, declType) <> -1 Then Return SemClassImplementsInterface(ps, actualType, declType)
     Return SemClassIsOrDerivedFrom(ps, actualType, declType)
 End Function

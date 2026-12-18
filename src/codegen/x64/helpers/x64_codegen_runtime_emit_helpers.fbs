@@ -927,6 +927,34 @@ Private Function X64DottedNameIsDeclaredArray(ByRef ps As ParseState, ByRef name
     Return 0
 End Function
 
+' S-802: `A(a)` with a user SUB/FUNCTION A and a SCALAR variable a (names are case-insensitive, routines and
+' variables live in separate name spaces) is a call. The indexed-load path used to take it as `a[4]` because a
+' variable of that name exists. Returns 1 when a user routine of that name exists and no declaration of the
+' name is an array (DIM with bounds, or an array parameter); any array declaration keeps the indexed reading.
+Private Function X64PlainCallNamesUserRoutine(ByRef ps As ParseState, ByRef nameText As String) As Integer
+    Dim key As String = X64Upper(Trim(nameText))
+    If key = "" OrElse InStr(key, ".") > 0 Then Return 0
+    Dim hasRoutine As Integer = 0
+    Dim n As Integer
+    For n = 0 To ps.ast.count - 1
+        Dim nk As String = X64Upper(ps.ast.nodes(n).kind)
+        If nk = "SUB_STMT" OrElse nk = "FUNCTION_STMT" Then
+            If X64Upper(Trim(ps.ast.nodes(n).value)) = key Then hasRoutine = 1
+        ElseIf nk = "DIM_DECL" OrElse nk = "REDIM_STMT" OrElse nk = "REDIM_DECL" Then
+            If X64Upper(Trim(ps.ast.nodes(n).value)) = key Then
+                Dim dimChild As Integer = ps.ast.nodes(n).firstChild
+                Do While dimChild >= 0
+                    If X64Upper(ps.ast.nodes(dimChild).kind) = "DIM_BOUNDS" Then Return 0
+                    dimChild = ps.ast.nodes(dimChild).nextSibling
+                Loop
+            End If
+        ElseIf nk = "PARAM_DECL" Then
+            If X64Upper(Trim(ps.ast.nodes(n).value)) = key AndAlso Right(X64Upper(Trim(X64ExtractParamType(ps, n))), 2) = "[]" Then Return 0
+        End If
+    Next n
+    Return hasRoutine
+End Function
+
 Private Function X64DottedCallNamesMethod(ByRef ps As ParseState, ByVal nodeIdx As Integer) As Integer
     Dim callName As String
     callName = Trim(ps.ast.nodes(nodeIdx).value)
@@ -934,6 +962,29 @@ Private Function X64DottedCallNamesMethod(ByRef ps As ParseState, ByVal nodeIdx 
     dotPos = InStr(callName, ".")
     If dotPos <= 1 Then Return 0
     If X64DottedNameIsDeclaredArray(ps, callName) <> 0 Then Return 0
+    ' S-794: `p.vals(i)` on a TYPE value whose layout has an inline array field VALS is an element
+    ' access, not a method call (the receiver node is set for both).
+    If InStr(dotPos + 1, callName, ".") = 0 Then
+        Dim inlineRootType As String
+        Dim inlineRootName As String = X64Upper(Trim(Left(callName, dotPos - 1)))
+        Dim inlineRootFound As Integer = X64FindDeclaredTypeName(ps, inlineRootName, inlineRootType)
+        ' S-337: THIS / ME inside a member body: the receiver's class is the CLASS_STMT that encloses the call
+        If inlineRootFound = 0 AndAlso (inlineRootName = "THIS" OrElse inlineRootName = "ME") Then
+            Dim ownerNode As Integer = ps.ast.nodes(nodeIdx).parent
+            Do While ownerNode >= 0 AndAlso ownerNode < ps.ast.count
+                If X64Upper(ps.ast.nodes(ownerNode).kind) = "CLASS_STMT" Then
+                    inlineRootType = X64Upper(Trim(ps.ast.nodes(ownerNode).value))
+                    inlineRootFound = 1
+                    Exit Do
+                End If
+                ownerNode = ps.ast.nodes(ownerNode).parent
+            Loop
+        End If
+        If inlineRootFound <> 0 Then
+            Dim inlineLower As Integer, inlineCount As Integer
+            If TypeLayoutFieldArrayBounds(ps, inlineRootType, Mid(callName, dotPos + 1), inlineLower, inlineCount) <> 0 Then Return 0
+        End If
+    End If
     If ps.ast.nodes(nodeIdx).left <> -1 Then Return 1
 
     Dim leafName As String
@@ -1435,7 +1486,7 @@ Private Function X64RuntimeExprIsStringLike(ByRef ps As ParseState, ByVal exprNo
         Select Case callName
         Case "STR", "STR$", "CHR", "CHR$", "UCASE", "UCASE$", "LCASE", "LCASE$", _
              "LTRIM", "LTRIM$", "RTRIM", "RTRIM$", "TRIM", "TRIM$", "SPACE", "SPACE$", _
-             "STRING", "STRING$", "LEFT", "LEFT$", "RIGHT", "RIGHT$", "MID", "MID$"
+             "STRING", "STRING$", "LEFT", "LEFT$", "RIGHT", "RIGHT$", "MID", "MID$", "ENVIRON", "ARGV"
             Return 1
         End Select
     End If
@@ -1653,6 +1704,7 @@ Private Function X64EmitExprToRax(ByRef ps As ParseState, ByVal nodeIdx As Integ
         Dim indexedBaseName As String
         Dim indexedExpr As Integer
         If X64TryExtractIndexedTarget(ps, nodeIdx, indexedBaseName, indexedExpr) <> 0 Then
+            If X64PlainCallNamesUserRoutine(ps, indexedBaseName) <> 0 Then Return X64EmitCallNode(ps, nodeIdx, cg, errText)
             If InStr(indexedBaseName, ".") > 0 And X64DottedNameIsDeclaredArray(ps, indexedBaseName) = 0 Then
                 Return X64EmitLoadFieldExpr(ps, nodeIdx, cg, errText)
             End If

@@ -20,6 +20,7 @@ Declare Function MIRTryEmitClassFieldStore(ByRef ps As ParseState, ByVal lhsNode
 ' is an object-heap operation). The implementation is defined below so both
 ' statement lowerers and expression lowering use one layout/operand contract.
 Declare Function MIRTryResolveUnionFieldLayout(ByRef ps As ParseState, ByRef rootTypeRaw As String, ByRef memberPath As String, ByRef fieldTypeOut As String, ByRef offsetOut As Integer, ByRef sizeOut As Integer, ByRef errText As String) As Integer
+Declare Function MIRInlineFieldArrayStoragePass(ByRef ps As ParseState, ByRef m As MIRModule, ByRef errText As String) As Integer
 Declare Function MIRTryEmitUnionFieldStore(ByRef ps As ParseState, ByVal lhsNode As Integer, ByRef assignTarget As String, ByRef valueName As String, ByRef opText As String, ByRef module As MIRModule, ByVal fnIdx As Integer, ByVal blkIdx As Integer, ByRef tempSeed As Integer, ByRef errText As String) As Integer
 ' S-101: LBOUND/UBOUND lowering lives in mir_lower_array_dim.fbs (it needs that file's bound helpers)
 ' but is called from mir_lower_expr.fbs.
@@ -158,6 +159,230 @@ Function MIRTryEmitUnionFieldStore(ByRef ps As ParseState, ByVal lhsNode As Inte
 
     MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_UNION_FIELD_STORE, "", 6, fieldRoot, fieldMember, storeValue, LTrim(Str(fieldOffset)), LTrim(Str(fieldSize)), fieldType
     MIRSetLastInstructionMetadata module, fnIdx, blkIdx, fieldType
+    Return 1
+End Function
+
+' S-332: declared type of an instruction's root variable (local, parameter, then global).
+Private Function MIRUnionPassRootType(ByRef m As MIRModule, ByVal fi As Integer, ByRef rootRaw As String) As String
+    Dim want As String = UCase(Trim(rootRaw))
+    Dim k As Integer
+    For k = 0 To m.functions(fi).localVarCount - 1
+        If UCase(Trim(m.functions(fi).localVars(k))) = want Then Return UCase(Trim(m.functions(fi).localVarTypes(k)))
+    Next k
+    For k = 0 To m.functions(fi).paramVarCount - 1
+        If UCase(Trim(m.functions(fi).paramVars(k))) = want Then Return UCase(Trim(m.functions(fi).paramVarTypes(k)))
+    Next k
+    For k = 0 To m.globalVarCount - 1
+        If UCase(Trim(m.globalVars(k))) = want Then Return UCase(Trim(m.globalVarTypes(k)))
+    Next k
+    Return ""
+End Function
+
+' S-332: layout path of the first element of the array segment in a dotted field path ("A.B" -> "A.B(0)",
+' "ARR.X" -> "ARR(1).X"); strideOut is the byte size of one element of that array segment.
+Private Function MIRUnionPassFirstElementPath(ByRef ps As ParseState, ByRef rootType As String, ByRef fieldPath As String, ByRef pathOut As String, ByRef strideOut As Integer) As Integer
+    Dim segs() As String
+    Dim segCount As Integer = 0
+    Dim rest As String = UCase(Trim(fieldPath))
+    Do While rest <> ""
+        Dim dotPos As Integer = InStr(rest, ".")
+        ReDim Preserve segs(0 To segCount)
+        If dotPos > 0 Then
+            segs(segCount) = Left(rest, dotPos - 1): rest = Mid(rest, dotPos + 1)
+        Else
+            segs(segCount) = rest: rest = ""
+        End If
+        segCount += 1
+    Loop
+    Dim prefix As String = ""
+    Dim i As Integer
+    For i = 0 To segCount - 1
+        Dim ownerType As String = rootType
+        If prefix <> "" Then
+            Dim oOff As Integer, oSize As Integer, oErr As String
+            If TypeLayoutResolvePath(ps, rootType, prefix, oOff, ownerType, oSize, oErr) = 0 Then Return 0
+        End If
+        Dim firstIdx As String = TypeLayoutFieldFirstIndexText(ps, ownerType, segs(i))
+        If firstIdx <> "" Then
+            Dim elemPath As String = IIf(prefix = "", "", prefix & ".") & segs(i) & firstIdx
+            Dim eOff As Integer, eType As String, eSize As Integer, eErr As String
+            If TypeLayoutResolvePath(ps, rootType, elemPath, eOff, eType, eSize, eErr) = 0 OrElse eSize <= 0 Then Return 0
+            strideOut = eSize
+            pathOut = elemPath
+            Dim j As Integer
+            For j = i + 1 To segCount - 1
+                pathOut &= "." & segs(j)
+            Next j
+            Return 1
+        End If
+        prefix = IIf(prefix = "", "", prefix & ".") & segs(i)
+    Next i
+    Return 0
+End Function
+
+' S-337: rewrites one MIR_INLINE_FIELD_ARRAY_LOAD/STORE whose root is a CLASS object into
+'   MIR_OBJECT_FIELD_ARRAY_LOAD  result <- object, arrayField, member, index, lower, count, stride, offset
+'   MIR_OBJECT_FIELD_ARRAY_STORE        <- object, arrayField, member, value, index, lower, count, stride, offset
+' arrayField is the field path up to the array ("VALS"), member the path inside one element ("X"; "-" = none),
+' offset the byte offset of the first element (object header included) and stride one element's size; the
+' element type is the instruction's resultType, as for MIR_FIELD_LOAD/STORE.
+Private Function MIRStoragePassObjectElement(ByRef ps As ParseState, ByRef ins As MIRIRInstruction, ByRef classType As String, ByRef errText As String) As Integer
+    Dim op As String = UCase(Trim(ins.opcode))
+    Dim fieldPath As String = ins.operands(2)
+    If op = "MIR_INLINE_FIELD_ARRAY_REF" Then
+        errText = "mir: REF of an array field of a CLASS object is not supported: " & ins.operands(0) & "." & ins.operands(1)
+        Return 0
+    End If
+    Dim elemPath As String, stride As Integer
+    If MIRUnionPassFirstElementPath(ps, classType, fieldPath, elemPath, stride) = 0 Then
+        errText = "mir: CLASS array field layout resolve failed: " & ins.operands(0) & "." & fieldPath
+        Return 0
+    End If
+    Dim elemOffset As Integer, elemType As String, elemSize As Integer, pathErr As String
+    If TypeLayoutResolvePath(ps, classType, elemPath, elemOffset, elemType, elemSize, pathErr) = 0 Or elemSize <= 0 Then
+        errText = "mir: CLASS array field layout resolve failed: " & ins.operands(0) & "." & fieldPath & " " & pathErr
+        Return 0
+    End If
+    Dim openPos As Integer = InStr(elemPath, "(")
+    Dim closePos As Integer = InStr(openPos + 1, elemPath, ")")
+    If openPos <= 1 Or closePos <= openPos Then
+        errText = "mir: CLASS array field path is invalid: " & elemPath
+        Return 0
+    End If
+    Dim arrayPart As String = Left(elemPath, openPos - 1)
+    Dim memberPart As String = Mid(elemPath, closePos + 1)
+    If Left(memberPart, 1) = "." Then memberPart = Mid(memberPart, 2)
+    If memberPart = "" Then memberPart = "-"
+
+    Dim objName As String = ins.operands(0)
+    Dim indexName As String = ins.operands(1)
+    Dim k As Integer
+    If op = "MIR_INLINE_FIELD_ARRAY_STORE" Then
+        Dim valueName As String = ins.operands(3)
+        Dim lowerS As String = ins.operands(7), countS As String = ins.operands(8)
+        ins.opcode = "MIR_OBJECT_FIELD_ARRAY_STORE"
+        ins.operandCount = 9
+        ins.operands(0) = objName: ins.operands(1) = arrayPart: ins.operands(2) = memberPart: ins.operands(3) = valueName
+        ins.operands(4) = indexName: ins.operands(5) = lowerS: ins.operands(6) = countS
+        ins.operands(7) = LTrim(Str(stride)): ins.operands(8) = LTrim(Str(elemOffset))
+    Else
+        Dim lowerL As String = ins.operands(6), countL As String = ins.operands(7)
+        ins.opcode = "MIR_OBJECT_FIELD_ARRAY_LOAD"
+        ins.operandCount = 8
+        ins.operands(0) = objName: ins.operands(1) = arrayPart: ins.operands(2) = memberPart
+        ins.operands(3) = indexName: ins.operands(4) = lowerL: ins.operands(5) = countL
+        ins.operands(6) = LTrim(Str(stride)): ins.operands(7) = LTrim(Str(elemOffset))
+    End If
+    For k = ins.operandCount To 15
+        ins.operands(k) = ""
+    Next k
+    For k = 0 To 15
+        ins.declaredOperandTypes(k) = ""
+    Next k
+    ins.resultType = UCase(Trim(elemType))
+    Return 1
+End Function
+
+' S-337: class of the THIS/ME receiver inside a member function. Member routines are named CLASS_MEMBER, so the
+' longest class name that prefixes the function name (followed by "_") is the owner.
+Private Function MIRStoragePassThisClass(ByRef ps As ParseState, ByRef fnName As String) As String
+    Dim fn As String = UCase(Trim(fnName))
+    Dim best As String = ""
+    Dim i As Integer
+    For i = 0 To ps.ast.count - 1
+        If UCase(Trim(ps.ast.nodes(i).kind)) <> "CLASS_STMT" Then Continue For
+        Dim clsName As String = UCase(Trim(ps.ast.nodes(i).value))
+        If clsName <> "" AndAlso Left(fn, Len(clsName) + 1) = clsName & "_" AndAlso Len(clsName) > Len(best) Then best = clsName
+    Next i
+    Return best
+End Function
+
+' S-332 / S-337: an inline field array element is stored where its root actually keeps its bytes. The
+' generic MIR_INLINE_FIELD_ARRAY_* opcodes keep a separate per-root element list, which is right for a TYPE
+' value; it is wrong when the root is
+'   * a UNION -> MIR_UNION_FIELD_LOAD/STORE with a runtime-checked index (offset + (index - lower) * stride),
+'     so the elements share the union's bytes;
+'   * a CLASS object (THIS/ME inside a member, or a variable of a class type) -> MIR_OBJECT_FIELD_ARRAY_LOAD/STORE,
+'     an element inside the object at offset + (index - lower) * stride (a per-object field cell).
+' Runs once over the finished module.
+Function MIRInlineFieldArrayStoragePass(ByRef ps As ParseState, ByRef m As MIRModule, ByRef errText As String) As Integer
+    Dim fi As Integer, bi As Integer, ii As Integer
+    For fi = 0 To m.functionCount - 1
+        For bi = 0 To m.functions(fi).blockCount - 1
+            For ii = 0 To m.functions(fi).blocks(bi).instructionCount - 1
+                Dim op As String = UCase(Trim(m.functions(fi).blocks(bi).instructions(ii).opcode))
+                If op <> "MIR_INLINE_FIELD_ARRAY_LOAD" AndAlso op <> "MIR_INLINE_FIELD_ARRAY_STORE" AndAlso op <> "MIR_INLINE_FIELD_ARRAY_REF" Then Continue For
+                Dim root As String = m.functions(fi).blocks(bi).instructions(ii).operands(0)
+                Dim rootU As String = UCase(Trim(root))
+                Dim rootType As String
+                If rootU = "THIS" Or rootU = "ME" Then
+                    rootType = MIRStoragePassThisClass(ps, m.functions(fi).name)
+                Else
+                    rootType = MIRUnionPassRootType(m, fi, root)
+                End If
+                If rootType = "" Then Continue For
+                Dim rSize As Integer, rAlign As Integer, rKind As String, rAbi As String, rPack As Integer, rExplicit As Integer
+                If TypeLayoutDescribeGlobal(rootType, rSize, rAlign, rKind, rAbi, rPack, rExplicit) = 0 Then Continue For
+                rKind = UCase(Trim(rKind))
+                If rKind = "CLASS" Then
+                    If MIRStoragePassObjectElement(ps, m.functions(fi).blocks(bi).instructions(ii), rootType, errText) = 0 Then Return 0
+                    Continue For
+                End If
+                If rKind <> "UNION" Then Continue For
+
+                If op = "MIR_INLINE_FIELD_ARRAY_REF" Then
+                    errText = "mir: REF of an array field inside a UNION is not supported: " & root & "." & m.functions(fi).blocks(bi).instructions(ii).operands(1)
+                    Return 0
+                End If
+                Dim isStore As Integer = IIf(op = "MIR_INLINE_FIELD_ARRAY_STORE", 1, 0)
+                Dim fieldPath As String = m.functions(fi).blocks(bi).instructions(ii).operands(2)
+                Dim indexName As String = m.functions(fi).blocks(bi).instructions(ii).operands(1)
+                Dim valueName As String = ""
+                Dim lowerText As String, countText As String
+                If isStore <> 0 Then
+                    valueName = m.functions(fi).blocks(bi).instructions(ii).operands(3)
+                    lowerText = m.functions(fi).blocks(bi).instructions(ii).operands(7)
+                    countText = m.functions(fi).blocks(bi).instructions(ii).operands(8)
+                Else
+                    lowerText = m.functions(fi).blocks(bi).instructions(ii).operands(6)
+                    countText = m.functions(fi).blocks(bi).instructions(ii).operands(7)
+                End If
+
+                Dim elemPath As String, stride As Integer
+                If MIRUnionPassFirstElementPath(ps, rootType, fieldPath, elemPath, stride) = 0 Then
+                    errText = "mir: UNION array field layout resolve failed: " & root & "." & fieldPath
+                    Return 0
+                End If
+                Dim elemType As String, elemOffset As Integer, elemWidth As Integer, layoutErr As String
+                If MIRTryResolveUnionFieldLayout(ps, rootType, elemPath, elemType, elemOffset, elemWidth, layoutErr) <= 0 Then
+                    errText = IIf(layoutErr <> "", layoutErr, "mir: UNION array field has no scalar layout: " & root & "." & fieldPath)
+                    Return 0
+                End If
+
+                Dim ins As MIRIRInstruction Ptr = @m.functions(fi).blocks(bi).instructions(ii)
+                If isStore <> 0 Then
+                    ins->opcode = MIR_OP_UNION_FIELD_STORE
+                    ins->operandCount = 10
+                    ins->operands(0) = root: ins->operands(1) = fieldPath: ins->operands(2) = valueName
+                    ins->operands(3) = LTrim(Str(elemOffset)): ins->operands(4) = LTrim(Str(elemWidth)): ins->operands(5) = elemType
+                    ins->operands(6) = indexName: ins->operands(7) = lowerText: ins->operands(8) = countText: ins->operands(9) = LTrim(Str(stride))
+                Else
+                    ins->opcode = MIR_OP_UNION_FIELD_LOAD
+                    ins->operandCount = 9
+                    ins->operands(0) = root: ins->operands(1) = fieldPath
+                    ins->operands(2) = LTrim(Str(elemOffset)): ins->operands(3) = LTrim(Str(elemWidth)): ins->operands(4) = elemType
+                    ins->operands(5) = indexName: ins->operands(6) = lowerText: ins->operands(7) = countText: ins->operands(8) = LTrim(Str(stride))
+                End If
+                Dim k As Integer
+                For k = ins->operandCount To 15
+                    ins->operands(k) = "": ins->declaredOperandTypes(k) = ""
+                Next k
+                For k = 0 To ins->operandCount - 1
+                    ins->declaredOperandTypes(k) = ""
+                Next k
+            Next ii
+        Next bi
+    Next fi
     Return 1
 End Function
 

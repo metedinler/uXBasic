@@ -454,6 +454,8 @@
         // S-107: FOR EACH over a STRING walks Unicode CODE POINTS. JS strings are UTF-16, so a code
         // point outside the BMP is a surrogate PAIR (2 code units); CPLEN(s, pos) is the width (in
         // code units, matching LEN/MID's own unit) of the code point starting at 0-based unit pos.
+        // S-807: CPLEN(s) / LEN(CODEPOINT, s) -> number of Unicode code points.
+        case "CPCOUNT": return Array.from(String(a[0] ?? "")).length;
         case "CPLEN": {
           const cpSource = String(a[0] ?? "");
           const cpPos = Number(a[1] || 0);
@@ -490,10 +492,11 @@
         }
         case "LCASE": return String(a[0] ?? "").toLowerCase();
         case "UCASE": return String(a[0] ?? "").toUpperCase();
-        case "LTRIM": return String(a[0] ?? "").replace(/^\s+/, "");
-        case "RTRIM": return String(a[0] ?? "").replace(/\s+$/, "");
-        case "TRIM": return String(a[0] ?? "").trim();
-        case "SPACE": return " ".repeat(Number(a[0] || 0));
+        // S-824: TRIM ailesi yalniz bosluk (CHR(32)) kirpar; sekme/satir sonu korunur (AST/MIR/native ile ayni).
+        case "LTRIM": return String(a[0] ?? "").replace(/^ +/, "");
+        case "RTRIM": return String(a[0] ?? "").replace(/ +$/, "");
+        case "TRIM": return String(a[0] ?? "").replace(/^ +| +$/g, "");
+        case "SPACE": return " ".repeat(Math.max(0, Math.trunc(Number(a[0] || 0)))); // S-823: n <= 0 -> "" (MIR/native ile ayni)
         case "STRING": {
           const count = Number(a[0]);
           if (!Number.isInteger(count) || count < 0 || count > 65535)
@@ -512,7 +515,12 @@
         case "BIGINIT": {
           const kind = String(a[0] ?? "").toUpperCase();
           const value = String(a[1] ?? "0");
-          if (kind === "BIGI" || kind === "BIGINT") return BigInt(value);
+          if (kind === "BIGI" || kind === "BIGINT") {
+            // S-778: the same rule and words as GMP on the other engines: only an optionally signed decimal integer.
+            const source = value.trim();
+            if (!/^[+-]?\d+$/.test(source)) return fail("UXB_BIG_VALUE", `BIGINIT rejected value for BIGI: ${source}`);
+            return BigInt(source);
+          }
           return fail("UXB_BIG_RUNTIME_REQUIRED", `BIGINIT ${kind} requires a real external precision runtime`);
         }
         case "RATIONAL.FROM_I64": return rational(Number(a[0] ?? 0), 1);
@@ -625,16 +633,23 @@
       if (i < 0 || i >= Number(count)) return fail("UXB_REF_BOUNDS", "REF index out of bounds: " + field);
       const key = String(root).toUpperCase() + "." + String(field).toUpperCase();
       if (!this._inlineFields) this._inlineFields = Object.create(null);
-      if (!this._inlineFields[key]) this._inlineFields[key] = Array(Number(count)).fill("");
+      if (!this._inlineFields[key]) this._inlineFields[key] = Array(Number(count)).fill(String(type).toUpperCase().indexOf("STRING") >= 0 ? "" : 0);
       this._inlineFields[key][i] = String(type).toUpperCase().indexOf("STRING") >= 0 ? String(value) : value;
       return value;
+    },
+    // S-332: byte offset of an element of an array field inside a UNION (checked like any inline field index).
+    unionIndexOffset(index, lower, count, stride, field) {
+      const i = Number(index) - Number(lower);
+      if (i < 0 || i >= Number(count)) return fail("UXB_REF_BOUNDS", "REF index out of bounds: " + field);
+      return i * Number(stride);
     },
     inlineFieldLoad(root, index, field, lower, count, type) {
       const i = Number(index) - Number(lower);
       if (i < 0 || i >= Number(count)) return fail("UXB_REF_BOUNDS", "REF index out of bounds: " + field);
       const key = String(root).toUpperCase() + "." + String(field).toUpperCase();
       if (!this._inlineFields) this._inlineFields = Object.create(null);
-      if (!this._inlineFields[key]) this._inlineFields[key] = Array(Number(count)).fill("");
+      // S-800: an element never written reads as the zero value of its type ("" for STRING, 0 otherwise).
+      if (!this._inlineFields[key]) this._inlineFields[key] = Array(Number(count)).fill(String(type).toUpperCase().indexOf("STRING") >= 0 ? "" : 0);
       return this._inlineFields[key][i] === undefined ? 0 : this._inlineFields[key][i];
     },
     inlineFieldRef(root, field, lower, count) {
@@ -841,9 +856,10 @@
     },
     fill(mode, dst, value, count, width) {
       this._mode(mode); const w = Number(width); const n = Number(count); const total = n * w;
-      if (this._isRef(dst)) { const b = new Uint8Array(total); const dv = new DataView(b.buffer); for (let i = 0; i < n; i++) { const p = i * w; if (w === 1) b[p] = Number(value) & 255; else if (w === 2) dv.setUint16(p, Number(value) & 65535, true); else if (w === 4) dv.setUint32(p, Number(value) >>> 0, true); else return fail("UXB_MEMORY_WIDTH", `unsupported memory fill width: ${width}`); } return this._writeArrayBytes(dst, b); }
-      const d = this._range(dst, total); const dv = new DataView(this.bytes.buffer); const v = Number(value);
-      for (let i = 0; i < n; i++) { const p = d + i * w; if (w === 1) this.bytes[p] = v & 255; else if (w === 2) dv.setUint16(p, v & 65535, true); else if (w === 4) dv.setUint32(p, v >>> 0, true); else return fail("UXB_MEMORY_WIDTH", `unsupported memory fill width: ${width}`); }
+      if (this._isRef(dst)) { const b = new Uint8Array(total); const dv = new DataView(b.buffer); for (let i = 0; i < n; i++) { const p = i * w; if (w === 1) b[p] = Number(value) & 255; else if (w === 2) dv.setUint16(p, Number(value) & 65535, true); else if (w === 4) dv.setUint32(p, Number(value) >>> 0, true); else if (w === 8) dv.setBigUint64(p, BigInt.asUintN(64, BigInt(value)), true); else return fail("UXB_MEMORY_WIDTH", `unsupported memory fill width: ${width}`); } return this._writeArrayBytes(dst, b); }
+      // S-821: MEMFILLQ (8 bayt) PEEKQ/POKEQ ile ayni BigInt yolunu kullanir.
+      const d = this._range(dst, total); const dv = new DataView(this.bytes.buffer); const v = Number(value); const q = w === 8 ? BigInt.asUintN(64, BigInt(value)) : 0n;
+      for (let i = 0; i < n; i++) { const p = d + i * w; if (w === 1) this.bytes[p] = v & 255; else if (w === 2) dv.setUint16(p, v & 65535, true); else if (w === 4) dv.setUint32(p, v >>> 0, true); else if (w === 8) dv.setBigUint64(p, q, true); else return fail("UXB_MEMORY_WIDTH", `unsupported memory fill width: ${width}`); }
       return n;
     },
     readSequence(mode, addr, length) {
@@ -973,6 +989,22 @@
       if (typeof fn !== "function") return fail("UXB_METHOD_NOT_FOUND", `vtable target not found: ${target}`);
       return await fn(object, ...(Array.isArray(args) ? args : []));
     },
+    // S-547: -1 when the object's REAL class is the target class or derives from it; 0 for any other class,
+    // an empty reference or a DELETEd object (the AST, MIR and native engines answer the same).
+    instanceOf(object, className) {
+      const target = String(className || "").toUpperCase();
+      if (!this.classes.has(target)) return fail("UXB_CLASS_NOT_REGISTERED", `INSTANCEOF unknown class ${target}`);
+      if (!object || typeof object !== "object" || object.__uxbDeleted || !object.__uxbClass) return 0;
+      let cur = String(object.__uxbClass).toUpperCase();
+      for (let hop = 0; hop <= 64 && cur; hop++) {
+        if (cur === target) return -1;
+        const spec = this.classes.get(cur);
+        const base = spec ? spec.base : "";
+        if (!base || base === cur) break;
+        cur = base;
+      }
+      return 0;
+    },
     async delete(object, internal = false) {
       // S-616: a DELETE of the same object from inside its own destructor does nothing (the chain is already running).
       if (!object || object.__uxbDeleted || object.__uxbDestroying) return 0;
@@ -1029,6 +1061,225 @@
     },
   };
 
+  // S-788: Node terminal provider (R2 motor sozlesmesi, "Konsol, klavye, saat": Node terminal veya browser
+  // adapter; INKEY beklemez, GETKEY bekler, olay dongusu kilitlenmez; saglayici yoksa acik ret). It serves
+  // INPUT, GETKEY, INKEY, ARGC, ARGV and ENVIRON when the program runs under Node and no host provider was
+  // installed with uxb.host.install(...). Without Node and without a provider these stay
+  // UXB_HOST_BINDING_MISSING. The rules are the native runtime's (native/uxb_runtime/uxb_runtime_mir.cpp):
+  // keys and INPUT share one stream of standard-input bytes, CR LF is one Enter (13), a lone LF is 13,
+  // INPUT takes one whole line without its line end, GETKEY fails when standard input has ended.
+  const nodeProcess = (typeof process !== "undefined" && process && process.versions && process.versions.node) ? process : null;
+  const nodeTerminal = nodeProcess ? {
+    bytes: [],
+    ended: false,
+    started: false,
+    gotData: false,
+    lastWasCr: false,
+    raw: false,
+    waiters: [],
+    handles(name) {
+      return name === "INPUT_PROMPT" || name === "GETKEY" || name === "INKEY" || name === "ARGC" || name === "ARGV" || name === "ENVIRON";
+    },
+    // Terminal escape sequences of the navigation keys become the two codes a Windows console gives (224, n).
+    keySequences: { "[A": 72, "[B": 80, "[C": 77, "[D": 75, "[H": 71, "[F": 79, "OH": 71, "OF": 79, "[2~": 82, "[3~": 83, "[5~": 73, "[6~": 81 },
+    push(chunk) {
+      this.gotData = true;
+      if (this.raw && chunk.length > 1 && chunk[0] === 27) {
+        const code = this.keySequences[Buffer.from(chunk.subarray(1)).toString("latin1")];
+        if (code !== undefined) { this.bytes.push(224, code); return; }
+      }
+      for (const b of chunk) this.bytes.push(b);
+    },
+    start() {
+      if (this.started) return;
+      this.started = true;
+      const stdin = nodeProcess.stdin;
+      stdin.on("data", chunk => { this.push(chunk); this.wake(); });
+      stdin.on("end", () => { this.ended = true; this.wake(); });
+      stdin.on("error", () => { this.ended = true; this.wake(); });
+      nodeProcess.on("exit", () => this.setRaw(false));
+    },
+    wake() {
+      const waiting = this.waiters;
+      this.waiters = [];
+      for (const resolve of waiting) resolve();
+    },
+    setRaw(on) {
+      const stdin = nodeProcess.stdin;
+      if (!stdin || !stdin.isTTY || typeof stdin.setRawMode !== "function" || this.raw === on) return;
+      stdin.setRawMode(on);
+      this.raw = on;
+    },
+    // Waits (without blocking the event loop) until ready() holds or standard input ends; the stream is
+    // paused again afterwards so a program that has finished reading can exit.
+    async fill(ready) {
+      this.start();
+      const stdin = nodeProcess.stdin;
+      stdin.resume();
+      while (!ready() && !this.ended) await new Promise(resolve => this.waiters.push(resolve));
+      stdin.pause();
+    },
+    // One key from the byte stream: an LF right after a CR belongs to that Enter, a lone LF is Enter (13).
+    takeKey() {
+      while (this.bytes.length) {
+        const b = this.bytes.shift();
+        if (b === 10 && this.lastWasCr) { this.lastWasCr = false; continue; }
+        this.lastWasCr = b === 13;
+        return b === 10 ? 13 : b;
+      }
+      return null;
+    },
+    hasKey() {
+      return this.bytes.length > 1 || (this.bytes.length === 1 && !(this.bytes[0] === 10 && this.lastWasCr));
+    },
+    async getkey() {
+      this.setRaw(true);
+      for (;;) {
+        await this.fill(() => this.hasKey());
+        const key = this.takeKey();
+        if (key !== null) return key;
+        if (this.ended) return fail("UXB_GETKEY_NO_INPUT", "UXB_GETKEY_NO_INPUT: GETKEY() has no key to wait for: standard input ended");
+      }
+    },
+    async inkey(flags) {
+      const flagValue = Number(flags ?? 0);
+      if (flagValue !== 0 && flagValue !== 1) return fail("UXB_INKEY_FLAGS", `UXB_INKEY_FLAGS: INKEY flags must be 0 or 1, not ${String(flags)}`);
+      this.setRaw(true);
+      this.start();
+      const stdin = nodeProcess.stdin;
+      stdin.resume();
+      if (!this.gotData && !this.ended && !stdin.isTTY) {
+        // Bytes a pipe or file already holds are "waiting" keys (PeekNamedPipe in the native runtime); give the
+        // first read a short, bounded chance to deliver them.
+        await Promise.race([new Promise(resolve => this.waiters.push(resolve)), new Promise(resolve => setTimeout(resolve, 50))]);
+      } else {
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      stdin.pause();
+      const key = this.takeKey();
+      return key === null ? 0 : key;
+    },
+    async inputLine() {
+      this.setRaw(false);
+      await this.fill(() => this.bytes.indexOf(10) >= 0);
+      if (this.lastWasCr && this.bytes[0] === 10) this.bytes.shift();
+      let end = this.bytes.indexOf(10);
+      if (end < 0) end = this.bytes.length;
+      const lineBytes = this.bytes.splice(0, end + (end < this.bytes.length ? 1 : 0));
+      if (lineBytes.length && lineBytes[lineBytes.length - 1] === 10) lineBytes.pop();
+      if (lineBytes.length && lineBytes[lineBytes.length - 1] === 13) lineBytes.pop();
+      this.lastWasCr = false;
+      return Buffer.from(lineBytes).toString("utf8");
+    },
+    // INPUT converts the line to its target's type like the native runtime: the leading number is used,
+    // text that does not start with one gives 0.
+    async input(typeName) {
+      const line = await this.inputLine();
+      const t = String(typeName || "").toUpperCase();
+      if (t === "F32" || t === "F64" || t === "F80" || t === "F128") {
+        const m = /^\s*[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?/.exec(line);
+        return m ? Number(m[0]) : 0;
+      }
+      if (/^[IU](8|16|32|64)$/.test(t) || t === "BOOLEAN") {
+        const m = /^\s*[+-]?\d+/.exec(line);
+        if (!m) return 0;
+        return (t === "I64" || t === "U64") ? BigInt(m[0].trim()) : Number(m[0]);
+      }
+      return line;
+    },
+    argv(index) {
+      const i = Number(index);
+      if (!Number.isInteger(i) || i < 0) return "";
+      if (i === 0) return String(nodeProcess.argv[1] ?? "");
+      return String(nodeProcess.argv[i + 1] ?? "");
+    },
+    async call(name, args) {
+      switch (name) {
+        case "INPUT_PROMPT": return await this.input(args[0]);
+        case "GETKEY": return await this.getkey();
+        case "INKEY": return await this.inkey(args[0]);
+        case "ARGC": return Math.max(0, nodeProcess.argv.length - 2);
+        case "ARGV": return this.argv(args[0]);
+        case "ENVIRON": return String(nodeProcess.env[String(args[0] ?? "")] ?? "");
+      }
+      return fail("UXB_HOST_BINDING_MISSING", `UXB host binding missing: ${name}`);
+    },
+  } : null;
+
+  // S-828 (2026-12-18): task model on the JS target, with the MIR interpreter's semantics
+  // (src/interpreter/mir/mir_interp_task.fbs): SPAWN runs the THREAD lane at once and records DONE
+  // with its value, or ERROR with the uncaught error text (the error stays in the task, it does not
+  // reach the caller); RESULT/JOIN raise it; STATUS is PENDING/RUNNING/DONE/ERROR/CANCELLED; a
+  // TASKGROUP raises its first failed member (in ADD order). An unspawned handle is 0 (NULL).
+  uxb.tasks = {
+    all: [],
+    // K5 (as MIR/x64): at program end an ERROR task whose error was never read (RESULT/JOIN/STATUS/
+    // ERRORTEXT/TASKGROUP.JOIN) ends the program with an error. A cancelled task is not an error.
+    finish() {
+      for (const task of uxb.tasks.all) {
+        if (task.status === "ERROR" && !task.read) return fail("UXB_TASK_UNREAD_ERROR", `okunmamis gorev hatasi (${task.name}): ${task.error}`);
+      }
+      return 0;
+    },
+    isTask(v) { return !!(v && typeof v === "object" && v.__uxbTask === "TASK"); },
+    isGroup(v) { return !!(v && typeof v === "object" && v.__uxbTask === "TASKGROUP"); },
+    failure(task) {
+      if (task.status === "ERROR") { task.read = true; return `gorev hatasi (${task.name}): ${task.error}`; }
+      if (task.status === "CANCELLED") { task.read = true; return `gorev iptal edildi (${task.name}): CANCELLED`; }
+      return "";
+    },
+    async spawn(lane, kind, name, resultType, ...args) {
+      const fns = (globalThis.uxb && globalThis.uxb.__internalFunctions) || null;
+      const body = fns ? fns[String(lane)] : null;
+      if (typeof body !== "function") return fail("UXB_TASK_SPAWN", `MIR: SPAWN hedef rutini bulunamadi: ${name} (${lane})`);
+      const task = { __uxbTask: "TASK", name: String(name).toUpperCase(), kind: String(kind), status: "RUNNING", value: 0, error: "", read: false };
+      uxb.tasks.all.push(task);
+      const exported = globalThis.uxb.exports ? globalThis.uxb.exports[String(lane)] : null;
+      try {
+        task.value = await (typeof exported === "function" ? exported(...args) : body(...args));
+        task.status = "DONE";
+      } catch (err) {
+        if (err && err.uxbProgramEnd) throw err;
+        task.status = "ERROR";
+        task.error = err && err.message ? String(err.message) : String(err);
+      }
+      return task;
+    },
+    one(name, task) {
+      if (!uxb.tasks.isTask(task)) {
+        if (name === "TASK_STATUS") return "PENDING";
+        if (name === "TASK_ERROR") return "";
+        const label = { TASK_WAIT: "TASK.WAIT()", TASK_JOIN: "TASK.JOIN()", TASK_RESULT: "TASK.RESULT", TASK_CANCEL: "TASK.CANCEL()" }[name] || name;
+        return fail("UXB_TASK_NULL", `${label}: bos (NULL) gorev tutamaci`);
+      }
+      switch (name) {
+        case "TASK_STATUS": if (task.status === "ERROR" || task.status === "CANCELLED") task.read = true; return task.status;
+        case "TASK_ERROR": if (task.error !== "") task.read = true; return task.error;
+        case "TASK_WAIT": return 0;
+        case "TASK_CANCEL": if (task.status === "PENDING") { task.status = "CANCELLED"; task.error = "CANCELLED"; } return 0;
+        case "TASK_JOIN":
+        case "TASK_RESULT": {
+          const f = uxb.tasks.failure(task);
+          if (f !== "") return fail("UXB_TASK_FAILED", f);
+          return task.value;
+        }
+      }
+      return fail("UXB_TASK_OP", `unknown task operation: ${name}`);
+    },
+    groupCreate() { return { __uxbTask: "TASKGROUP", members: [] }; },
+    groupAdd(group, member) {
+      if (!uxb.tasks.isGroup(group)) return fail("UXB_TASK_NULL", "TASKGROUP.ADD(): bos (NULL) grup tutamaci");
+      if (!uxb.tasks.isTask(member)) return fail("UXB_TASK_ARG", "TASKGROUP.ADD(): arguman bir TASK olmali");
+      group.members.push(member);
+      return 0;
+    },
+    groupJoin(group) {
+      if (!uxb.tasks.isGroup(group)) return fail("UXB_TASK_NULL", "TASKGROUP.JOIN(): bos (NULL) grup tutamaci");
+      for (const m of group.members) { const f = uxb.tasks.failure(m); if (f !== "") return fail("UXB_TASK_FAILED", f); }
+      return 0;
+    },
+  };
+
   uxb.host = {
     _call: null,
     install(callFunction) {
@@ -1068,6 +1319,16 @@
         case "__UXB_DATA_APPEND": return uxb.data.dataAppend(args[0], ...args.slice(1));
         case "__UXB_DATA_READ": return uxb.data.dataRead(...args);
         case "__UXB_DATA_RESTORE": return uxb.data.dataRestore(args[0]);
+        case "TASK_SPAWN": return await uxb.tasks.spawn(...args);
+        case "TASK_WAIT":
+        case "TASK_JOIN":
+        case "TASK_CANCEL":
+        case "TASK_STATUS":
+        case "TASK_RESULT":
+        case "TASK_ERROR": return uxb.tasks.one(normalized, args[0]);
+        case "TASK_GROUP_CREATE": return uxb.tasks.groupCreate();
+        case "TASK_GROUP_ADD": return uxb.tasks.groupAdd(args[0], args[1]);
+        case "TASK_GROUP_JOIN": return uxb.tasks.groupJoin(args[0]);
         case "PROGRAM_END": {
           // S-538: END inside a SUB/FUNCTION ends the whole program. The signal unwinds every awaiting routine up to the
           // entry point, whose catch handler treats it as a normal end (no message, exit status 0).
@@ -1077,6 +1338,7 @@
         }
         default:
           if (typeof uxb.host._call !== "function") {
+            if (nodeTerminal && nodeTerminal.handles(normalized)) return await nodeTerminal.call(normalized, Array.isArray(args) ? args : []);
             return fail("UXB_HOST_BINDING_MISSING", `UXB host binding missing: ${name}`);
           }
           return await uxb.host._call(String(name), Array.isArray(args) ? args : []);
@@ -1113,6 +1375,40 @@
     or64,
     xor64,
     not64,
+    // S-778: BIGINT arithmetic and comparison, the GMP (BIGI) rules of the AST/MIR/native engines:
+    // Number integers are widened, / and \ truncate toward zero, MOD is never negative (mpz_mod),
+    // division by zero and other operations stop with the same words.
+    bigOp: (op, a, b) => {
+      const symbols = { ADD: "+", SUB: "-", MUL: "*", DIV: "/", IDIV: "\\", MOD: "MOD", EQ: "=", NE: "<>", LT: "<", LE: "<=", GT: ">", GE: ">=" };
+      const name = String(op).toUpperCase();
+      if (!(name in symbols)) return fail("UXB_BIG_OP_UNSUPPORTED", `external-number operation unsupported: ${name}`);
+      const toBigInteger = v => {
+        if (typeof v === "bigint") return v;
+        if (typeof v === "boolean") return v ? -1n : 0n;
+        if (typeof v === "number" && Number.isInteger(v)) return BigInt(v);
+        return fail("UXB_BIG_VALUE", `rejected value for BIGI: ${String(v)}`);
+      };
+      const x = toBigInteger(a), y = toBigInteger(b);
+      switch (name) {
+        case "ADD": return x + y;
+        case "SUB": return x - y;
+        case "MUL": return x * y;
+        case "DIV": case "IDIV":
+          if (y === 0n) return fail("UXB_BIG_OP_FAILED", `BIGI operation failed: ${symbols[name]}`);
+          return x / y;
+        case "MOD": {
+          if (y === 0n) return fail("UXB_BIG_OP_FAILED", "BIGI operation failed: MOD");
+          const r = x % y;
+          return r < 0n ? r + (y < 0n ? -y : y) : r;
+        }
+        case "EQ": return x === y ? -1 : 0;
+        case "NE": return x !== y ? -1 : 0;
+        case "LT": return x < y ? -1 : 0;
+        case "LE": return x <= y ? -1 : 0;
+        case "GT": return x > y ? -1 : 0;
+        default: return x >= y ? -1 : 0;
+      }
+    },
     print: (...args) => uxb.console.print(...args),
     println: (...args) => uxb.console.println(...args),
     printSeparator: kind => uxb.console.separator(kind),
@@ -1141,6 +1437,7 @@
     arrayStore: (...args) => uxb.data.arrayStore(...args),
     arrayFieldLoad: (...args) => uxb.data.arrayFieldLoad(...args),
     inlineFieldLoad: (...args) => uxb.data.inlineFieldLoad(...args),
+    unionIndexOffset: (...args) => uxb.data.unionIndexOffset(...args),
     inlineFieldStore: (...args) => uxb.data.inlineFieldStore(...args),
     inlineFieldRef: (...args) => uxb.data.inlineFieldRef(...args),
     arrayFieldStore: (...args) => uxb.data.arrayFieldStore(...args),
@@ -1155,6 +1452,7 @@
     memoryWriteSequence: (...args) => uxb.memory.writeSequence(...args),
     objectNew: (...args) => uxb.object.create(...args),
     objectNewInternal: (className, args = []) => uxb.object.createInternal(className, args),
+    instanceOf: (object, className) => uxb.object.instanceOf(object, className),
     fieldLoad: (...args) => uxb.object.fieldLoad(...args),
     fieldStore: (...args) => uxb.object.fieldStore(...args),
     unionFieldLoad: (...args) => uxb.object.unionFieldLoad(...args),

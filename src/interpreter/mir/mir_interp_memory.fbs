@@ -180,14 +180,31 @@ Function UXBMIRInterpExecMemory(ByRef ins As UXBMIRInstructionRecord, ByRef ctx 
         Return UXBInterpValueVoid()
     End If
     If op = "MIR_UNION_FIELD_LOAD" Then
-        If ins.operandCount <> 5 Or Trim(ins.resultName) = "" Then Return UXBInterpValueError(UXB_INTERP_ERR_MIR_OPCODE, "MIR_UNION_FIELD_LOAD requires root,field,offset,width,type and result")
-        Dim unionLoadValue As UXBInterpValue = UXBMIRInterpUnionRead(st, ins.operands(0), ins.operands(1), ValInt(ins.operands(2)), ValInt(ins.operands(3)), ins.operands(4))
+        If (ins.operandCount <> 5 And ins.operandCount <> 9) Or Trim(ins.resultName) = "" Then Return UXBInterpValueError(UXB_INTERP_ERR_MIR_OPCODE, "MIR_UNION_FIELD_LOAD requires root,field,offset,width,type[,index,lower,count,stride] and result")
+        Dim unionLoadOffset As Integer = ValInt(ins.operands(2))
+        If ins.operandCount = 9 Then
+            ' S-332: element of an array field inside a UNION; offset = base + (index - lower) * stride.
+            Dim unionLoadIndex As UXBInterpValue = UXBMIRInterpGetOperand(st, ins.operands(5))
+            If unionLoadIndex.kind = UXB_VAL_ERROR Then Return unionLoadIndex
+            Dim unionLoadPos As LongInt = unionLoadIndex.intValue - ValInt(ins.operands(6))
+            If unionLoadPos < 0 Or unionLoadPos >= ValInt(ins.operands(7)) Then Return UXBInterpValueError(UXB_INTERP_ERR_RUNTIME_SERVICE, "inline field array index out of bounds")
+            unionLoadOffset += CInt(unionLoadPos) * ValInt(ins.operands(8))
+        End If
+        Dim unionLoadValue As UXBInterpValue = UXBMIRInterpUnionRead(st, ins.operands(0), ins.operands(1), unionLoadOffset, ValInt(ins.operands(3)), ins.operands(4))
         Return unionLoadValue
     End If
     If op = "MIR_UNION_FIELD_STORE" Then
-        If ins.operandCount <> 6 Then Return UXBInterpValueError(UXB_INTERP_ERR_MIR_OPCODE, "MIR_UNION_FIELD_STORE requires root,field,value,offset,width,type")
+        If ins.operandCount <> 6 And ins.operandCount <> 10 Then Return UXBInterpValueError(UXB_INTERP_ERR_MIR_OPCODE, "MIR_UNION_FIELD_STORE requires root,field,value,offset,width,type[,index,lower,count,stride]")
+        Dim unionStoreOffset As Integer = ValInt(ins.operands(3))
+        If ins.operandCount = 10 Then
+            Dim unionStoreIndex As UXBInterpValue = UXBMIRInterpGetOperand(st, ins.operands(6))
+            If unionStoreIndex.kind = UXB_VAL_ERROR Then Return unionStoreIndex
+            Dim unionStorePos As LongInt = unionStoreIndex.intValue - ValInt(ins.operands(7))
+            If unionStorePos < 0 Or unionStorePos >= ValInt(ins.operands(8)) Then Return UXBInterpValueError(UXB_INTERP_ERR_RUNTIME_SERVICE, "inline field array index out of bounds")
+            unionStoreOffset += CInt(unionStorePos) * ValInt(ins.operands(9))
+        End If
         Dim unionStoreValue As UXBInterpValue = UXBMIRInterpGetOperand(st, ins.operands(2))
-        Return UXBMIRInterpUnionStore(st, ins.operands(0), ins.operands(1), unionStoreValue, ValInt(ins.operands(3)), ValInt(ins.operands(4)), ins.operands(5))
+        Return UXBMIRInterpUnionStore(st, ins.operands(0), ins.operands(1), unionStoreValue, unionStoreOffset, ValInt(ins.operands(4)), ins.operands(5))
     End If
     If op = "MIR_MEMORY_REF" Then
         ' S-033 follow-up: MIRLowerMemoryOperandPatch4 (memory_ref_lowering.fbs)

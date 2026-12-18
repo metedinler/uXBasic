@@ -1,0 +1,357 @@
+' S-561: default parameter values.
+'
+'   FUNCTION Topla(a AS I32, b AS I32 = 10) AS I32        Topla(1)   ==>   Topla(1, 10)
+'
+' One AST rewrite before every other semantic step (it runs ahead of the
+' REQUIRES/ENSURES lowering), so the AST interpreter, MIR, MIR-x64, the legacy
+' AST-x64, JS and WASM all see an ordinary call with every argument written out.
+' The parser keeps `= expr` as a PARAM_DEFAULT child (left = the expression) of
+' the PARAM_DECL; this pass checks it, copies it into each call that leaves the
+' parameter out, then removes every PARAM_DEFAULT node.
+'
+' Rules (each break is one named compile error on every engine):
+'   UXB_PARAM_DEFAULT_ORDER        after a parameter with a default, every parameter has one
+'   UXB_PARAM_DEFAULT_BYREF        a BYREF parameter cannot have a default (nothing to alias)
+'   UXB_PARAM_DEFAULT_NOT_CONSTANT the value is a constant expression: numbers, text, TRUE/FALSE,
+'                                  NAN/INF/NULL/NOTHING, CONST names and operators over them
+'   UXB_PARAM_DEFAULT_ARRAY        an array parameter (T[]) cannot have a default
+'   UXB_PARAM_DEFAULT_MEMBER_UNSUPPORTED  class members (also `FUNCTION Sinif.Yontem`) -- the call
+'                                  site would need the receiver's class (the parser refuses the
+'                                  in-class form with the same code)
+'   UXB_PARAM_DEFAULT_OVERLOAD     a routine name defined more than once cannot use defaults
+'                                  (which body a shorter call means would be a guess)
+'   UXB_PARAM_DEFAULT_MISMATCH     DECLARE and the definition both give a default for a parameter
+'                                  but not the same one
+' The default is evaluated at the call, in the order the parameters are written,
+' after the arguments that were given. A call that still has too few arguments
+' gets the existing argument-count error from the later steps.
+
+#ifndef UXB_SEMANTIC_PARAM_DEFAULTS_FBS
+#define UXB_SEMANTIC_PARAM_DEFAULTS_FBS
+
+Private Function SemPdWhere(ByRef ps As ParseState, ByVal nodeIdx As Integer) As String
+    Return " [" & LTrim(Str(ps.ast.nodes(nodeIdx).lineNo)) & ":" & LTrim(Str(ps.ast.nodes(nodeIdx).colNo)) & "]"
+End Function
+
+' ByVal strings: ASTNewNode may grow the node pool (ReDim).
+Private Function SemPdNew(ByRef ps As ParseState, ByVal kindName As String, ByVal valueText As String, ByVal opText As String, ByVal anchor As Integer) As Integer
+    Dim ln As Integer = ps.ast.nodes(anchor).lineNo
+    Dim cn As Integer = ps.ast.nodes(anchor).colNo
+    Dim sf As String = ps.ast.nodes(anchor).sourceFile
+    Return ASTNewNode(ps.ast, kindName, valueText, opText, ln, cn, sf)
+End Function
+
+' Deep copy; the copy carries the position of `anchor` (the call), so a later
+' diagnostic about the inserted argument points at the call that uses it.
+Private Function SemPdClone(ByRef ps As ParseState, ByVal src As Integer, ByVal anchor As Integer) As Integer
+    If src < 0 Or src >= ps.ast.count Then Return -1
+    Dim n As Integer = SemPdNew(ps, ps.ast.nodes(src).kind, ps.ast.nodes(src).value, ps.ast.nodes(src).op, anchor)
+    ps.ast.nodes(n).flags = ps.ast.nodes(src).flags
+    ps.ast.nodes(n).typeName = ps.ast.nodes(src).typeName
+    ps.ast.nodes(n).symbolName = ps.ast.nodes(src).symbolName
+    ps.ast.nodes(n).role = ps.ast.nodes(src).role
+    ps.ast.nodes(n).originalTokenKind = ps.ast.nodes(src).originalTokenKind
+    ps.ast.nodes(n).lexemeSnippet = ps.ast.nodes(src).lexemeSnippet
+    Dim sub1 As Integer = SemPdClone(ps, ps.ast.nodes(src).left, anchor)
+    If sub1 <> -1 Then ASTSetLeft ps.ast, n, sub1
+    sub1 = SemPdClone(ps, ps.ast.nodes(src).right, anchor)
+    If sub1 <> -1 Then ASTSetRight ps.ast, n, sub1
+    Dim ch As Integer = ps.ast.nodes(src).firstChild
+    Do While ch <> -1
+        sub1 = SemPdClone(ps, ch, anchor)
+        ASTAddChild ps.ast, n, sub1
+        ch = ps.ast.nodes(ch).nextSibling
+    Loop
+    Return n
+End Function
+
+' Shape of an expression, to compare a DECLARE default with the definition's.
+Private Function SemPdShape(ByRef ps As ParseState, ByVal nodeIdx As Integer) As String
+    If nodeIdx < 0 Or nodeIdx >= ps.ast.count Then Return "-"
+    Dim s As String = UCase(ps.ast.nodes(nodeIdx).kind) & "|" & UCase(ps.ast.nodes(nodeIdx).value) & "|" & UCase(ps.ast.nodes(nodeIdx).op)
+    s &= "(" & SemPdShape(ps, ps.ast.nodes(nodeIdx).left) & "," & SemPdShape(ps, ps.ast.nodes(nodeIdx).right)
+    Dim ch As Integer = ps.ast.nodes(nodeIdx).firstChild
+    Do While ch <> -1
+        s &= "," & SemPdShape(ps, ch)
+        ch = ps.ast.nodes(ch).nextSibling
+    Loop
+    Return s & ")"
+End Function
+
+Private Function SemPdIsConstName(ByRef ps As ParseState, ByRef nameUpper As String) As Integer
+    Select Case nameUpper
+    Case "TRUE", "FALSE", "NAN", "INF", "NULL", "NOTHING"
+        Return 1
+    End Select
+    For i As Integer = 0 To ps.ast.count - 1
+        If UCase(ps.ast.nodes(i).kind) = "CONST_DECL" Then
+            If UCase(Trim(ps.ast.nodes(i).value)) = nameUpper Then Return 1
+        End If
+    Next i
+    Return 0
+End Function
+
+Private Function SemPdIsConstantExpr(ByRef ps As ParseState, ByVal nodeIdx As Integer) As Integer
+    If nodeIdx < 0 Or nodeIdx >= ps.ast.count Then Return 0
+    Select Case UCase(ps.ast.nodes(nodeIdx).kind)
+    Case "NUMBER", "STRING", "BOOLEAN"
+        Return 1
+    Case "IDENT", "IDENTIFIER", "KEYWORD_REF"
+        If ps.ast.nodes(nodeIdx).firstChild <> -1 Then Return 0
+        Dim nm As String = UCase(Trim(ps.ast.nodes(nodeIdx).value))
+        Return SemPdIsConstName(ps, nm)
+    Case "UNARY"
+        Return SemPdIsConstantExpr(ps, ps.ast.nodes(nodeIdx).left)
+    Case "BINARY"
+        If SemPdIsConstantExpr(ps, ps.ast.nodes(nodeIdx).left) = 0 Then Return 0
+        Return SemPdIsConstantExpr(ps, ps.ast.nodes(nodeIdx).right)
+    End Select
+    Return 0
+End Function
+
+Private Function SemPdInsideMember(ByRef ps As ParseState, ByVal nodeIdx As Integer) As Integer
+    If InStr(ps.ast.nodes(nodeIdx).value, ".") > 0 Then Return 1
+    Dim p As Integer = ps.ast.nodes(nodeIdx).parent
+    Do While p >= 0 And p < ps.ast.count
+        Dim k As String = UCase(ps.ast.nodes(p).kind)
+        If Left(k, 6) = "CLASS_" Or k = "TYPE_STMT" Or Left(k, 10) = "INTERFACE_" Then Return 1
+        p = ps.ast.nodes(p).parent
+    Loop
+    Return 0
+End Function
+
+' NAMESPACE path of a routine ("" at the top level), e.g. "GEO.UTIL".
+Private Function SemPdNamespacePath(ByRef ps As ParseState, ByVal nodeIdx As Integer) As String
+    Dim path As String = ""
+    Dim p As Integer = ps.ast.nodes(nodeIdx).parent
+    Do While p >= 0 And p < ps.ast.count
+        If InStr(UCase(ps.ast.nodes(p).kind), "NAMESPACE") > 0 Then
+            Dim nsName As String = UCase(Trim(ps.ast.nodes(p).value))
+            If nsName <> "" Then
+                If path = "" Then path = nsName Else path = nsName & "." & path
+            End If
+        End If
+        p = ps.ast.nodes(p).parent
+    Loop
+    Return path
+End Function
+
+Private Function SemPdIsRoutine(ByRef k As String) As Integer
+    Select Case k
+    Case "SUB_STMT", "FUNCTION_STMT": Return 1
+    Case "DECLARE_SUB_STMT", "DECLARE_FUNCTION_STMT", "DECLARE_STMT": Return 2
+    End Select
+    Return 0
+End Function
+
+Private Function SemPdDefaultOf(ByRef ps As ParseState, ByVal paramNode As Integer) As Integer
+    Dim ch As Integer = ps.ast.nodes(paramNode).firstChild
+    Do While ch <> -1
+        If UCase(ps.ast.nodes(ch).kind) = "PARAM_DEFAULT" Then Return ch
+        ch = ps.ast.nodes(ch).nextSibling
+    Loop
+    Return -1
+End Function
+
+Private Sub SemPdDetachDefault(ByRef ps As ParseState, ByVal paramNode As Integer)
+    Dim kids() As Integer
+    Dim kidCount As Integer = 0
+    Dim ch As Integer = ps.ast.nodes(paramNode).firstChild
+    Do While ch <> -1
+        kidCount += 1
+        ReDim Preserve kids(1 To kidCount)
+        kids(kidCount) = ch
+        ch = ps.ast.nodes(ch).nextSibling
+    Loop
+    ps.ast.nodes(paramNode).firstChild = -1
+    For i As Integer = 1 To kidCount
+        ps.ast.nodes(kids(i)).nextSibling = -1
+    Next i
+    For i As Integer = 1 To kidCount
+        If UCase(ps.ast.nodes(kids(i)).kind) = "PARAM_DEFAULT" Then
+            ps.ast.nodes(kids(i)).parent = -1
+        Else
+            ASTAddChild ps.ast, paramNode, kids(i)
+        End If
+    Next i
+End Sub
+
+Function SemNormalizeParamDefaults(ByRef ps As ParseState, ByRef errText As String) As Integer
+    errText = ""
+    Dim initialCount As Integer = ps.ast.count
+    Dim anyDefault As Integer = 0
+    For i As Integer = 0 To initialCount - 1
+        If UCase(ps.ast.nodes(i).kind) = "PARAM_DEFAULT" Then anyDefault = 1: Exit For
+    Next i
+    If anyDefault = 0 Then Return 1
+
+    ' Routines that declare at least one default: name, namespace path, parameter list,
+    ' the default expression per parameter (-1 = none).
+    Dim rName() As String, rQual() As String, rNode() As Integer
+    Dim rParamStart() As Integer, rParamCount() As Integer
+    Dim pDefault() As Integer
+    Dim rCount As Integer = 0, pTotal As Integer = 0
+
+    For i As Integer = 0 To initialCount - 1
+        Dim k As String = UCase(ps.ast.nodes(i).kind)
+        Dim kindClass As Integer = SemPdIsRoutine(k)
+        If kindClass = 0 Then Continue For
+        ' parameters, in order
+        Dim params() As Integer
+        Dim pc As Integer = 0
+        Dim hasDefault As Integer = 0
+        Dim ch As Integer = ps.ast.nodes(i).firstChild
+        Do While ch <> -1
+            If UCase(ps.ast.nodes(ch).kind) = "PARAM_DECL" Then
+                pc += 1
+                ReDim Preserve params(1 To pc)
+                params(pc) = ch
+                If SemPdDefaultOf(ps, ch) <> -1 Then hasDefault = 1
+            End If
+            ch = ps.ast.nodes(ch).nextSibling
+        Loop
+        If hasDefault = 0 Then Continue For
+
+        Dim routineName As String = Trim(ps.ast.nodes(i).value)
+        If SemPdInsideMember(ps, i) <> 0 Then
+            errText = "UXB_PARAM_DEFAULT_MEMBER_UNSUPPORTED: " & routineName & ": default parameter values are accepted on SUB/FUNCTION only, not on class members (S-561)" & SemPdWhere(ps, i)
+            Return 0
+        End If
+
+        Dim seenDefault As Integer = 0
+        For j As Integer = 1 To pc
+            Dim pn As Integer = params(j)
+            Dim dn As Integer = SemPdDefaultOf(ps, pn)
+            Dim pName As String = Trim(ps.ast.nodes(pn).value)
+            If dn = -1 Then
+                If seenDefault <> 0 Then
+                    errText = "UXB_PARAM_DEFAULT_ORDER: " & routineName & ": parameter " & pName & " follows a parameter with a default value, so it needs one too (defaults go on the last parameters)" & SemPdWhere(ps, pn)
+                    Return 0
+                End If
+                Continue For
+            End If
+            seenDefault = 1
+            If UCase(Trim(ps.ast.nodes(pn).op)) = "BYREF" Then
+                errText = "UXB_PARAM_DEFAULT_BYREF: " & routineName & ": BYREF parameter " & pName & " cannot have a default value (there is no caller variable to refer to)" & SemPdWhere(ps, pn)
+                Return 0
+            End If
+            If Right(Trim(ps.ast.nodes(pn).typeName), 2) = "[]" Then
+                errText = "UXB_PARAM_DEFAULT_ARRAY: " & routineName & ": array parameter " & pName & " cannot have a default value" & SemPdWhere(ps, pn)
+                Return 0
+            End If
+            If SemPdIsConstantExpr(ps, ps.ast.nodes(dn).left) = 0 Then
+                errText = "UXB_PARAM_DEFAULT_NOT_CONSTANT: " & routineName & ": the default value of " & pName & " must be a constant expression (numbers, text, TRUE/FALSE, CONST names and operators over them)" & SemPdWhere(ps, dn)
+                Return 0
+            End If
+        Next j
+
+        rCount += 1
+        ReDim Preserve rName(1 To rCount)
+        ReDim Preserve rQual(1 To rCount)
+        ReDim Preserve rNode(1 To rCount)
+        ReDim Preserve rParamStart(1 To rCount)
+        ReDim Preserve rParamCount(1 To rCount)
+        rName(rCount) = UCase(routineName)
+        Dim nsPath As String = SemPdNamespacePath(ps, i)
+        If nsPath = "" Then rQual(rCount) = rName(rCount) Else rQual(rCount) = nsPath & "." & rName(rCount)
+        rNode(rCount) = i
+        rParamStart(rCount) = pTotal + 1
+        rParamCount(rCount) = pc
+        For j As Integer = 1 To pc
+            pTotal += 1
+            ReDim Preserve pDefault(1 To pTotal)
+            pDefault(pTotal) = SemPdDefaultOf(ps, params(j))
+        Next j
+    Next i
+
+    ' One signature per name: the definition, with defaults a DECLARE gives filled in (and checked).
+    For r As Integer = 1 To rCount
+        ' every definition (SUB/FUNCTION) with this qualified name, with or without defaults
+        Dim bodies As Integer = 0
+        For i As Integer = 0 To initialCount - 1
+            If SemPdIsRoutine(UCase(ps.ast.nodes(i).kind)) = 1 Then
+                If UCase(Trim(ps.ast.nodes(i).value)) = rName(r) Then
+                    Dim qi As String = SemPdNamespacePath(ps, i)
+                    If qi = "" Then qi = rName(r) Else qi = qi & "." & rName(r)
+                    If qi = rQual(r) Then bodies += 1
+                End If
+            End If
+        Next i
+        If bodies > 1 Then
+            errText = "UXB_PARAM_DEFAULT_OVERLOAD: " & ps.ast.nodes(rNode(r)).value & ": a routine defined more than once cannot use default parameter values (a shorter call could mean either body)" & SemPdWhere(ps, rNode(r))
+            Return 0
+        End If
+    Next r
+    ' Pair DECLARE entries with the definition entry of the same qualified name: the definition's
+    ' entry takes the DECLARE's defaults and the DECLARE entry is dropped. A DECLARE with defaults
+    ' whose definition gives none has no partner entry, so it stands for the routine itself
+    ' (same name, same parameter positions).
+    Dim keep() As Integer
+    ReDim keep(1 To IIf(rCount > 0, rCount, 1))
+    For r As Integer = 1 To rCount
+        keep(r) = 1
+    Next r
+    For r As Integer = 1 To rCount
+        If SemPdIsRoutine(UCase(ps.ast.nodes(rNode(r)).kind)) <> 2 Then Continue For
+        For r2 As Integer = 1 To rCount
+            If r2 = r OrElse rQual(r2) <> rQual(r) Then Continue For
+            If SemPdIsRoutine(UCase(ps.ast.nodes(rNode(r2)).kind)) <> 1 Then Continue For
+            Dim n As Integer = rParamCount(r)
+            If rParamCount(r2) < n Then n = rParamCount(r2)
+            For j As Integer = 0 To n - 1
+                Dim dDecl As Integer = pDefault(rParamStart(r) + j)
+                Dim dDef As Integer = pDefault(rParamStart(r2) + j)
+                If dDecl <> -1 AndAlso dDef <> -1 Then
+                    If SemPdShape(ps, ps.ast.nodes(dDecl).left) <> SemPdShape(ps, ps.ast.nodes(dDef).left) Then
+                        errText = "UXB_PARAM_DEFAULT_MISMATCH: " & ps.ast.nodes(rNode(r2)).value & ": DECLARE and the definition give different default values for parameter " & LTrim(Str(j + 1)) & SemPdWhere(ps, dDef)
+                        Return 0
+                    End If
+                ElseIf dDecl <> -1 Then
+                    pDefault(rParamStart(r2) + j) = dDecl
+                End If
+            Next j
+            keep(r) = 0
+        Next r2
+    Next r
+    ' Fill the calls. A call names the routine plainly (same namespace, USING) or with its
+    ' namespace path; a dotted name with any other prefix is a member call and is left alone.
+    Dim callTotal As Integer = ps.ast.count
+    For i As Integer = 0 To callTotal - 1
+        Dim ck As String = UCase(ps.ast.nodes(i).kind)
+        If ck <> "CALL_EXPR" AndAlso ck <> "CALL_STMT" Then Continue For
+        If ps.ast.nodes(i).parent = -1 AndAlso i <> ps.rootNode Then
+            ' a detached node (spent by an earlier pass) is not part of the program
+            Continue For
+        End If
+        Dim callName As String = UCase(Trim(ps.ast.nodes(i).value))
+        If callName = "" Then Continue For
+        Dim hit As Integer = 0
+        For r As Integer = 1 To rCount
+            If keep(r) = 0 Then Continue For
+            If callName = rName(r) OrElse callName = rQual(r) Then hit = r: Exit For
+        Next r
+        If hit = 0 Then Continue For
+        Dim argCount As Integer = 0
+        Dim ch As Integer = ps.ast.nodes(i).firstChild
+        Do While ch <> -1
+            argCount += 1
+            ch = ps.ast.nodes(ch).nextSibling
+        Loop
+        If argCount >= rParamCount(hit) Then Continue For
+        For j As Integer = argCount To rParamCount(hit) - 1
+            Dim dn As Integer = pDefault(rParamStart(hit) + j)
+            If dn = -1 Then Exit For   ' a required parameter is missing: the argument-count check reports it
+            ASTAddChild ps.ast, i, SemPdClone(ps, ps.ast.nodes(dn).left, i)
+        Next j
+    Next i
+
+    ' The PARAM_DEFAULT nodes are spent.
+    For i As Integer = 0 To initialCount - 1
+        If UCase(ps.ast.nodes(i).kind) = "PARAM_DECL" Then
+            If SemPdDefaultOf(ps, i) <> -1 Then SemPdDetachDefault ps, i
+        End If
+    Next i
+    Return 1
+End Function
+
+#endif

@@ -132,6 +132,8 @@ UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_print_f64(double value);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_print_f32(double value);
 UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_str_f32(double value);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_input_i64(void);
+UXB_RT_API double UXB_RT_CDECL __uxb_rt_input_f64(void);      /* S-787 */
+UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_input_str(void);  /* S-787 */
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_cls(void);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_csrlin(void);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_pos(void);
@@ -139,6 +141,7 @@ UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_locate(int64_t row, int64_t column);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_color(int64_t foreground, int64_t background);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_getkey_i64(void);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_inkey_i64(void);
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_inkey_flags_i64(int64_t flags);  /* S-788 */
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_timer_i64(void);
 // S-624: TIMER (F64): yerel gece yarisindan beri kesirli saniye; sonuc XMM0'da (src/common/uxb_clock.fbs ile ayni tanim).
 UXB_RT_API double UXB_RT_CDECL __uxb_rt_timer_f64(void);
@@ -162,6 +165,11 @@ UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_right(const char* value, int64_t co
 UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_mid(const char* value, int64_t start, int64_t count);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_instr(const char* value, const char* needle, int64_t start);
 UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_lcase(const char* value);
+/* S-779: the compiled program's environment and command line (UTF-8). ARGV(0) = EXE path,
+   ARGV(1..ARGC()) = arguments, any other index ""; ENVIRON = "" when the variable is unset. */
+UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_environ(const char* name);
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_argc(void);
+UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_argv(int64_t index);
 UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_ucase(const char* value);
 UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_ltrim(const char* value);
 UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_rtrim(const char* value);

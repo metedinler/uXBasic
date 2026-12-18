@@ -1,0 +1,106 @@
+#ifndef UXB_PROGRAM_ENV_FBS
+#define UXB_PROGRAM_ENV_FBS
+
+' S-779 (Mete 2026-12-16, karar A): run-time view of the program's own command line and environment,
+' shared by the AST interpreter (runtime/exec) and the MIR interpreter. Compiled programs read the same
+' values through the native runtime (__uxb_rt_argc / __uxb_rt_argv / __uxb_rt_environ).
+'
+'   ARGC()        number of arguments given to the program (ARGV(0) not counted)
+'   ARGV(0)       the program: the source path under `uxb run`, the EXE path for a compiled program
+'   ARGV(1..n)    the arguments; any other index gives "" (BASIC COMMAND tradition, no error)
+'   ENVIRON(ad)   the variable's value, "" when it is not set
+'
+' Under `uxb run p.uxb -- a b` everything after the first standalone "--" belongs to the program; the CLI
+' stops reading options there (cli/cli_args.fbs UXBCliReadCommandLineRaw). Values are read with the wide
+' Windows API and kept as UTF-8, the encoding of uXBasic strings, so non-ASCII text survives.
+
+Declare Function UxbPeGetCommandLineW StdCall Lib "kernel32" Alias "GetCommandLineW" () As WString Ptr
+Declare Function UxbPeCommandLineToArgvW StdCall Lib "shell32" Alias "CommandLineToArgvW" (ByVal cmdLine As WString Ptr, ByVal argcOut As Long Ptr) As WString Ptr Ptr
+Declare Function UxbPeLocalFree StdCall Lib "kernel32" Alias "LocalFree" (ByVal mem As Any Ptr) As Any Ptr
+Declare Function UxbPeGetEnvironmentVariableW StdCall Lib "kernel32" Alias "GetEnvironmentVariableW" (ByVal nameText As WString Ptr, ByVal buffer As WString Ptr, ByVal size As ULong) As ULong
+Declare Function UxbPeWideCharToMultiByte StdCall Lib "kernel32" Alias "WideCharToMultiByte" (ByVal codePage As ULong, ByVal flags As ULong, ByVal wide As WString Ptr, ByVal wideLen As Long, ByVal outBuf As ZString Ptr, ByVal outSize As Long, ByVal defChar As ZString Ptr, ByVal usedDef As Long Ptr) As Long
+Declare Function UxbPeMultiByteToWideChar StdCall Lib "kernel32" Alias "MultiByteToWideChar" (ByVal codePage As ULong, ByVal flags As ULong, ByVal mb As ZString Ptr, ByVal mbLen As Long, ByVal outBuf As WString Ptr, ByVal outSize As Long) As Long
+
+Const UXB_PE_CP_UTF8 As ULong = 65001
+
+Type UXBProgramEnvState
+    initialized As Integer
+    programPath As String
+    argCount As Integer
+    args(Any) As String
+End Type
+
+Dim Shared gUXBProgramEnv As UXBProgramEnvState
+
+Private Function UxbPeWideToUtf8(ByVal w As WString Ptr) As String
+    If w = 0 Then Return ""
+    Dim need As Long = UxbPeWideCharToMultiByte(UXB_PE_CP_UTF8, 0, w, -1, 0, 0, 0, 0)
+    If need <= 1 Then Return ""
+    Dim buf As String = String(need, 0)
+    UxbPeWideCharToMultiByte(UXB_PE_CP_UTF8, 0, w, -1, StrPtr(buf), need, 0, 0)
+    Return Left(buf, need - 1)
+End Function
+
+' The program's arguments: the words after the first standalone "--" on this process's command line.
+Private Sub UXBProgramEnvInit()
+    If gUXBProgramEnv.initialized <> 0 Then Exit Sub
+    gUXBProgramEnv.initialized = 1
+    gUXBProgramEnv.argCount = 0
+    Erase gUXBProgramEnv.args
+    Dim n As Long = 0
+    Dim argvW As WString Ptr Ptr = UxbPeCommandLineToArgvW(UxbPeGetCommandLineW(), @n)
+    If argvW = 0 Then Exit Sub
+    Dim i As Integer
+    Dim startAt As Integer = -1
+    For i = 1 To n - 1
+        If UxbPeWideToUtf8(argvW[i]) = "--" Then startAt = i + 1 : Exit For
+    Next i
+    If startAt > 0 AndAlso startAt <= n - 1 Then
+        gUXBProgramEnv.argCount = n - startAt
+        ReDim gUXBProgramEnv.args(1 To gUXBProgramEnv.argCount)
+        For i = startAt To n - 1
+            gUXBProgramEnv.args(i - startAt + 1) = UxbPeWideToUtf8(argvW[i])
+        Next i
+    End If
+    UxbPeLocalFree argvW
+End Sub
+
+' ARGV(0) under `uxb run`: the source file as given on the command line.
+Sub UXBProgramEnvSetProgramPath(ByRef pathText As String)
+    gUXBProgramEnv.programPath = pathText
+End Sub
+
+Function UXBProgramArgc() As Integer
+    UXBProgramEnvInit
+    Return gUXBProgramEnv.argCount
+End Function
+
+Function UXBProgramArgv(ByVal idx As LongInt) As String
+    UXBProgramEnvInit
+    If idx = 0 Then Return gUXBProgramEnv.programPath
+    If idx < 1 OrElse idx > gUXBProgramEnv.argCount Then Return ""
+    Return gUXBProgramEnv.args(CInt(idx))
+End Function
+
+Function UXBProgramEnviron(ByRef nameText As String) As String
+    If nameText = "" Then Return ""
+    Dim wlen As Long = UxbPeMultiByteToWideChar(UXB_PE_CP_UTF8, 0, StrPtr(nameText), -1, 0, 0)
+    If wlen <= 0 Then Return ""
+    Dim wname As WString Ptr = Allocate((wlen + 1) * SizeOf(WString))
+    If wname = 0 Then Return ""
+    UxbPeMultiByteToWideChar(UXB_PE_CP_UTF8, 0, StrPtr(nameText), -1, wname, wlen)
+    Dim need As ULong = UxbPeGetEnvironmentVariableW(wname, 0, 0)
+    Dim result As String = ""
+    If need > 0 Then
+        Dim wval As WString Ptr = Allocate((need + 1) * SizeOf(WString))
+        If wval <> 0 Then
+            Dim got As ULong = UxbPeGetEnvironmentVariableW(wname, wval, need)
+            If got > 0 AndAlso got < need Then result = UxbPeWideToUtf8(wval)
+            Deallocate wval
+        End If
+    End If
+    Deallocate wname
+    Return result
+End Function
+
+#endif

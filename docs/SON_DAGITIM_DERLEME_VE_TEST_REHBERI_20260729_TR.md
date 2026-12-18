@@ -9853,3 +9853,55 @@ pwsh -NoProfile -File tests\logic_bridges\run_logic_bridges_tests.ps1 -Uxb bin\u
 - `build_uxlogic.bat` derleyiciyi `UXB_GCC` → `UXB_MSYS2_ROOT\ucrt64\bin\gcc.exe` → `C:\msys64` → PATH sırasıyla arar; bu makinede gcc `config/uxb_araclar.json`'daki yoldadır, `UXB_GCC` ile verilir. Lua DLL'i `UXB_LUA_DLL`, PATH ya da `%LOCALAPPDATA%\Programs\Lua\bin\lua54.dll`; Prolog için `swipl` PATH'te ya da `PrologQueryWith(swiplYolu, …)`.
 - Her FFI çağrısı `WARN: FFI … REPORT_ONLY decision=deny … deny-not-allowlisted` basar (izin listesi güvenlik turuna bırakıldı); koşucular bu satırları karşılaştırmadan çıkarır.
 - Native `bld`, kullanılan DLL'i her derlemede EXE'nin yanına yeniden kopyalar (S-774; önceden yalnız ilk derlemede kopyalanıyor, eski DLL kalıyordu).
+
+
+## 15. Görsel test arayüzü ve anahtar sözcük kapsam paketi (2026-12-17, Claude)
+
+### 15.1 `tools/test_arayuzu/uxb_test_arayuzu.py`
+
+Amaç: derleyicinin komutlarının hangi motorda çalıştığını, beklenen değeri verip vermediğini tek ekranda görmek. Python 3 standart kitaplığıyla çalışır (tkinter); ek paket gerekmez. Motor komutları ve beklenti kuralları `tests/kv_kapanis/run_kv_kapanis_tests.ps1` ile birebir aynıdır, iki araç aynı programa aynı kararı verir.
+
+Pencereli arayüz (üç sekme):
+- **Motor matrisi:** kv biçimli bir klasörü (`<klasor>/*.uxb` + `<klasor>/expected/`) seçilen motorlarda koşar; satır = program, sütun = motor (AST, MIR, x64, AST-x64, JS, WASM), hücre = `✓ geçti` / `✗ KALDI` / `—` (bu motor için beklenti yok). Satıra tıklayınca kaynak, beklenen ve her motorun gerçek çıktısı alt panelde görünür. "Yalnız kalanları göster" süzgeci, ad süzgeci, paralel sayısı, **Rapor kaydet** (HTML / JSON / CSV). Varsayılan motorlar ürün yollarıdır (MIR, x64, JS, WASM); dondurulmuş AST ve AST-x64 işaretlenerek eklenebilir (S-803).
+- **Test paketleri:** `tests/<paket>/run*.ps1` koşucuları ve `TUM_PAKETLER` (`tests/uxb_test.ps1`, S-772 katalog koşucusu; `TUM_PAKETLER_ZORLA` önbelleği yok sayar). Çoklu seçim, canlı günlük (PASS yeşil, FAIL kırmızı), paket başına Toplam/Geçti/Kaldı/Süre tablosu.
+- **Tek program:** bir `.uxb` dosyasını seçilen motorlarda çalıştırır; yanında `expected/` varsa GEÇTİ/KALDI da yazar.
+
+Üst çubuk: derleyici seçimi (varsayılan `bin` altındaki en yeni `uxb_claude_*.exe`, yoksa `bin\uxb.exe`), çalışma zamanı klasörü (`UXB_NATIVE_RUNTIME_DIR`, varsayılan `build\runtime\claude_s788`), **■ Durdur**.
+
+Komut satırı (VS Code terminali; ortak seçenekler `--uxb`, `--runtime` alt komuttan **önce** yazılır):
+
+```powershell
+python tools/test_arayuzu/uxb_test_arayuzu.py
+python tools/test_arayuzu/uxb_test_arayuzu.py derleyiciler
+python tools/test_arayuzu/uxb_test_arayuzu.py paketler
+python tools/test_arayuzu/uxb_test_arayuzu.py --uxb bin/uxb_claude_a15o.exe paket kv_kapanis cli_redesign r2_contracts --paralel 6
+python tools/test_arayuzu/uxb_test_arayuzu.py --uxb bin/uxb_claude_a15o.exe paket TUM_PAKETLER
+python tools/test_arayuzu/uxb_test_arayuzu.py matris tests/anahtar_kapsam --motorlar MIR,x64,JS,WASM --paralel 6 --html reports/anahtar_matris.html
+python tools/test_arayuzu/uxb_test_arayuzu.py matris tests/kv_kapanis --motorlar AST,MIR,x64,AST-x64,JS,WASM --filtre s804 --sessiz
+python tools/test_arayuzu/uxb_test_arayuzu.py matris tests/anahtar_kapsam --json reports/anahtar.json --csv reports/anahtar.csv
+python tools/test_arayuzu/uxb_test_arayuzu.py program tests/kv_kapanis/s804_restore_etiketsiz.uxb --motorlar MIR,x64,JS,WASM
+```
+
+| Alt komut | Girdi | Çıktı |
+|---|---|---|
+| (yok) | — | pencereli arayüz |
+| `derleyiciler` | — | `bin\uxb*.exe` listesi, tarih; `*` varsayılan |
+| `paketler` | — | bilinen paketler ve koşucu yolları |
+| `paket <ad…> [--paralel N]` | paket adları (`paketler` çıktısından) | koşucunun canlı çıktısı + paket özeti |
+| `matris <klasor> [--motorlar a,b] [--paralel N] [--filtre parca] [--sessiz] [--json f] [--csv f] [--html f]` | kv biçimli klasör | `[i/n] DURUM motor program` satırları, KALDI için beklenen/gelen, motor özeti, raporlar |
+| `program <dosya> [--motorlar a,b]` | tek `.uxb` | her motorun çıktısı, beklenti varsa GEÇTİ/KALDI |
+
+Çıkış kodu: 0 hepsi geçti, 1 en az bir KALDI, 2 kullanım hatası (bilinmeyen paket/motor, eksik dosya). Geçici klasörler (`%TEMP%\uxbta_*`) her motor sonucundan hemen sonra silinir.
+
+### 15.2 `tests/anahtar_kapsam` — anahtar sözcük kapsam paketi
+
+Tarama (2026-12-17; yorum ve metin sabitleri sayılmaz): `tests/` + `xtestx/` altında 12 349 program; 280 sözcükten 109'u ve 124 önişlemci yönergesinden 54'ü 20'den az test dosyasında geçiyordu, 19 sözcüğün hiç testi yoktu.
+
+Üretici: `python tests/anahtar_kapsam/uret_anahtar_testleri.py` (klasörü yeniden üretir; `--liste` sözcük başına sayı). Beklenen değerler derleyiciden alınmaz: Python'da bağımsız hesaplanır (32 bit tümleyen bit işlemleri, `math`, yapı düzeni için `ctypes`) ya da tasarım tanımından yazılır. Olumsuz testler `expected/<ad>.contains.txt` içinde `ALL=<metin>` taşır. Kaldırılmış adlar (`VALINT`, `BIGINT`, işleç olarak `IFF`/`NXOR`/`EQV`/`EQA`) olumsuz test olarak durur; S-808/S-809 uygulanana dek bunların bir kısmı KALDI verir, bu bilinçlidir.
+
+```powershell
+pwsh -NoProfile -File tests/kv_kapanis/run_kv_kapanis_tests.ps1 -Uxb bin/uxb_claude_a15o.exe -Kok tests/anahtar_kapsam -Paralel 6
+pwsh -NoProfile -File tests/kv_kapanis/run_kv_kapanis_tests.ps1 -Uxb bin/uxb_claude_a15o.exe -Kok tests/anahtar_kapsam -Motorlar MIR -Filtre ak_nand
+```
+
+`run_kv_kapanis_tests.ps1 -Kok <klasor>` (2026-12-17): aynı biçimdeki başka bir klasörü koşar; verilmezse eski davranış (`tests/kv_kapanis`).

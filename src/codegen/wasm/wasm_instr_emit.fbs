@@ -102,6 +102,7 @@ Public Function UXBWasmCanonicalOpcode(ByRef opcodeText As String) As String
     Case "MEMORY_REF": Return "WASM_BLOCKED"
     Case "ARRAY_SIZEOF": Return "DIRECT"
     Case "OBJECT_NEW", "FIELD_LOAD", "FIELD_STORE", "UNION_FIELD_LOAD", "UNION_FIELD_STORE", "METHOD_CALL", "VIRTUAL_CALL", "DELETE_OBJECT": Return op
+    Case "OBJECT_FIELD_ARRAY_LOAD", "OBJECT_FIELD_ARRAY_STORE": Return op
     ' K3 iterator ABI deliberately remains fail-closed on WASM until the
     ' two-result NEXT contract (value + hasValue) has a stable import ABI.
     ' Silently routing this through host_call4 would lose hasValue at end of
@@ -414,6 +415,12 @@ Public Function UXBWasmHostCallId(ByRef callName As String) As Integer
     Case "RATIONAL.DIV": Return 175
     Case "RATIONAL.EQ": Return 176
     Case "RATIONAL.GT": Return 177
+    ' S-788: terminal / program-environment services (runtime/wasm/ux_value_runtime.js wasmTerminalCall4)
+    Case "GETKEY": Return 190
+    Case "INKEY": Return 191
+    Case "ARGC": Return 192
+    Case "ARGV": Return 193
+    Case "ENVIRON": Return 194
     End Select
     Return -1
 End Function
@@ -422,6 +429,8 @@ Public Function UXBWasmEmitHostCall4(ByRef callName As String, ByRef ins As MIRI
     Dim outText As String
     Dim i As Integer
     outText = ""
+    ' S-030/S-828: task-lane metadata registration has no runtime effect (as native x64 and JS)
+    If UCase(Trim(callName)) = "SLOT_DEF" Or UCase(Trim(callName)) = "SLOT_CAP" Then Return "      nop" & Chr(10)
     Dim hostCallId As Integer
     hostCallId = UXBWasmHostCallId(callName)
     If hostCallId < 0 Then
@@ -458,6 +467,9 @@ Public Function UXBWasmEmitHostCall4(ByRef callName As String, ByRef ins As MIRI
     For i = 0 To 3
         If i = 3 And collectionValueKind <> 0 Then
             outText &= "      i32.const " & LTrim(Str(collectionValueKind)) & Chr(10)
+        ElseIf i = 0 And upperCall = "INPUT" Then
+            ' S-788: INPUT tells the host what to read: 3 = a text line (handle), 1 = an integer.
+            outText &= "      i32.const " & IIf(UXBWasmIsText(UXBWasmSourceType(UXBWasmValueType(resultName))) <> 0, "3", "1") & Chr(10)
         ElseIf startIndex + i < ins.operandCount Then
             outText &= UXBWasmTypedValue(ins.operands(startIndex + i), "I32")
         Else
@@ -496,6 +508,15 @@ Public Function UXBWasmEmitHostCall16(ByVal callId As Integer, ByRef ins As MIRI
         outText &= "      drop" & Chr(10)
     End If
     Return outText
+End Function
+
+' S-547: INSTANCEOF(object, Class) -> host 98 (wasm_runtime_bridge.fbs) walks the object's class chain.
+' operands: (INSTANCEOF, object, class name); the class is a compile-time class id, never a variable lookup.
+Public Function UXBWasmEmitInstanceOf(ByRef module As MIRModule, ByRef ins As MIRIRInstruction, ByRef errText As String) As String
+    If ins.operandCount <> 3 Then errText = "WASM INSTANCEOF expects object and class": Return ""
+    Dim classId As Integer = UXBWasmClassIndex(module, ins.operands(2))
+    If classId < 0 Then errText = "WASM INSTANCEOF unknown class " & UCase(Trim(ins.operands(2))): Return ""
+    Return UXBWasmEmitHostCall16(98, ins, ins.operandCount, ins.result, ins.operands(1), LTrim(Str(classId)))
 End Function
 
 #endif

@@ -39,6 +39,30 @@ End Type
 
 Dim Shared gUXBError45 As UXBErrorSystemState45
 
+' S-781 (Mete 2026-12-16): every diagnostic that reaches the terminal (INFO/WARN/ERROR text, JSON
+' diagnostics, --error-to-terminal mirror lines) goes to stderr; stdout carries only the program's own
+' output, so `uxb run p.uxb > out.txt` and PRINT lines are never interleaved with compiler messages.
+' The write goes straight to the process's stderr handle. It must NOT use a FreeBASIC file number
+' (`Open Err As #n`): AST/MIR run the user's program in this same process, so a number held here was
+' taken from the program's own OPEN #n pool (first INFO line took #1 and `OPEN ... AS #1` failed).
+' WriteFile also bypasses the CRT text-mode LF->CRLF step, so the line ends in exactly one CRLF.
+Declare Function UxbE45GetStdHandle StdCall Lib "kernel32" Alias "GetStdHandle" (ByVal nStdHandle As ULong) As Any Ptr
+Declare Function UxbE45WriteFile StdCall Lib "kernel32" Alias "WriteFile" (ByVal hFile As Any Ptr, ByVal lpBuffer As Any Ptr, ByVal nBytes As ULong, ByVal lpWritten As ULong Ptr, ByVal lpOverlapped As Any Ptr) As Long
+
+Sub UXBDiagTerminalLine(ByRef lineText As String)
+    Const UXB_STD_ERROR_HANDLE As ULong = &hFFFFFFF4UL   ' (DWORD)-12
+    Dim h As Any Ptr = UxbE45GetStdHandle(UXB_STD_ERROR_HANDLE)
+    Dim outText As String = lineText & Chr(13, 10)
+    Dim written As ULong = 0
+    ' No stderr at all (detached GUI start) or a failed write: fall back to stdout so the text is
+    ' not lost; the log file under logs/ always has it anyway.
+    If h = 0 OrElse h = Cast(Any Ptr, -1) Then
+        Print lineText
+        Exit Sub
+    End If
+    If UxbE45WriteFile(h, StrPtr(outText), Len(outText), @written, 0) = 0 Then Print lineText
+End Sub
+
 Private Function UXBErr45Ts() As String
     Return Date$ & " " & Time$
 End Function
@@ -156,9 +180,9 @@ Sub UXBErrorLogWriteFailure45(ByVal pathText As String, ByVal fileError As Integ
         UXBJsonFieldString b, "path", pathText
         UXBJsonFieldInt b, "file_error", fileError
         UXBJsonEndObject b
-        Print UXBJsonText(b)
+        UXBDiagTerminalLine UXBJsonText(b)
     Else
-        Print "ERROR: UXB_DIAGNOSTIC_LOG_WRITE_FAILED: " & IIf(gUXBError45.language = "tr", msgTr, msgEn) & " err=" & LTrim(Str(fileError))
+        UXBDiagTerminalLine "ERROR: UXB_DIAGNOSTIC_LOG_WRITE_FAILED: " & IIf(gUXBError45.language = "tr", msgTr, msgEn) & " err=" & LTrim(Str(fileError))
     End If
     ' Do not recurse through the failed logger, or report a successful session.
     End 22
@@ -386,6 +410,45 @@ Private Function UXBErr45GetMsg(ByVal codeText As String, ByVal fallbackMsg As S
 End Function
 
 
+Private Function UXBErr45IsCodeChar(ByVal ch As Integer) As Integer
+    Return (ch >= 65 AndAlso ch <= 90) OrElse (ch >= 48 AndAlso ch <= 57) OrElse ch = 95
+End Function
+
+' S-781: the first "CODE:" word of a message that the two-language catalog knows (A-Z, 0-9, _, at least one _).
+' Producers write "CODE: detail" (S-771); wrapped texts ("Preprocessor basarisiz: ... PREPROCESSOR_X: y") keep
+' the inner code, so the diagnostic gets that code, its class and its EN/TR text instead of a keyword guess.
+Private Function UXBErr45FirstCatalogCode(ByVal msgText As String, ByRef classOut As String) As String
+    If gUXBError45.catalogCount = 0 Then
+        UXBErr45CatalogBuiltin
+        UXBErr45CatalogOverlay UXBErrorDefaultCatalogPath45(), UXB_ERROR45_ORIGIN_DEFAULT_FILE
+    End If
+    Dim n As Integer = Len(msgText)
+    Dim p As Integer = 1
+    Do While p <= n
+        Dim ch As Integer = Asc(msgText, p)
+        If ch >= 65 AndAlso ch <= 90 AndAlso (p = 1 OrElse UXBErr45IsCodeChar(Asc(msgText, p - 1)) = 0) Then
+            Dim q As Integer = p
+            Do While q <= n AndAlso UXBErr45IsCodeChar(Asc(msgText, q)) <> 0
+                q += 1
+            Loop
+            If q <= n AndAlso Mid(msgText, q, 1) = ":" Then
+                Dim word As String = Mid(msgText, p, q - p)
+                If InStr(word, "_") > 0 Then
+                    Dim i As Integer = UXBErr45CatalogFind(word)
+                    If i >= 0 Then
+                        classOut = gUXBError45.catalog(i).classText
+                        Return gUXBError45.catalog(i).codeText
+                    End If
+                End If
+            End If
+            p = q
+        Else
+            p += 1
+        End If
+    Loop
+    Return ""
+End Function
+
 Private Sub UXBErr45Infer(ByVal msgText As String, ByRef codeOut As String, ByRef classOut As String)
     Dim m As String
     m = LCase(msgText)
@@ -403,6 +466,9 @@ Private Sub UXBErr45Infer(ByVal msgText As String, ByRef codeOut As String, ByRe
     If InStr(m, "uxb_libtype_provider_missing:") > 0 Then codeOut = "UXB_LIBTYPE_PROVIDER_MISSING": classOut = "LibraryType": Exit Sub
     If InStr(m, "uxb_libtype_provider_type_mismatch:") > 0 Then codeOut = "UXB_LIBTYPE_PROVIDER_TYPE_MISMATCH": classOut = "LibraryType": Exit Sub
     If InStr(m, "uxb_libtype_provider_operation_unavailable:") > 0 Then codeOut = "UXB_LIBTYPE_PROVIDER_OPERATION_UNAVAILABLE": classOut = "LibraryType": Exit Sub
+    Dim catalogClass As String
+    Dim catalogCode As String = UXBErr45FirstCatalogCode(msgText, catalogClass)
+    If catalogCode <> "" Then codeOut = catalogCode: classOut = catalogClass: Exit Sub
     If InStr(m, "cli") > 0 Or InStr(m, "arg") > 0 Then codeOut = "E.0010": classOut = "CLI": Exit Sub
     If InStr(m, "lang") > 0 Or InStr(m, "i18n") > 0 Then codeOut = "E.0020": classOut = "I18N": Exit Sub
     If InStr(m, "path") > 0 Or InStr(m, "dosya") > 0 Then codeOut = "E.0030": classOut = "Path": Exit Sub
@@ -563,9 +629,9 @@ Sub UXBErrorEmitStructured45(ByVal severityText As String, ByVal codeText As Str
     UXBErr45Append gUXBError45.errorLogPath, lineText
     If gUXBError45.mirrorToTerminal <> 0 Or forceTerminal <> 0 Then
         If gUXBError45.terminalFormat = "json" Then
-            Print UXBErrorStructuredJson45(severityText, codeText, layerText, phaseText, msgEn, msgTr, sourceFile, srcLine, srcCol, sourceLength, detailText)
+            UXBDiagTerminalLine UXBErrorStructuredJson45(severityText, codeText, layerText, phaseText, msgEn, msgTr, sourceFile, srcLine, srcCol, sourceLength, detailText)
         Else
-            Print lineText
+            UXBDiagTerminalLine lineText
         End If
     End If
 End Sub
@@ -590,7 +656,7 @@ Sub UXBErrorEmit45(ByVal severityText As String, ByVal codeText As String, ByVal
     Dim lineText As String
     lineText = UXBErrorFormat45(severityText, codeText, classText, msgText, moduleText, detailsText)
     UXBErr45Append gUXBError45.errorLogPath, lineText
-    If gUXBError45.mirrorToTerminal <> 0 Then Print lineText
+    If gUXBError45.mirrorToTerminal <> 0 Then UXBDiagTerminalLine lineText
 End Sub
 
 Sub UXBErrorEmitInferred45(ByVal severityText As String, ByVal msgText As String, ByVal moduleText As String, ByVal detailsText As String)

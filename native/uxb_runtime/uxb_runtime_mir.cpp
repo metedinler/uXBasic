@@ -30,6 +30,7 @@
 #include <fcntl.h>
 #include <io.h>
 #include <windows.h>
+#include <shellapi.h>  // S-779 CommandLineToArgvW (ARGC / ARGV)
 #endif
 
 namespace {
@@ -723,16 +724,48 @@ UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_str_f32(double value) {
     return hold_text(format_f32_text(value));
 }
 
+// S-787: INPUT reads one whole line, like the interpreters (src/common/uxb_stdin.fbs UxbStdinReadLine), and
+// then converts it to the target's type. `cin >> value` used to leave the rest of the line (and its line end)
+// for the next INPUT, so a following text INPUT read an empty line. The line end (LF, CR LF) is not part of it.
+static std::string uxb_input_line() {
+    std::string line;
+    if (!std::getline(std::cin, line)) std::cin.clear();
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    return line;
+}
+
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_input_i64(void) {
     ConsoleAccess access;
     uxb::console_flush_current_thread();   // yarim satir istem (PRINT "Sayi: ";) girdiden once gorunmeli
-    int64_t value = 0;
-    if (!(std::cin >> value)) {
+    const std::string line = uxb_input_line();
+    const char* begin = line.c_str();
+    char* end = nullptr;
+    const long long value = std::strtoll(begin, &end, 10);
+    if (end == begin) {
         uxb::RuntimeState::instance().set_error("INPUT expected an integer value");
-        std::cin.clear();
         return 0;
     }
+    return static_cast<int64_t>(value);
+}
+
+UXB_RT_API double UXB_RT_CDECL __uxb_rt_input_f64(void) {
+    ConsoleAccess access;
+    uxb::console_flush_current_thread();
+    const std::string line = uxb_input_line();
+    const char* begin = line.c_str();
+    char* end = nullptr;
+    const double value = std::strtod(begin, &end);
+    if (end == begin) {
+        uxb::RuntimeState::instance().set_error("INPUT expected a numeric value");
+        return 0.0;
+    }
     return value;
+}
+
+UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_input_str(void) {
+    ConsoleAccess access;
+    uxb::console_flush_current_thread();
+    return hold_text(uxb_input_line());
 }
 
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_cls(void) {
@@ -792,24 +825,100 @@ UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_color(int64_t foreground, int64_t backg
 #endif
 }
 
+// S-785 (R2 F-021/F-022): same rules as the interpreters (src/common/uxb_console_key.fbs).
+// Key source: the console keyboard when standard input is a console; otherwise the bytes of standard
+// input (file or pipe), the stream INPUT reads. Enter is 13 either way (CR LF / lone LF -> one 13).
+// GETKEY waits for a real key and never returns a fake 0: when the input has ended it stops the program
+// with UXB_GETKEY_NO_INPUT. INKEY never waits and gives 0 when no key is there.
+#if defined(_WIN32)
+static bool uxb_console_has_keyboard() {
+    HANDLE h = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD mode = 0;
+    return h != nullptr && h != INVALID_HANDLE_VALUE && GetConsoleMode(h, &mode) != 0;
+}
+
+static bool uxb_stdin_byte_waiting() {
+    if (std::cin.rdbuf()->in_avail() > 0) return true;
+    HANDLE h = GetStdHandle(STD_INPUT_HANDLE);
+    if (h == nullptr || h == INVALID_HANDLE_VALUE) return false;
+    switch (GetFileType(h)) {
+    case FILE_TYPE_DISK:
+        return true;
+    case FILE_TYPE_PIPE: {
+        DWORD avail = 0;
+        return PeekNamedPipe(h, nullptr, 0, nullptr, &avail, nullptr) != 0 && avail > 0;
+    }
+    default:
+        return false;
+    }
+}
+#endif
+
+static bool g_uxb_key_last_was_cr = false;
+
+// One key byte of redirected standard input; false when none (INKEY: nothing waiting, GETKEY: input ended).
+static bool uxb_stdin_key(bool waitForKey, int64_t& keyOut) {
+    for (;;) {
+#if defined(_WIN32)
+        if (!waitForKey && !uxb_stdin_byte_waiting()) return false;
+#else
+        if (!waitForKey && std::cin.rdbuf()->in_avail() <= 0) return false;
+#endif
+        const int c = std::cin.get();
+        if (c == std::char_traits<char>::eof()) {
+            std::cin.clear();
+            return false;
+        }
+        int b = static_cast<unsigned char>(c);
+        if (b == 10) {
+            if (g_uxb_key_last_was_cr) {
+                g_uxb_key_last_was_cr = false;
+                continue;
+            }
+            b = 13;
+        } else {
+            g_uxb_key_last_was_cr = (b == 13);
+        }
+        keyOut = b;
+        return true;
+    }
+}
+
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_getkey_i64(void) {
     ConsoleAccess access;
     uxb::console_flush_current_thread();
 #if defined(_WIN32)
-    return static_cast<unsigned char>(_getch());
-#else
-    return std::getchar();
+    if (uxb_console_has_keyboard()) return static_cast<unsigned char>(_getch());
 #endif
+    int64_t key = 0;
+    if (uxb_stdin_key(true, key)) return key;
+    static const char kNoInput[] = "ERROR: UXB_GETKEY_NO_INPUT: GETKEY() has no key to wait for: standard input ended\n";
+    std::fflush(stdout);
+    std::fwrite(kNoInput, 1, sizeof(kNoInput) - 1, stderr);
+    std::fflush(stderr);
+    std::exit(1);
 }
 
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_inkey_i64(void) {
     ConsoleAccess access;
     uxb::console_flush_current_thread();
 #if defined(_WIN32)
-    return _kbhit() ? static_cast<unsigned char>(_getch()) : 0;
-#else
-    return 0;
+    if (uxb_console_has_keyboard()) return _kbhit() ? static_cast<unsigned char>(_getch()) : 0;
 #endif
+    int64_t key = 0;
+    return uxb_stdin_key(false, key) ? key : 0;
+}
+
+// S-788 (R2 F-022): INKEY(flags[, state]) from compiled programs. Flags other than 0/1 stop the program with the
+// interpreters' words (src/common/uxb_console_key.fbs UXBInkeyFlagsError); a constant was already refused at compile time.
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_inkey_flags_i64(int64_t flags) {
+    if (flags != 0 && flags != 1) {
+        std::fflush(stdout);
+        std::fprintf(stderr, "ERROR: UXB_INKEY_FLAGS: INKEY flags must be 0 or 1, not %lld\n", static_cast<long long>(flags));
+        std::fflush(stderr);
+        std::exit(1);
+    }
+    return __uxb_rt_inkey_i64();
 }
 
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_timer_i64(void) {
@@ -1271,19 +1380,70 @@ UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_lcase(const char* value) {
     std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return hold_text(std::move(text));
 }
+// S-779 (Mete 2026-12-16): ENVIRON / ARGC / ARGV for compiled programs. Same contract as the
+// interpreters (src/common/uxb_program_env.fbs): values are UTF-8, out-of-range / unset gives "".
+namespace {
+std::string uxb_wide_to_utf8(const wchar_t* w) {
+    if (!w) return std::string();
+    const int need = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
+    if (need <= 1) return std::string();
+    std::string out(static_cast<std::size_t>(need), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w, -1, out.data(), need, nullptr, nullptr);
+    out.resize(static_cast<std::size_t>(need - 1));
+    return out;
+}
+const std::vector<std::string>& uxb_program_args() {
+    static const std::vector<std::string> args = [] {
+        std::vector<std::string> v;
+        int n = 0;
+        LPWSTR* wargv = CommandLineToArgvW(GetCommandLineW(), &n);
+        if (wargv) {
+            for (int i = 0; i < n; ++i) v.push_back(uxb_wide_to_utf8(wargv[i]));
+            LocalFree(wargv);
+        }
+        return v;
+    }();
+    return args;
+}
+}  // namespace
+UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_environ(const char* name) {
+    const std::string key = text_or_empty(name);
+    if (key.empty()) return hold_text("");
+    const int wlen = MultiByteToWideChar(CP_UTF8, 0, key.c_str(), -1, nullptr, 0);
+    if (wlen <= 0) return hold_text("");
+    std::wstring wname(static_cast<std::size_t>(wlen), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, key.c_str(), -1, wname.data(), wlen);
+    const DWORD need = GetEnvironmentVariableW(wname.c_str(), nullptr, 0);
+    if (need == 0) return hold_text("");
+    std::wstring value(static_cast<std::size_t>(need), L'\0');
+    const DWORD got = GetEnvironmentVariableW(wname.c_str(), value.data(), need);
+    if (got == 0 || got >= need) return hold_text("");
+    return hold_text(uxb_wide_to_utf8(value.c_str()));
+}
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_argc(void) {
+    const auto& args = uxb_program_args();
+    return args.empty() ? 0 : static_cast<int64_t>(args.size() - 1);
+}
+UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_argv(int64_t index) {
+    const auto& args = uxb_program_args();
+    if (index < 0 || index >= static_cast<int64_t>(args.size())) return hold_text("");
+    return hold_text(args[static_cast<std::size_t>(index)]);
+}
 UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_ucase(const char* value) {
     std::string text = text_or_empty(value);
     std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
     return hold_text(std::move(text));
 }
+// S-824: TRIM ailesi yalniz bosluk (CHR(32)) kirpar; sekme/satir sonu korunur (AST/MIR yorumlayici ile ayni).
 UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_ltrim(const char* value) {
     std::string text = text_or_empty(value);
-    text.erase(text.begin(), std::find_if(text.begin(), text.end(), [](unsigned char c) { return !std::isspace(c); }));
+    text.erase(0, text.find_first_not_of(' ') == std::string::npos ? text.size() : text.find_first_not_of(' '));
     return hold_text(std::move(text));
 }
 UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_rtrim(const char* value) {
     std::string text = text_or_empty(value);
-    text.erase(std::find_if(text.rbegin(), text.rend(), [](unsigned char c) { return !std::isspace(c); }).base(), text.end());
+    const std::string::size_type last = text.find_last_not_of(' ');
+    text.erase(last == std::string::npos ? 0 : last + 1);
     return hold_text(std::move(text));
 }
 UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_trim(const char* value) { return __uxb_rt_ltrim(__uxb_rt_rtrim(value)); }

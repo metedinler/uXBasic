@@ -1,0 +1,147 @@
+' S-790: `FOR i AS T = a TO b` declares the loop counter (R2 D30, STREAM/YIELD example).
+'
+' One AST rewrite at the start of the semantic step, so every engine sees plain code:
+'
+'   FOR i AS I32 = 1 TO n          DIM i AS I32
+'       ...              ==>       FOR i = 1 TO n
+'   NEXT                               ...
+'                                  NEXT
+'
+' The counter lives where a DIM written right before the loop would live: a DIM
+' is visible in the whole routine (or the whole main program), also after the
+' block it was written in, so the counter is too. Rules:
+'   - several `FOR i AS T` loops of one routine with the same name and the same
+'     type share one counter (one DIM, before the first loop);
+'   - the same name with another type in the same routine is
+'     UXB_FOR_DECL_TYPE_CONFLICT;
+'   - a name the routine already declares (DIM, parameter, CONST) is
+'     UXB_FOR_DECL_REDECLARED: write `FOR i = ...` to use that variable.
+
+#ifndef UXB_SEMANTIC_FOR_DECL_FBS
+#define UXB_SEMANTIC_FOR_DECL_FBS
+
+Private Function SemFdWhere(ByRef ps As ParseState, ByVal nodeIdx As Integer) As String
+    Return " [" & LTrim(Str(ps.ast.nodes(nodeIdx).lineNo)) & ":" & LTrim(Str(ps.ast.nodes(nodeIdx).colNo)) & "]"
+End Function
+
+Private Function SemFdIsScopeKind(ByRef k As String) As Integer
+    Select Case k
+    Case "SUB_STMT", "FUNCTION_STMT", "CLASS_METHOD_DECL", "CLASS_CONSTRUCTOR_DECL", "CLASS_DESTRUCTOR_DECL", _
+         "CLASS_OPERATOR_DECL", "CLASS_PROPERTY_GET_STMT", "CLASS_PROPERTY_SET_STMT", "EVENT_STMT", "THREAD_STMT", "PROGRAM"
+        Return 1
+    End Select
+    Return 0
+End Function
+
+' The routine (or PROGRAM) that owns a node.
+Private Function SemFdScopeOf(ByRef ps As ParseState, ByVal nodeIdx As Integer) As Integer
+    Dim p As Integer = ps.ast.nodes(nodeIdx).parent
+    Do While p >= 0 And p < ps.ast.count
+        If SemFdIsScopeKind(UCase(ps.ast.nodes(p).kind)) <> 0 Then Return p
+        p = ps.ast.nodes(p).parent
+    Loop
+    Return ps.rootNode
+End Function
+
+' Does the scope declare `nameUpper` itself (DIM, parameter, CONST)? Nested routines are skipped.
+Private Function SemFdDeclaredIn(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef nameUpper As String, ByVal isScopeRoot As Integer) As Integer
+    If nodeIdx < 0 Or nodeIdx >= ps.ast.count Then Return -1
+    Dim k As String = UCase(ps.ast.nodes(nodeIdx).kind)
+    If isScopeRoot = 0 AndAlso SemFdIsScopeKind(k) <> 0 Then Return -1
+    Select Case k
+    Case "DIM_DECL", "PARAM_DECL", "CONST_DECL", "REDIM_DECL"
+        If UCase(Trim(ps.ast.nodes(nodeIdx).value)) = nameUpper Then Return nodeIdx
+    End Select
+    Dim ch As Integer = ps.ast.nodes(nodeIdx).firstChild
+    Do While ch <> -1
+        Dim hit As Integer = SemFdDeclaredIn(ps, ch, nameUpper, 0)
+        If hit <> -1 Then Return hit
+        ch = ps.ast.nodes(ch).nextSibling
+    Loop
+    Return -1
+End Function
+
+Private Function SemFdNew(ByRef ps As ParseState, ByVal kindName As String, ByVal valueText As String, ByVal anchor As Integer) As Integer
+    Dim ln As Integer = ps.ast.nodes(anchor).lineNo
+    Dim cn As Integer = ps.ast.nodes(anchor).colNo
+    Dim sf As String = ps.ast.nodes(anchor).sourceFile
+    Return ASTNewNode(ps.ast, kindName, valueText, "", ln, cn, sf)
+End Function
+
+Function SemNormalizeForDecls(ByRef ps As ParseState, ByRef errText As String) As Integer
+    errText = ""
+    Dim initialCount As Integer = ps.ast.count
+    ' counters already declared by an earlier loop: scope node, upper name, type
+    Dim dScope() As Integer, dName() As String, dType() As String
+    Dim dCount As Integer = 0
+    For i As Integer = 0 To initialCount - 1
+        If UCase(ps.ast.nodes(i).kind) <> "FOR_STMT" Then Continue For
+        If ps.ast.nodes(i).role <> "FOR_DECL" Then Continue For
+        Dim nm As String = Trim(ps.ast.nodes(i).value)
+        Dim nmUpper As String = UCase(nm)
+        Dim ty As String = ps.ast.nodes(i).typeName
+        Dim scopeNode As Integer = SemFdScopeOf(ps, i)
+        ps.ast.nodes(i).role = ""
+        ps.ast.nodes(i).typeName = ""
+
+        Dim shared1 As Integer = 0
+        For j As Integer = 1 To dCount
+            If dScope(j) = scopeNode AndAlso dName(j) = nmUpper Then
+                If UCase(dType(j)) <> UCase(ty) Then
+                    errText = "UXB_FOR_DECL_TYPE_CONFLICT: FOR " & nm & " AS " & ty & ": an earlier loop of this routine declared " & nm & " AS " & dType(j) & SemFdWhere(ps, i)
+                    Return 0
+                End If
+                shared1 = 1
+                Exit For
+            End If
+        Next j
+        If shared1 <> 0 Then Continue For
+
+        If SemFdDeclaredIn(ps, scopeNode, nmUpper, 1) <> -1 Then
+            errText = "UXB_FOR_DECL_REDECLARED: FOR " & nm & " AS " & ty & ": " & nm & " is already declared in this routine; write FOR " & nm & " = ... to use it" & SemFdWhere(ps, i)
+            Return 0
+        End If
+
+        ' DIM nm AS ty, inserted right before the loop in the same statement list.
+        Dim parentNode As Integer = ps.ast.nodes(i).parent
+        If parentNode < 0 Then
+            errText = "UXB_FOR_DECL_INTERNAL: FOR " & nm & ": loop has no parent" & SemFdWhere(ps, i)
+            Return 0
+        End If
+        Dim dimStmt As Integer = SemFdNew(ps, "DIM_STMT", "", i)
+        Dim dimDecl As Integer = SemFdNew(ps, "DIM_DECL", nm, i)
+        ps.ast.nodes(dimDecl).typeName = ty
+        Dim typeRef As Integer = SemFdNew(ps, "TYPE_REF", ty, i)
+        ASTAddChild ps.ast, dimDecl, typeRef
+        ASTAddChild ps.ast, dimStmt, dimDecl
+
+        Dim prevSib As Integer = -1
+        Dim ch As Integer = ps.ast.nodes(parentNode).firstChild
+        Do While ch <> -1 AndAlso ch <> i
+            prevSib = ch
+            ch = ps.ast.nodes(ch).nextSibling
+        Loop
+        If ch <> i Then
+            errText = "UXB_FOR_DECL_INTERNAL: FOR " & nm & ": loop is not in a statement list" & SemFdWhere(ps, i)
+            Return 0
+        End If
+        ps.ast.nodes(dimStmt).parent = parentNode
+        ps.ast.nodes(dimStmt).nextSibling = i
+        If prevSib = -1 Then
+            ps.ast.nodes(parentNode).firstChild = dimStmt
+        Else
+            ps.ast.nodes(prevSib).nextSibling = dimStmt
+        End If
+
+        dCount += 1
+        ReDim Preserve dScope(1 To dCount)
+        ReDim Preserve dName(1 To dCount)
+        ReDim Preserve dType(1 To dCount)
+        dScope(dCount) = scopeNode
+        dName(dCount) = nmUpper
+        dType(dCount) = ty
+    Next i
+    Return 1
+End Function
+
+#endif

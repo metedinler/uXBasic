@@ -9,6 +9,7 @@
 #include once "../../common/uxb_text_len.fbs"
 #include once "../../common/uxb_parse_num.fbs"
 #include once "../../common/uxb_parse_family.fbs"
+#include once "../../common/uxb_program_env.fbs"   ' S-779 ENVIRON / ARGC / ARGV
 
 Private Function UXBMIRBuiltinAsDouble(ByRef v As UXBInterpValue) As Double
     If v.kind = UXB_VAL_STRING Or v.kind = UXB_VAL_WSTRING Or v.kind = UXB_VAL_BIGF Or v.kind = UXB_VAL_BIGD Or v.kind = UXB_VAL_BALL Or v.kind = UXB_VAL_BIGINT Then Return Val(v.stringValue)
@@ -88,6 +89,10 @@ Function UXBMIRInterpBuiltinOpcodeFromCall(ByRef ins As UXBMIRInstructionRecord)
     Case "TYPEOF": Return "MIR_TYPEOF"
     Case "BIGINIT": Return "MIR_BIGINIT"
     Case "CPLEN": Return "MIR_CPLEN"
+    Case "CPCOUNT": Return "MIR_CPCOUNT"   ' S-807
+    Case "ENVIRON": Return "MIR_ENVIRON"   ' S-779
+    Case "ARGC": Return "MIR_ARGC"
+    Case "ARGV": Return "MIR_ARGV"
     End Select
     Return ""
 End Function
@@ -209,16 +214,16 @@ Function UXBMIRInterpExecBuiltin(ByRef ins As UXBMIRInstructionRecord, ByRef ctx
         If a.kind = UXB_VAL_I32 Or a.kind = UXB_VAL_I64 Or a.kind = UXB_VAL_U32 Or a.kind = UXB_VAL_U64 Then Return UXBInterpValueInt(CLngInt(x))
         Return UXBInterpValueFloat(x)
     Case "MIR_SQR", "MIR_SQRT"
+        ' S-437 (S-691 IEEE decision): SQR(-1) = NAN on every engine.
         Dim x As Double = UXBMIRBuiltinAsDouble(a)
-        If x < 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_RUNTIME_SERVICE, "sqrt argument must be non-negative")
         Return UXBInterpValueFloat(Sqr(x))
     Case "MIR_SIN": Return UXBInterpValueFloat(Sin(UXBMIRBuiltinAsDouble(a)))
     Case "MIR_COS": Return UXBInterpValueFloat(Cos(UXBMIRBuiltinAsDouble(a)))
     Case "MIR_TAN": Return UXBInterpValueFloat(Tan(UXBMIRBuiltinAsDouble(a)))
     Case "MIR_ATN": Return UXBInterpValueFloat(Atn(UXBMIRBuiltinAsDouble(a)))
     Case "MIR_LOG"
+        ' S-437: LOG(0) = -INF, LOG(-1) = NAN (IEEE).
         Dim x As Double = UXBMIRBuiltinAsDouble(a)
-        If x <= 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_RUNTIME_SERVICE, "log argument must be positive")
         Return UXBInterpValueFloat(Log(x))
     Case "MIR_EXP": Return UXBInterpValueFloat(Exp(UXBMIRBuiltinAsDouble(a)))
     Case "MIR_RND": Return UXBInterpValueFloat(Rnd)
@@ -249,7 +254,17 @@ Function UXBMIRInterpExecBuiltin(ByRef ins As UXBMIRInstructionRecord, ByRef ctx
         If cpLead < 224 Then Return UXBInterpValueInt(2)
         If cpLead < 240 Then Return UXBInterpValueInt(3)
         Return UXBInterpValueInt(4)
+    Case "MIR_CPCOUNT"
+        ' S-807: number of Unicode code points of a UTF-8 text (invalid UTF-8 is an error, as LEN(CODEPOINT, s))
+        Dim cpcText As String = UXBInterpValueToString(a)
+        Dim cpcCount As Integer = UXBTextLenSelector("CODEPOINT", cpcText)
+        If cpcCount < 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "CPLEN invalid UTF-8 text")
+        Return UXBInterpValueInt(cpcCount)
     Case "MIR_LCASE": Return UXBInterpValueString(LCase(UXBInterpValueToString(a)))
+    ' S-779 (common/uxb_program_env.fbs): same values as the AST interpreter and the native runtime.
+    Case "MIR_ENVIRON": Return UXBInterpValueString(UXBProgramEnviron(UXBInterpValueToString(a)))
+    Case "MIR_ARGC": Return UXBInterpValueInt(UXBProgramArgc())
+    Case "MIR_ARGV": Return UXBInterpValueString(UXBProgramArgv(UXBMIRBuiltinAsInt(a)))
     Case "MIR_UCASE": Return UXBInterpValueString(UCase(UXBInterpValueToString(a)))
     Case "MIR_LTRIM": Return UXBInterpValueString(LTrim(UXBInterpValueToString(a)))
     Case "MIR_RTRIM": Return UXBInterpValueString(RTrim(UXBInterpValueToString(a)))

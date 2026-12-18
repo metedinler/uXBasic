@@ -571,6 +571,18 @@ Private Function MIRX64EmitPrintValue(ByRef cg As MIRX64Context, ByRef operandTe
 End Function
 
 Private Function MIRX64EmitInputCall(ByRef ins As MIRIRInstruction, ByRef cg As MIRX64Context, ByRef errText As String) As Integer
+    ' S-787: the shared MIR lowering gives the INPUT call its target's type; text and floating targets
+    ' read a whole line through the runtime instead of an integer (they used to get "" and 0).
+    Select Case MIRCanonicalTypeName(ins.resultType)
+    Case "STRING"
+        MIRX64EmitRuntimeCall0 cg, "__uxb_rt_input_str"
+        If Trim(ins.result) = "" Then Return 1
+        Return MIRX64StoreRegToVar(cg, "rax", ins.result, errText)
+    Case "F64", "F32"
+        MIRX64EmitRuntimeCall0 cg, "__uxb_rt_input_f64"
+        If Trim(ins.result) = "" Then Return 1
+        Return MIRX64StoreXmmToVar(cg, "xmm0", ins.result, errText)
+    End Select
     Return MIRX64EmitRuntimeInputI64(cg, ins.result, errText)
 End Function
 
@@ -599,7 +611,13 @@ Private Function MIRX64TryEmitDataCall(ByRef ins As MIRIRInstruction, ByRef cg A
     End If
     If target = "__UXB_DATA_RESTORE" Then
         If ins.operandCount < 2 Then errText = "MIR x64 RESTORE label missing": Return 0
-        If MIRX64LoadOperandToReg(cg, ins.operands(1), "rax", errText) = 0 Then Return 0
+        ' S-804: unlabeled RESTORE carries the same intentionally empty label
+        ' operand as unlabeled DATA; a null label rewinds to the first item.
+        If Trim(ins.operands(1)) = "" Then
+            MIRX64Emit cg, "    xor rax, rax"
+        ElseIf MIRX64LoadOperandToReg(cg, ins.operands(1), "rax", errText) = 0 Then
+            Return 0
+        End If
         MIRX64EmitRuntimeCall1Reg cg, "__uxb_rt_data_restore", "rax"
         Return 1
     End If
@@ -1797,6 +1815,12 @@ Private Function MIRX64EmitInstructionCore(ByRef ins As MIRIRInstruction, ByRef 
 
     Case "MIR_INLINE_FIELD_ARRAY_LOAD"
         Return MIRX64EmitInlineFieldArrayLoad(ins, cg, errText)
+
+    Case "MIR_OBJECT_FIELD_ARRAY_LOAD"
+        Return MIRX64EmitLoadObjectFieldArraySynthetic(ins, cg, errText)
+
+    Case "MIR_OBJECT_FIELD_ARRAY_STORE"
+        Return MIRX64EmitStoreObjectFieldArraySynthetic(ins, cg, errText)
 
     Case "MIR_INLINE_FIELD_ARRAY_STORE"
         Return MIRX64EmitInlineFieldArrayStore(ins, cg, errText)

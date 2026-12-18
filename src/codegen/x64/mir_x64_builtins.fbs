@@ -30,6 +30,8 @@ Function MIRX64BuiltinRuntimeSymbol(ByRef targetText As String) As String
     Case "RTRIM", "RTRIM$": Return "__uxb_rt_rtrim"
     Case "TRIM", "TRIM$": Return "__uxb_rt_trim"
     Case "SPACE", "SPACE$": Return "__uxb_rt_space"
+    Case "ENVIRON": Return "__uxb_rt_environ"   ' S-779
+    Case "ARGV": Return "__uxb_rt_argv"
     Case "HEX", "HEX$": Return "__uxb_rt_hex"
     Case "OCT", "OCT$": Return "__uxb_rt_oct"
     Case "BIN", "BIN$": Return "__uxb_rt_bin"
@@ -305,7 +307,33 @@ Function MIRX64EmitBuiltinOneArgResult(ByRef ins As MIRIRInstruction, ByRef cg A
         MIRX64Emit cg, "    add rsp, 32"
         Return MIRX64StoreXmmToVar(cg, "xmm0", ins.result, errText)
 
-    Case "LEN", "CHR", "CHR$", "LCASE", "LCASE$", "UCASE", "UCASE$", "LTRIM", "LTRIM$", "RTRIM", "RTRIM$", "TRIM", "TRIM$", "SPACE", "SPACE$", "HEX", "HEX$", "OCT", "OCT$", "BIN", "BIN$", "BIGINIT"
+    Case "CPCOUNT"
+        ' S-807: code points of a UTF-8 text = bytes that are not continuation bytes (10xxxxxx).
+        ' Length from the runtime (strings may hold NUL), then an inline count over [r10, r10+r8).
+        Dim cpcLoop As String = MIRX64NextLabel(cg, "cpcount_loop")
+        Dim cpcSkip As String = MIRX64NextLabel(cg, "cpcount_skip")
+        Dim cpcDone As String = MIRX64NextLabel(cg, "cpcount_done")
+        If MIRX64LoadOperandToReg(cg, ins.operands(1), "rax", errText) = 0 Then Return 0
+        MIRX64EmitRuntimeCall1Reg cg, "__uxb_rt_strlen", "rax"
+        MIRX64Emit cg, "    mov r8, rax"
+        If MIRX64LoadOperandToReg(cg, ins.operands(1), "r10", errText) = 0 Then Return 0
+        MIRX64Emit cg, "    xor r9d, r9d"
+        MIRX64Emit cg, "    xor ecx, ecx"
+        MIRX64Emit cg, cpcLoop & ":"
+        MIRX64Emit cg, "    cmp rcx, r8"
+        MIRX64Emit cg, "    jge " & cpcDone
+        MIRX64Emit cg, "    movzx eax, byte [r10 + rcx]"
+        MIRX64Emit cg, "    and eax, 192"
+        MIRX64Emit cg, "    cmp eax, 128"
+        MIRX64Emit cg, "    je " & cpcSkip
+        MIRX64Emit cg, "    inc r9"
+        MIRX64Emit cg, cpcSkip & ":"
+        MIRX64Emit cg, "    inc rcx"
+        MIRX64Emit cg, "    jmp " & cpcLoop
+        MIRX64Emit cg, cpcDone & ":"
+        MIRX64Emit cg, "    mov rax, r9"
+        Return MIRX64StoreRegToVar(cg, "rax", ins.result, errText)
+    Case "LEN", "CHR", "CHR$", "LCASE", "LCASE$", "UCASE", "UCASE$", "LTRIM", "LTRIM$", "RTRIM", "RTRIM$", "TRIM", "TRIM$", "SPACE", "SPACE$", "HEX", "HEX$", "OCT", "OCT$", "BIN", "BIN$", "BIGINIT", "ENVIRON", "ARGV"
         If target = "LEN" Then
             Dim lenArrayIdx As Integer
             If MIRX64FindArrayIndex(cg, ins.operands(1), lenArrayIdx) <> 0 Then
@@ -433,6 +461,8 @@ Function MIRX64EmitBuiltinNoArgResult(ByRef ins As MIRIRInstruction, ByRef cg As
         Return MIRX64EmitRuntimeNoArgI64(cg, "__uxb_rt_csrlin", ins.result, errText)
     Case "POS"
         Return MIRX64EmitRuntimeNoArgI64(cg, "__uxb_rt_pos", ins.result, errText)
+    Case "ARGC"
+        Return MIRX64EmitRuntimeNoArgI64(cg, "__uxb_rt_argc", ins.result, errText)   ' S-779
     Case "TIMER"
         ' S-624: TIMER F64'tur (yerel gece yarisindan beri kesirli saniye, src/common/uxb_clock.fbs ile ayni tanim):
         ' sonuc XMM0'dadir. Onceki __uxb_rt_timer_i64 yolu tamsayiyi F64 degiskene ham bit olarak yaziyordu
@@ -446,6 +476,13 @@ Function MIRX64EmitBuiltinNoArgResult(ByRef ins As MIRIRInstruction, ByRef cg As
         ' Use the existing console ABI map: INKEY must remain nonblocking.
         ' Sharing GETKEY's hardcoded symbol made a second empty INKEY wait.
         Dim keyOpcode As String = UCase(Trim(ins.operands(0)))
+        If keyOpcode = "INKEY" AndAlso ins.operandCount >= 2 Then
+            ' S-788: the flags go to the runtime, which refuses anything but 0/1 (R2 F-022) and then reads.
+            If MIRX64LoadOperandToReg(cg, ins.operands(1), "rax", errText) = 0 Then Return 0
+            MIRX64EmitRuntimeCall1Reg cg, "__uxb_rt_inkey_flags_i64", "rax"
+            If Trim(ins.result) = "" Then Return 1
+            Return MIRX64StoreRegToVar(cg, "rax", ins.result, errText)
+        End If
         Dim keySymbol As String = MIRX64RuntimeSymbolForOpcode(keyOpcode, keyOpcode)
         Return MIRX64EmitRuntimeNoArgI64(cg, keySymbol, ins.result, errText)
     End Select
@@ -495,6 +532,69 @@ Function MIRX64EmitParseFamilyCall(ByRef ins As MIRIRInstruction, ByRef cg As MI
     Return MIRX64StoreRegToVar(cg, "rax", ins.result, errText)
 End Function
 
+' S-547: INSTANCEOF(object, Class). Every object's first word is its REAL class's vtable address
+' (__uxb_vtbl_<C> + 8, MIRX64EmitObjectNew), and the class tree is known at compile time, so the test is a
+' comparison of that word with the vtables of the target class and of every class deriving from it.
+' An empty reference and an object DELETE has destroyed (header 0) give 0; a match gives -1 (uXBasic TRUE).
+Function MIRX64EmitInstanceOf(ByRef ins As MIRIRInstruction, ByRef cg As MIRX64Context, ByRef errText As String) As Integer
+    If ins.operandCount <> 3 Then
+        errText = "MIR x64 INSTANCEOF expects object and class"
+        Return 0
+    End If
+    If cg.modulePtr = 0 Then
+        errText = "MIR x64 INSTANCEOF needs the module class table"
+        Return 0
+    End If
+    Dim targetClass As String = UCase(Trim(ins.operands(2)))
+    Dim targetIdx As Integer = -1
+    Dim ci As Integer
+    For ci = 0 To cg.modulePtr->vtableClassCount - 1
+        If UCase(Trim(cg.modulePtr->vtableClassNames(ci))) = targetClass Then targetIdx = ci: Exit For
+    Next ci
+    If targetIdx < 0 Then
+        errText = "MIR x64 INSTANCEOF unknown class " & targetClass
+        Return 0
+    End If
+
+    Dim doneLabel As String = MIRX64NextLabel(cg, "instanceof_done")
+    Dim trueLabel As String = MIRX64NextLabel(cg, "instanceof_true")
+    If MIRX64LoadOperandToReg(cg, ins.operands(1), "rax", errText) = 0 Then Return 0
+    MIRX64Emit cg, "    test rax, rax"
+    MIRX64Emit cg, "    jz " & doneLabel
+    MIRX64Emit cg, "    mov r10, [rax]"
+    MIRX64Emit cg, "    xor eax, eax"
+    For ci = 0 To cg.modulePtr->vtableClassCount - 1
+        Dim walkClass As String = UCase(Trim(cg.modulePtr->vtableClassNames(ci)))
+        Dim derives As Integer = 0
+        Dim hop As Integer
+        For hop = 0 To 64
+            If walkClass = "" Then Exit For
+            If walkClass = targetClass Then derives = 1: Exit For
+            Dim baseName As String = ""
+            Dim bi As Integer
+            For bi = 0 To cg.modulePtr->vtableClassCount - 1
+                If UCase(Trim(cg.modulePtr->vtableClassNames(bi))) = walkClass Then
+                    baseName = UCase(Trim(cg.modulePtr->vtableClassBaseNames(bi)))
+                    Exit For
+                End If
+            Next bi
+            If baseName = walkClass Then Exit For
+            walkClass = baseName
+        Next hop
+        If derives <> 0 Then
+            MIRX64Emit cg, "    lea r11, [rel __uxb_vtbl_" & MIRX64SanitizeSymbolName(UCase(Trim(cg.modulePtr->vtableClassNames(ci)))) & " + 8]"
+            MIRX64Emit cg, "    cmp r10, r11"
+            MIRX64Emit cg, "    je " & trueLabel
+        End If
+    Next ci
+    MIRX64Emit cg, "    jmp " & doneLabel
+    MIRX64Emit cg, trueLabel & ":"
+    MIRX64Emit cg, "    mov rax, -1"
+    MIRX64Emit cg, doneLabel & ":"
+    If Trim(ins.result) = "" Then Return 1
+    Return MIRX64StoreRegToVar(cg, "rax", ins.result, errText)
+End Function
+
 Function MIRX64TryEmitBuiltinCall(ByRef ins As MIRIRInstruction, ByRef cg As MIRX64Context, ByRef handledOut As Integer, ByRef errText As String) As Integer
     handledOut = 0
     If ins.operandCount < 1 Then Return 1
@@ -512,6 +612,9 @@ Function MIRX64TryEmitBuiltinCall(ByRef ins As MIRIRInstruction, ByRef cg As MIR
     End If
 
     Select Case target
+    Case "INSTANCEOF"
+        handledOut = 1
+        Return MIRX64EmitInstanceOf(ins, cg, errText)
     Case "SADD"
         ' S-076: a native STRING value already IS a pointer to its NUL-terminated
         ' character data (LEN/ASC/PRINT consume it as such) and strings are immutable
@@ -527,7 +630,7 @@ Function MIRX64TryEmitBuiltinCall(ByRef ins As MIRIRInstruction, ByRef cg As MIR
         End If
         If MIRX64LoadOperandToReg(cg, ins.operands(1), "rax", errText) = 0 Then Return 0
         Return MIRX64StoreRegToVar(cg, "rax", ins.result, errText)
-    Case "ABS", "SGN", "ISNAN", "ISINF", "ISFINITE", "INT", "FIX", "ROUND", "ROUND_EVEN", "ROUND_AWAY", "ROUND_TRUNC", "ROUND_FLOOR", "ROUND_CEIL", "CINT", "CLNG", "CSNG", "CDBL", "LEN", "ASC", "VAL", "CHR", "CHR$", "STR", "STR$", "LCASE", "LCASE$", "UCASE", "UCASE$", "LTRIM", "LTRIM$", "RTRIM", "RTRIM$", "TRIM", "TRIM$", "SPACE", "SPACE$", "HEX", "HEX$", "OCT", "OCT$", "BIN", "BIN$", "SQR", "SQRT", "SIN", "COS", "TAN", "ATN", "LOG", "EXP", "BIGINIT"
+    Case "ABS", "SGN", "ISNAN", "ISINF", "ISFINITE", "INT", "FIX", "ROUND", "ROUND_EVEN", "ROUND_AWAY", "ROUND_TRUNC", "ROUND_FLOOR", "ROUND_CEIL", "CINT", "CLNG", "CSNG", "CDBL", "LEN", "ASC", "VAL", "CHR", "CHR$", "STR", "STR$", "LCASE", "LCASE$", "UCASE", "UCASE$", "LTRIM", "LTRIM$", "RTRIM", "RTRIM$", "TRIM", "TRIM$", "SPACE", "SPACE$", "HEX", "HEX$", "OCT", "OCT$", "BIN", "BIN$", "SQR", "SQRT", "SIN", "COS", "TAN", "ATN", "LOG", "EXP", "BIGINIT", "ENVIRON", "ARGV", "CPCOUNT"
         handledOut = 1
         Return MIRX64EmitBuiltinOneArgResult(ins, cg, errText)
     Case "STRING", "LEFT", "LEFT$", "RIGHT", "RIGHT$", "POW", "STR_CONCAT", "STR_COMPARE", "CPLEN"
@@ -541,7 +644,7 @@ Function MIRX64TryEmitBuiltinCall(ByRef ins As MIRIRInstruction, ByRef cg As MIR
         handledOut = 1
         If ins.operandCount >= 4 Then Return MIRX64EmitBuiltinThreeArgResult(ins, cg, errText)
         Return MIRX64EmitBuiltinTwoArgResult(ins, cg, errText)
-    Case "TIMER", "RND", "GETKEY", "INKEY", "CSRLIN", "POS"
+    Case "TIMER", "RND", "GETKEY", "INKEY", "CSRLIN", "POS", "ARGC"
         handledOut = 1
         Return MIRX64EmitBuiltinNoArgResult(ins, cg, errText)
     End Select

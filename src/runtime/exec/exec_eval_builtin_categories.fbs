@@ -1,4 +1,5 @@
  #include once "../../common/uxb_text_len.fbs"
+#include once "../../common/uxb_console_key.fbs"   ' S-785
 
 Private Function ExecEvalDllCallCore(ByRef ps As ParseState, ByRef es As ExecState, ByVal callNodeIdx As Integer, ByRef dllName As String, ByRef symbolName As String, ByRef signatureText As String, ByRef callingConventionText As String, ByVal argStartPos As Integer, ByRef errText As String) As Integer
     Dim ffiArgCount As Integer
@@ -1127,6 +1128,10 @@ Private Function ExecEvalBuiltinTimeRandomCategory(ByRef ps As ParseState, ByRef
 
         errText = "exec: TIMER takes no arguments at run time (unit forms are rewritten by the semantic pass)"
         Return 0
+
+    Case "ARGC"
+        ' S-779: arguments after `uxb run p.uxb --` (common/uxb_program_env.fbs).
+        Return UXBProgramArgc()
     End Select
 
     errText = "exec: unsupported call " & callName
@@ -1197,11 +1202,18 @@ Private Function ExecEvalBuiltinKeyboardCategory(ByRef ps As ParseState, ByRef e
             Dim keyFlags As Integer
             keyFlags = ExecEvalNode(ps, es, keyFlagsNode, errText)
             If errText <> "" Then Return 0
+            If UXBInkeyFlagsError(keyFlags) <> "" Then errText = "exec: " & UXBInkeyFlagsError(keyFlags): Return 0
         End If
 
         Dim keyValue As Integer
         keyValue = 0
-        If ExecDebugKeyQueuePop(keyValue) = 0 Then keyValue = 0
+        ' S-785: queue first, then the keyboard or redirected standard input (GETKEY waits, INKEY does not)
+        If ExecDebugKeyQueuePop(keyValue) = 0 Then
+            If UXBConsoleReadKey(IIf(callName = "GETKEY", 1, 0), keyValue) = 0 AndAlso callName = "GETKEY" Then
+                errText = "exec: " & UXB_GETKEY_NO_INPUT_TEXT
+                Return 0
+            End If
+        End If
 
         If callName = "INKEY" And keyArgc = 2 Then
             Dim stateNode As Integer

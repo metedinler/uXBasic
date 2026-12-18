@@ -545,6 +545,9 @@ Private Function MIRLowerTopLevelStmtIoConsole(ByRef ps As ParseState, ByVal stm
             Dim inputValueTemp As String
             inputValueTemp = MIRNextTemp(tempSeed)
             MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, inputValueTemp, 1, "INPUT"
+            ' S-787: the call carries the target's type, so native x64 reads text / F64 / integer (the interpreters convert on STORE_VAR)
+            Dim inputTargetType As String
+            If MIRTryInferExprTypeName(ps, inputTarget, inputTargetType) <> 0 Then MIRSetLastInstructionMetadata module, fnIdx, blkIdx, MIRCanonicalTypeName(inputTargetType)
             MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_STORE_VAR, ps.ast.nodes(inputTarget).value, 1, inputValueTemp
         Next inputPos
         Return 1
@@ -1385,6 +1388,37 @@ Private Function MIRLowerTypeWholeAssign(ByRef ps As ParseState, ByVal lhsIdx As
     Return MIRLowerTypeFieldCopy(module, fnIdx, blkIdx, tempSeed, dstPath, srcPath, dstType, 0, errText)
 End Function
 
+' S-797: compound assignment (`h.v(i) += 5`, `p.vals(0).x *= 2`) on an inline TYPE field array element is a
+' read-modify-write on the same element: load it, apply the operator, cast back to the element type. The index
+' temp was lowered once by the caller, so side effects in the index run a single time.
+Private Function MIRInlineFieldCompoundValue(ByRef ps As ParseState, ByVal stmtIdx As Integer, ByRef opText As String, ByRef rhsName As String, ByRef rootName As String, ByRef indexName As String, ByRef fieldName As String, ByRef elemType As String, ByVal elemOffset As Integer, ByVal elemStride As Integer, ByVal lowerValue As Integer, ByVal countValue As Integer, ByRef module As MIRModule, ByVal fnIdx As Integer, ByVal blkIdx As Integer, ByRef tempSeed As Integer, ByRef valueOut As String, ByRef errText As String) As Integer
+    valueOut = rhsName
+    If opText = "=" Then Return 1
+    Dim curTemp As String = MIRNextTemp(tempSeed)
+    MIRAppendInstruction module, fnIdx, blkIdx, "MIR_INLINE_FIELD_ARRAY_LOAD", curTemp, 8, rootName, indexName, fieldName, elemType, LTrim(Str(elemOffset)), LTrim(Str(elemStride)), LTrim(Str(lowerValue)), LTrim(Str(countValue))
+    MIRSetLastInstructionMetadata module, fnIdx, blkIdx, elemType
+    Dim rhsNode As Integer = ps.ast.nodes(stmtIdx).right
+    Dim lhsNode As Integer = ps.ast.nodes(stmtIdx).left
+    Dim rhsFloatKind As Integer = MIRInferExprFloatKind(ps, rhsNode)
+    Dim compoundOp As String
+    If MIRCompoundAssignOpcode(opText, IIf(MIRTypeNameIsFloat64Family(elemType) <> 0 Or rhsFloatKind <> MIR_UXF_UNKNOWN, 1, 0), elemType, UXBExprIsU64(ps, rhsNode), compoundOp) = 0 Then
+        errText = "mir: unsupported assign op " & opText
+        Return 0
+    End If
+    Dim opResult As String = MIRNextTemp(tempSeed)
+    MIRAppendInstruction module, fnIdx, blkIdx, compoundOp, opResult, 2, curTemp, rhsName
+    MIRSetLastInstructionMetadata module, fnIdx, blkIdx, elemType
+    MIRSetCompoundFloatResultType ps, lhsNode, rhsNode, opText, module, fnIdx, blkIdx
+    valueOut = opResult
+    If MIRCanonicalTypeName(elemType) <> "STRING" Then
+        Dim typedResult As String = MIRNextTemp(tempSeed)
+        MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CAST, typedResult, 1, opResult
+        MIRSetLastInstructionMetadata module, fnIdx, blkIdx, elemType
+        valueOut = typedResult
+    End If
+    Return 1
+End Function
+
 Private Function MIRLowerTopLevelStmtAssignIncDec(ByRef ps As ParseState, ByVal stmtIdx As Integer, ByRef module As MIRModule, ByVal fnIdx As Integer, ByRef blkIdx As Integer, ByRef tempSeed As Integer, ByRef handledOut As Integer, ByRef errText As String) As Integer
     MIRSetCurrentSourceFromAstNode ps, stmtIdx
     handledOut = 1
@@ -1415,7 +1449,9 @@ Private Function MIRLowerTopLevelStmtAssignIncDec(ByRef ps As ParseState, ByVal 
 
         ' R2: inline TYPE field arrays (h.Names(i)) use a root-attached MIR
         ' storage slot so reads/writes do not fall back to a flat pseudo-name.
-        If opText = "=" And lhsKind = "CALL_EXPR" Then
+        Dim inlineOpDummy As String
+        Dim inlineOpOk As Integer = IIf(opText = "=" OrElse MIRCompoundAssignOpcode(opText, 0, "", 0, inlineOpDummy) <> 0, 1, 0)
+        If inlineOpOk <> 0 And lhsKind = "CALL_EXPR" Then
             Dim inlineRootName As String, inlineFieldName As String, inlineElemType As String
             Dim inlineElemOffset As Integer, inlineElemSize As Integer
             If MIRTryResolveInlineFieldArray(ps, st.left, inlineRootName, inlineFieldName, inlineElemType, inlineElemOffset, inlineElemSize) <> 0 Then
@@ -1424,7 +1460,9 @@ Private Function MIRLowerTopLevelStmtAssignIncDec(ByRef ps As ParseState, ByVal 
                 Dim inlineRootType As String, inlineLower As Integer, inlineCount As Integer
                 If MIRResolveFieldRootType(ps, st.left, inlineRootName, inlineRootType) = 0 Then inlineRootType = ""
                 MIRInlineFieldBounds ps, inlineRootType, inlineFieldName, inlineLower, inlineCount
-                MIRAppendInstruction module, fnIdx, blkIdx, "MIR_INLINE_FIELD_ARRAY_STORE", "", 9, inlineRootName, inlineIndexName, inlineFieldName, rhsName, inlineElemType, LTrim(Str(inlineElemOffset)), LTrim(Str(inlineElemSize)), LTrim(Str(inlineLower)), LTrim(Str(inlineCount))
+                Dim inlineStoreValue As String
+                If MIRInlineFieldCompoundValue(ps, stmtIdx, opText, rhsName, inlineRootName, inlineIndexName, inlineFieldName, inlineElemType, inlineElemOffset, inlineElemSize, inlineLower, inlineCount, module, fnIdx, blkIdx, tempSeed, inlineStoreValue, errText) = 0 Then Return 0
+                MIRAppendInstruction module, fnIdx, blkIdx, "MIR_INLINE_FIELD_ARRAY_STORE", "", 9, inlineRootName, inlineIndexName, inlineFieldName, inlineStoreValue, inlineElemType, LTrim(Str(inlineElemOffset)), LTrim(Str(inlineElemSize)), LTrim(Str(inlineLower)), LTrim(Str(inlineCount))
                 MIRSetLastInstructionMetadata module, fnIdx, blkIdx, inlineElemType
                 Return 1
             End If
@@ -1434,11 +1472,11 @@ Private Function MIRLowerTopLevelStmtAssignIncDec(ByRef ps As ParseState, ByVal 
         ' (`p.vals(0).x = v`). The resolver returns the member offset within
         ' the outer element and its element stride, so this stays on the same
         ' canonical opcode path as scalar inline arrays.
-        If opText = "=" And lhsKind = "FIELD_EXPR" Then
+        If inlineOpOk <> 0 And lhsKind = "FIELD_EXPR" Then
             Dim nestedStoreRoot As String, nestedStoreField As String, nestedStoreType As String
             Dim nestedStoreOffset As Integer, nestedStoreStride As Integer
             If MIRTryResolveInlineFieldArray(ps, st.left, nestedStoreRoot, nestedStoreField, nestedStoreType, nestedStoreOffset, nestedStoreStride) <> 0 Then
-                Dim nestedStoreCall As Integer = ps.ast.nodes(st.left).left
+                Dim nestedStoreCall As Integer = MIRInlineFieldChainCall(ps, st.left)
                 Dim nestedStoreIndex As String
                 If MIRInlineFieldStaticIndex(ps, nestedStoreCall, nestedStoreRoot, nestedStoreField, nestedStoreIndex) = 0 Then
                     If MIRLowerExprNode(ps, MIRChildAt(ps, nestedStoreCall, 0), module, fnIdx, blkIdx, tempSeed, nestedStoreIndex, errText) = 0 Then Return 0
@@ -1446,7 +1484,9 @@ Private Function MIRLowerTopLevelStmtAssignIncDec(ByRef ps As ParseState, ByVal 
                 Dim nestedStoreRootType As String, nestedStoreLower As Integer, nestedStoreCount As Integer
                 If MIRResolveFieldRootType(ps, st.left, nestedStoreRoot, nestedStoreRootType) = 0 Then nestedStoreRootType = ""
                 MIRInlineFieldBounds ps, nestedStoreRootType, nestedStoreField, nestedStoreLower, nestedStoreCount
-                MIRAppendInstruction module, fnIdx, blkIdx, "MIR_INLINE_FIELD_ARRAY_STORE", "", 9, nestedStoreRoot, nestedStoreIndex, nestedStoreField, rhsName, nestedStoreType, LTrim(Str(nestedStoreOffset)), LTrim(Str(nestedStoreStride)), LTrim(Str(nestedStoreLower)), LTrim(Str(nestedStoreCount))
+                Dim nestedStoreValue As String
+                If MIRInlineFieldCompoundValue(ps, stmtIdx, opText, rhsName, nestedStoreRoot, nestedStoreIndex, nestedStoreField, nestedStoreType, nestedStoreOffset, nestedStoreStride, nestedStoreLower, nestedStoreCount, module, fnIdx, blkIdx, tempSeed, nestedStoreValue, errText) = 0 Then Return 0
+                MIRAppendInstruction module, fnIdx, blkIdx, "MIR_INLINE_FIELD_ARRAY_STORE", "", 9, nestedStoreRoot, nestedStoreIndex, nestedStoreField, nestedStoreValue, nestedStoreType, LTrim(Str(nestedStoreOffset)), LTrim(Str(nestedStoreStride)), LTrim(Str(nestedStoreLower)), LTrim(Str(nestedStoreCount))
                 MIRSetLastInstructionMetadata module, fnIdx, blkIdx, nestedStoreType
                 Return 1
             End If
@@ -1563,6 +1603,22 @@ Private Function MIRLowerTopLevelStmtAssignIncDec(ByRef ps As ParseState, ByVal 
 
         If lhsKind = "IDENT" Then
             assignTarget = MIRNormalizeTaskResultAlias(module, fnIdx, ps.ast.nodes(st.left).value)
+            ' S-814: an undeclared target typed by DEF* keeps that type from its first store on (the
+            ' interpreters fix a variable's type at its first store; it used to be the right-hand side's).
+            Dim defDeclaredType As String, defImplicitType As String
+            If MIRFindNearestDeclaredTypeOrConst(ps, st.left, assignTarget, defDeclaredType) = 0 AndAlso _
+               MIRDefTypeForImplicitName(ps, assignTarget, stmtIdx, defImplicitType) <> 0 Then
+                Dim defIsGlobal As Integer = 0
+                Dim defGi As Integer
+                For defGi = 0 To module.globalVarCount - 1
+                    If UCase(Trim(module.globalVars(defGi))) = UCase(Trim(assignTarget)) Then defIsGlobal = 1: Exit For
+                Next defGi
+                If fnIdx = 0 Then
+                    If MIRRegisterGlobal(module, assignTarget, defImplicitType, 0) = 0 Then errText = "mir: DEF* implicit global could not be registered": Return 0
+                ElseIf defIsGlobal = 0 Then
+                    MIRAppendFunctionLocal module, fnIdx, assignTarget, defImplicitType
+                End If
+            End If
         ElseIf lhsKind = "FIELD_EXPR" Then
             If MIRBuildFieldPath(ps, st.left, assignTarget, errText) = 0 Then Return 0
             If MIRNormalizeFieldPathForAccess(ps, st.left, assignTarget, 1, errText) = 0 Then Return 0

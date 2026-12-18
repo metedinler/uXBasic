@@ -1,4 +1,5 @@
 #include once "parser_namespace_vars.fbs"
+#include once "../../semantic/ast_name_index.fbs"
 Private Function IsProgramStructureDeclKind(ByRef kindText As String) As Integer
     Select Case UCase(kindText)
     Case "MAIN_STMT", "NAMESPACE_STMT", "MODULE_STMT", "USING_STMT", "ALIAS_STMT"
@@ -928,10 +929,23 @@ Private Function UXBParserConstVisibleForNode(ByRef ps As ParseState, ByVal node
     If wanted = "" Then Return 0
 
     Dim targetOwner As Integer = UXBParserConstScopeOwner(ps, nodeIdx)
-    Dim i As Integer
-    For i = 0 To ps.ast.count - 1
-        If UCase(Trim(ps.ast.nodes(i).kind)) <> "CONST_DECL" Then Continue For
-        If UCase(Trim(ps.ast.nodes(i).value)) <> wanted Then Continue For
+    ' S-766: adaylar ad dizininin sabit grubundan (1) gelir, bastan sona -- eski tam taramayla ayni sira ve
+    ' ayni tur/ad denetimi; dizin kullanilamazsa eski tarama.
+    Dim useIndex As Integer = UXBAstNameIndexEnsure(ps)
+    Dim e As Integer = -1
+    If useIndex <> 0 Then e = UXBAstNameIndexFirst(1, wanted)
+    Dim i As Integer = -1
+    Do
+        If useIndex <> 0 Then
+            If e = -1 Then Exit Do
+            i = UXBAstNameIndexNode(e)
+            e = UXBAstNameIndexNext(e)
+        Else
+            i += 1
+            If i >= ps.ast.count Then Exit Do
+        End If
+        If UCase(Trim(ps.ast.nodes(i).kind)) <> "CONST_DECL" Then Continue Do
+        If UCase(Trim(ps.ast.nodes(i).value)) <> wanted Then Continue Do
 
         Dim constOwner As Integer = UXBParserConstScopeOwner(ps, i)
         If constOwner = targetOwner Then Return 1
@@ -958,7 +972,7 @@ Private Function UXBParserConstVisibleForNode(ByRef ps As ParseState, ByVal node
             Loop
             If shadowed = 0 And walkOwner = constOwner Then Return 1
         End If
-    Next i
+    Loop
     Return 0
 End Function
 
@@ -980,6 +994,27 @@ Private Function UXBParserFindRoutineForCall(ByRef ps As ParseState, ByRef callN
     If wanted = "" Or InStr(wanted, ".") > 0 Then Return -1
 
     Dim i As Integer
+    If UXBAstNameIndexEnsure(ps) <> 0 Then
+        ' S-766: SUB (grup 6) ve FUNCTION (grup 3) adaylarindan kosulu saglayan en kucuk dugum = eski taramanin
+        ' ilk eslesmesi.
+        Dim best As Integer = -1
+        Dim grp As Integer
+        For grp = 0 To 1
+            Dim e As Integer = UXBAstNameIndexFirst(IIf(grp = 0, 6, 3), wanted)
+            Do While e <> -1
+                i = UXBAstNameIndexNode(e)
+                e = UXBAstNameIndexNext(e)
+                Select Case UCase(Trim(ps.ast.nodes(i).kind))
+                Case "SUB_STMT", "FUNCTION_STMT", "DECLARE_SUB_STMT", "DECLARE_FUNCTION_STMT"
+                    If UCase(Trim(ps.ast.nodes(i).value)) = wanted Then
+                        If best = -1 OrElse i < best Then best = i
+                        Exit Do
+                    End If
+                End Select
+            Loop
+        Next grp
+        Return best
+    End If
     For i = 0 To ps.ast.count - 1
         Select Case UCase(Trim(ps.ast.nodes(i).kind))
         Case "SUB_STMT", "FUNCTION_STMT", "DECLARE_SUB_STMT", "DECLARE_FUNCTION_STMT"
@@ -1062,6 +1097,7 @@ Private Function ValidateConstWritesSemanticsNode(ByRef ps As ParseState, ByVal 
 End Function
 
 Private Function ValidateConstWritesSemantics(ByRef ps As ParseState) As Integer
+    gUxbAstEpoch += 1   ' S-766: onceki dogrulamalarin olasi yeniden adlandirmalarina karsi ad dizini taze kurulur
     If ps.rootNode = -1 Then Return 1
     Return ValidateConstWritesSemanticsNode(ps, ps.rootNode)
 End Function
@@ -1347,6 +1383,22 @@ Function ParseProgram(ByRef ps As ParseState) As Integer
         Return 0
     End If
 
+    ' S-808 (Mete 2026-12-17): buyuk tamsayi tipinin yuzey adi yalniz BIGI'dir. Uzun yazimlar
+    ' (BIGINT, BIGINTEGER, BIG_INTEGER) dile girmez; derleyicinin ic tip adi TYPE_BIGINT degismez.
+    ' Ad tip, donusum cagrisi ya da baska bir konumda olabilecegi icin denetim belirtec duzeyindedir;
+    ' metin sabitleri ve yorumlar belirtec turu yuzunden kapsam disidir.
+    Dim bigTi As Integer
+    For bigTi = 0 To ps.lx.tokens.count - 1
+        Dim bigTok As Token = TokenListAt(ps.lx.tokens, bigTi)
+        If bigTok.kind = "KEYWORD" OrElse bigTok.kind = "IDENT" Then
+            Dim bigUp As String = UCase(bigTok.lexeme)
+            If bigUp = "BIGINT" OrElse bigUp = "BIGINTEGER" OrElse bigUp = "BIG_INTEGER" Then
+                ps.lastError = bigUp & " kaldirildi; BIGI kullanin (S-808) [" & LTrim(Str(bigTok.lineNo)) & ":" & LTrim(Str(bigTok.colNo)) & "]"
+                Return 0
+            End If
+        End If
+    Next bigTi
+
     Dim rootTok As Token
     rootTok = CurToken(ps)
     ps.rootNode = ASTNewNode(ps.ast, "PROGRAM", "", "", rootTok.lineNo, rootTok.colNo, rootTok.sourceFile, rootTok.kind, rootTok.lexemeLength, rootTok.lexeme, rootTok.offset)
@@ -1462,6 +1514,7 @@ Function ParseProgram(ByRef ps As ParseState) As Integer
     ' S-162: NAMESPACE degiskenleri tek nitelikli depo adi (NS.NV) alir -- tum katmanlardan once.
     vres = NormalizeNamespaceVariables(ps)
     If vres = 0 Then Return 0
+    gUxbAstEpoch += 1   ' S-766: adlar degisti; ad dizini (ast_name_index.fbs) tur yerlesiminden once taze kurulur
 
     vres = BuildTypeLayoutTable(ps)
     ParserDiag ps, "[PDBG] BuildTypeLayoutTable result=" & Str(vres)
