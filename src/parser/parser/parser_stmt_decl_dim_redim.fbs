@@ -27,6 +27,10 @@ End Function
 Private Function ParseDeclaratorTypeRef(ByRef ps As ParseState, ByRef ownerLabel As String) As Integer
     Dim dtTok As Token
     dtTok = CurToken(ps)
+    Dim fnTypeName As String = ""
+    Dim fnTypeR As Integer = ParserTryParseFunctionType(ps, fnTypeName)
+    If fnTypeR = -1 Then Return -1
+    If fnTypeR = 1 Then Return MakeNodeFromToken(ps, "TYPE_REF", fnTypeName, "", dtTok)
     If ValidateTypeToken(ps, dtTok) = 0 Then
         If ps.lastError = "" Then ps.lastError = ownerLabel & ": type expected"
         Return -1
@@ -100,6 +104,23 @@ Function ParseDimDeclarator(ByRef ps As ParseState) As Integer
     Dim declNode As Integer
     declNode = MakeNodeFromToken(ps, "DIM_DECL", identTok.lexeme, "", identTok)
     If storageClass <> "" Then ps.ast.nodes(declNode).op = storageClass   ' DIM_DECL.op = depolama sinifi (ATOMIC)
+
+    ' S-813: `DIM f = FUNCTION(x AS I32) AS I32 ==> ifade` -- lambda degiskeni turunu lambdadan alir (AS yazilmaz).
+    ' DIM_DECL.op = "LAMBDA", tek cocuk INIT_EXPR(left = LAMBDA_EXPR); semantic_lambda.fbs bunu gizli FUNCTION'a acar.
+    If CurToken(ps).kind = "OP" AndAlso CurToken(ps).lexeme = "=" AndAlso LookToken(ps, 1).kind = "KEYWORD" AndAlso UCase(LookToken(ps, 1).lexeme) = "FUNCTION" Then
+        AdvanceTok ps
+        Dim lambdaExpr As Integer = ParseExpression(ps)
+        If lambdaExpr = -1 Then Return -1
+        If UCase(ps.ast.nodes(lambdaExpr).kind) <> "LAMBDA_EXPR" Then
+            ps.lastError = "DIM: lambda value expected after ="
+            Return -1
+        End If
+        Dim lambdaInit As Integer = ASTNewNode(ps.ast, "INIT_EXPR", "", "", identTok.lineNo, identTok.colNo)
+        ASTSetLeft ps.ast, lambdaInit, lambdaExpr
+        ASTAddChild ps.ast, declNode, lambdaInit
+        ps.ast.nodes(declNode).op = "LAMBDA"
+        Return declNode
+    End If
 
     Dim unallocatedDim As Integer = 0
     If MatchOp(ps, "(") Then

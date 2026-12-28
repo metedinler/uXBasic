@@ -756,3 +756,57 @@ Private Function MakeSyntheticNumber(ByRef ps As ParseState, ByRef numberText As
     End If
     Return ASTNewNode(ps.ast, ASTK_NUMBER, numberText, "", tk.lineNo, tk.colNo, tk.sourceFile, tk.kind, tk.lexemeLength, tk.lexeme, tk.offset)
 End Function
+
+' S-843: islev degeri turu `FUNCTION(I32, STRING) AS I32` (lambda degiskeni, parametre ve donus turu).
+' Kanonik ad "FUNCTION(I32,STRING) AS I32"; ic ice islev turleri ayni bicimde yazilir.
+' Donus: 1 tuketildi, 0 islev turu degil, -1 hata.
+Declare Function ParserTryParseFunctionType(ByRef ps As ParseState, ByRef nameOut As String) As Integer
+Private Function ParserTryParseFunctionType(ByRef ps As ParseState, ByRef nameOut As String) As Integer
+    Dim tk As Token = CurToken(ps)
+    If tk.kind <> "KEYWORD" OrElse UCase(tk.lexeme) <> "FUNCTION" Then Return 0
+    If LookToken(ps, 1).kind <> "OP" OrElse LookToken(ps, 1).lexeme <> "(" Then Return 0
+    AdvanceTok ps
+    AdvanceTok ps
+    Dim parts As String = ""
+    If MatchOp(ps, ")") = 0 Then
+        Do
+            Dim part As String = ""
+            Dim r As Integer = ParserTryParseFunctionType(ps, part)
+            If r = -1 Then Return -1
+            If r = 0 Then
+                Dim pt As Token = CurToken(ps)
+                If ValidateTypeToken(ps, pt) = 0 Then
+                    If ps.lastError = "" Then ps.lastError = "FUNCTION type: parameter type expected"
+                    Return -1
+                End If
+                part = CanonicalTypeNameForParser(pt.lexeme)
+                AdvanceTok ps
+            End If
+            If parts <> "" Then parts &= ","
+            parts &= part
+            If MatchOp(ps, ",") = 0 Then Exit Do
+        Loop
+        If MatchOp(ps, ")") = 0 Then
+            ps.lastError = "FUNCTION type: missing )"
+            Return -1
+        End If
+    End If
+    If MatchKeyword(ps, "AS") = 0 Then
+        ps.lastError = "FUNCTION type: AS <result type> expected"
+        Return -1
+    End If
+    Dim ret As String = ""
+    Dim rr As Integer = ParserTryParseFunctionType(ps, ret)
+    If rr = -1 Then Return -1
+    If rr = 0 Then
+        Dim rt As Token = CurToken(ps)
+        If ValidateTypeToken(ps, rt) = 0 Then
+            If ps.lastError = "" Then ps.lastError = "FUNCTION type: result type expected"
+            Return -1
+        End If
+        ret = CanonicalTypeNameForParser(rt.lexeme)
+        AdvanceTok ps
+    End If
+    nameOut = "FUNCTION(" & parts & ") AS " & ret
+    Return 1
+End Function

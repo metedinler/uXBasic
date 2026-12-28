@@ -1,6 +1,7 @@
 #include once "../../common/uxb_parse_family.fbs"
 Declare Function ParseExpression(ByRef ps As ParseState) As Integer
 Declare Function ParsePrimary(ByRef ps As ParseState) As Integer
+Declare Function ParseParamList(ByRef ps As ParseState, ByVal ownerNode As Integer) As Integer
 
 Private Function IsKeywordOp(ByRef tk As Token, ByRef opText As String) As Integer
     Return tk.kind = "KEYWORD" And UCase(tk.lexeme) = UCase(opText)
@@ -403,6 +404,45 @@ End Function
 Private Function ParsePrimary(ByRef ps As ParseState) As Integer
     Dim tk As Token
     tk = CurToken(ps)
+
+    ' S-813 / D30-24 / BSS 7: lambda `FUNCTION(x AS I32) [AS T] ==> ifade`. Dugum LAMBDA_EXPR: cocuklar PARAM'lar,
+    ' .right govde ifadesi, .typeName istege bagli donus turu. Govde olusturulurken calismaz.
+    If tk.kind = "KEYWORD" AndAlso UCase(tk.lexeme) = "FUNCTION" AndAlso LookToken(ps, 1).kind = "OP" AndAlso LookToken(ps, 1).lexeme = "(" Then
+        AdvanceTok ps
+        Dim lambdaNode As Integer = MakeNodeFromToken(ps, "LAMBDA_EXPR", "", "==>", tk)
+        If lambdaNode = -1 Then Return -1
+        If ParseParamList(ps, lambdaNode) = 0 Then Return -1
+        If IsKw(ps, "AS") Then
+            AdvanceTok ps
+            Dim lamFnRet As String = ""
+            Dim lamFnR As Integer = ParserTryParseFunctionType(ps, lamFnRet)
+            If lamFnR = -1 Then Return -1
+            If lamFnR = 1 Then
+                ps.ast.nodes(lambdaNode).typeName = lamFnRet
+            Else
+            Dim retTok As Token = CurToken(ps)
+            If retTok.kind <> "KEYWORD" And retTok.kind <> "IDENT" Then
+                ps.lastError = "lambda: return type expected after AS"
+                Return -1
+            End If
+            ps.ast.nodes(lambdaNode).typeName = UCase(retTok.lexeme)
+            AdvanceTok ps
+            End If
+        End If
+        Dim arrowTok As Token = CurToken(ps)
+        If arrowTok.kind = "OP" AndAlso arrowTok.lexeme = "=" AndAlso LookToken(ps, 1).kind = "OP" AndAlso LookToken(ps, 1).lexeme = ">" Then
+            ps.lastError = "UXB_LAMBDA_ARROW: lambda arrow is written ==> (S-813), not =>"
+            Return -1
+        End If
+        If MatchOp(ps, "==>") = 0 Then
+            ps.lastError = "UXB_LAMBDA_ARROW: lambda needs ==> before its body"
+            Return -1
+        End If
+        Dim lambdaBody As Integer = ParseExpression(ps)
+        If lambdaBody = -1 Then Return -1
+        ASTSetRight ps.ast, lambdaNode, lambdaBody
+        Return lambdaNode
+    End If
 
     ' R2-A3: first collection-literal vertical slice. Keep [] as a CALL_EXPR
     ' marker so existing AST child traversal and LIST_NEW/LISTADD providers are reused.

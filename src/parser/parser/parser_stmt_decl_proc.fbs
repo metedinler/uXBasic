@@ -231,6 +231,14 @@ Private Function ParseParamDeclarator(ByRef ps As ParseState) As Integer
     End If
 
     If MatchKeyword(ps, "AS") Then
+        Dim pfnName As String = ""
+        Dim pfnR As Integer = ParserTryParseFunctionType(ps, pfnName)
+        If pfnR = -1 Then Return -1
+        If pfnR = 1 Then
+            Dim pfnNode As Integer = MakeNodeFromToken(ps, "TYPE_REF", pfnName, "", identTok)
+            ASTAddChild ps.ast, paramNode, pfnNode
+            ps.ast.nodes(paramNode).typeName = pfnName
+        Else
         Dim typeTok As Token
         typeTok = CurToken(ps)
         If ValidateTypeToken(ps, typeTok) = 0 Then
@@ -259,6 +267,7 @@ Private Function ParseParamDeclarator(ByRef ps As ParseState) As Integer
         If ParserTryParseOptionResultOf(ps, typeNode, canonicalParamType, "parameter") = 0 Then Return -1
         ASTAddChild ps.ast, paramNode, typeNode
         ps.ast.nodes(paramNode).typeName = canonicalParamType
+        End If
     End If
 
     ' S-561: `b AS I32 = 10` -- a default value. The expression is kept under a PARAM_DEFAULT child
@@ -582,6 +591,12 @@ Function ParseFunctionStmt(ByRef ps As ParseState, ByRef firstTok As Token) As I
         Return -1
     End If
 
+    Dim rfnName As String = ""
+    Dim rfnR As Integer = ParserTryParseFunctionType(ps, rfnName)
+    If rfnR = -1 Then Return -1
+    If rfnR = 1 Then
+        ASTAddChild ps.ast, fnNode, MakeNodeFromToken(ps, "RETURN_TYPE", rfnName, "", CurToken(ps))
+    Else
     Dim retTok As Token
     retTok = CurToken(ps)
     If ValidateTypeToken(ps, retTok) = 0 Then
@@ -598,7 +613,7 @@ Function ParseFunctionStmt(ByRef ps As ParseState, ByRef firstTok As Token) As I
     If ParserTryParseTaskOf(ps, retNode, canonicalRetType, "FUNCTION") = 0 Then Return -1
     If ParserTryParseOptionResultOf(ps, retNode, canonicalRetType, "FUNCTION") = 0 Then Return -1
     ASTAddChild ps.ast, fnNode, retNode
-
+    End If
     If ParseRoutineContractClauses(ps, fnNode) = 0 Then Return -1
     SkipSeparators ps
     Do While CurToken(ps).kind <> "EOF"
