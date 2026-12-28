@@ -76,13 +76,18 @@ Function MIRLowerChainExpr(ByRef ps As ParseState, ByVal callNodeIdx As Integer,
         If MIRTryInferExprTypeName(ps, sourceNode, sourceType) = 0 Then errText = "mir: CHAIN source type could not be inferred": Return 0
         sourceType = UCase(Trim(sourceType))
         If Left(sourceType, 5) = "TYPE_" Then sourceType = Mid(sourceType, 6)
-        If sourceType <> "LIST" Then errText = "mir: CHAIN currently requires LIST sources; got " & sourceType: Return 0
+        ' S-842: LIST OF <tur> da kabul edilir; okunan elemana eleman turu etiketi verilir (WASM metin/sayi yolu bunu okur).
+        If Left(sourceType, 4) <> "LIST" Then errText = "mir: CHAIN currently requires LIST sources; got " & sourceType: Return 0
+        Dim chainElem As String = ""
+        If Left(sourceType, 8) = "LIST OF " Then chainElem = Trim(Mid(sourceType, 9))
         Dim sourceHandle As String
         If MIRLowerExprNode(ps, sourceNode, module, fnIdx, blkIdx, tempSeed, sourceHandle, errText) = 0 Then Return 0
         Dim sourceLen As String = MIRNextTemp(tempSeed)
         MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, sourceLen, 2, "LISTLEN", sourceHandle
+        MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "I32"
         Dim sourceIndex As String = MIRNextTemp(tempSeed)
         MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_LOAD_CONST, sourceIndex, 1, "0"
+        MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "I32"
         Dim checkBlock As Integer = MIRAllocBlock(module, fnIdx)
         Dim bodyBlock As Integer = MIRAllocBlock(module, fnIdx)
         Dim doneBlock As Integer = MIRAllocBlock(module, fnIdx)
@@ -93,6 +98,7 @@ Function MIRLowerChainExpr(ByRef ps As ParseState, ByVal callNodeIdx As Integer,
         MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_JZ, "", 2, cmp, LTrim(Str(doneBlock))
         Dim item As String = MIRNextTemp(tempSeed)
         MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, item, 3, "LISTGET", sourceHandle, sourceIndex
+        If chainElem <> "" Then MIRSetLastInstructionMetadata module, fnIdx, blkIdx, chainElem
         Dim addResult As String = MIRNextTemp(tempSeed)
         MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, addResult, 3, "LISTADD", chainHandle, item
         MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_JMP, "", 1, LTrim(Str(bodyBlock))
@@ -101,6 +107,7 @@ Function MIRLowerChainExpr(ByRef ps As ParseState, ByVal callNodeIdx As Integer,
         MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_LOAD_CONST, one, 1, "1"
         Dim inc As String = MIRNextTemp(tempSeed)
         MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_ADD, inc, 2, sourceIndex, one
+        MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "I32"
         MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_STORE_VAR, sourceIndex, 1, inc
         MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_JMP, "", 1, LTrim(Str(checkBlock))
         blkIdx = doneBlock
