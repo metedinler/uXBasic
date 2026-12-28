@@ -10844,8 +10844,11 @@ R2 kodu H: yetkili sağlayıcı varsa gerçek işlev, yoksa açık ret. Bugün a
 **Düzeltme:** dört dosya + çalışma zamanı `build/runtime/claude_s834`, aday `uxb_claude_a17e`. Testler `tests/kv_kapanis/r2v5_us_negatif`, olumsuz `r2v5_us_sifir_taban` (MIR/x64/JS/WASM).
 
 ## S-835 — I32 sınırını aşan `**` sonucu: MIR/JS 64 bit, x64/WASM 32 bit
-**Bulundu:** 2026-12-19 (Claude, S-834 sınamasında) · **Durum:** `ACIK`
+**Bulundu:** 2026-12-19 (Claude, S-834 sınamasında) · **Durum:** `YAPILDI` (2026-12-28, aday `uxb_claude_a18b`)
 `DIM a AS I32 = 3 : DIM b AS I32 = 39 : PRINT a ** b` → MIR/JS `4052555153018976267`, x64/WASM `-1201670133`. Aynı programda `2147483647 + 1` ve `65536 * 65536` dört motorda 64 bit sonuç verir; yalnız `**` kesiliyor. WASM'da neden tamsayı host çağrısının (hostCall4) 32 bit ABI'si; x64'te üs sonucunun saklanma genişliği. Tip kuralı (`type_infer_expr.fbs`) `**`'yi `*` gibi I32 sayar. Çözüm `**`'yi `*` ile aynı genişlikte taşımak (WASM için 64 bit host yolu) ya da R2 D-025 I32 modüler kuralını dört motorda birlikte uygulamak.
+**Ölçüm (2026-12-28):** sorun yalnız `**` değildi: I32 değişkenlerle `m*2`, `m+m` de MIR/JS'de 64 bit, x64/WASM'da 32 bit sarıyordu.
+**Karar:** R2 v5 §5 ve D-025 (`normal sabit tamsayı aritmetiği modüler`, Birleşik Sözleşme §13 WRAP varsayılanı) → I32/U32 sonuç kendi genişliğine sarar; x64/WASM zaten böyleydi.
+**Düzeltme:** `mir_interp_arith.fbs` `UXBMIRInterpIntResult` I32/U32 sonucu sarar, MIR_POW tamsayı sonucu bu yoldan geçer; JS `js_stmt_emit.fbs` `UXBJsWrapIfU32` I32 dalı (MUL `Math.imul`, ADD/SUB/NEG `|0`, POW) + U32 POW, POW tamsayı yolu bunu kullanır; `ux_runtime_core.js` `powWrap` (kare-çarp, her adımda sarar; negatif üs S-834 kuralı). I64 sonuç değişmedi (`e ** 39` = 4052555153018976267). Test `tests/kv_kapanis/s835_i32_moduler_aritmetik` (4 motor).
 
 ## S-836 — R2 v5 işleç yüzeyi: `.>`/`<.`, `NOT` = `!`, öncelik tablosu, Logic16 sadeleştirmesi
 **Bulundu:** 2026-12-19 (Mete'nin son tasarım belgesi `uXBasic_R2_v5_Kaynak_ve_Karar_Denetimi_20261219.md` ve v5 §25) · **Durum:** `KISMEN`

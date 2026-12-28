@@ -822,8 +822,19 @@ Private Function UXBJsWrapIfU32(ByRef ins As MIRIRInstruction, ByRef op As Strin
     Dim t As String
     t = UCase(Trim(ins.resultType))
     If Left(t, 5) = "TYPE_" Then t = Mid(t, 6)
+    ' S-835 (R2 v5 5, D-025): I32 sonuc da moduler sarar (x64/WASM ile ayni); POW her iki genislikte kare-carp ile.
+    If t = "I32" Or t = "INTEGER" Or t = "INT" Or t = "LONG" Then
+        Select Case op
+        Case "MUL": Return "Math.imul(Number(" & lhs & "), Number(" & rhs & "))"
+        Case "POW": Return "ux.powWrap(" & lhs & ", " & rhs & ", 32, 0)"
+        Case "ADD", "SUB", "NEG": Return "((" & exprText & ") | 0)"
+        End Select
+        Return exprText
+    End If
     If t <> "U32" Then Return exprText
     Select Case op
+    Case "POW"
+        Return "ux.powWrap(" & lhs & ", " & rhs & ", 32, 1)"
     Case "MUL"
         Return "(Math.imul(Number(" & lhs & "), Number(" & rhs & ")) >>> 0)"
     Case "ADD", "SUB", "SHL", "AND", "OR", "XOR", "NEG", "NOT", "NAND", "NOR", "XNOR", "IMP", "CIMP", "NIMP", "NCIMP", "NOTA", "NOTB", "ROL", "ROR"
@@ -1123,7 +1134,13 @@ Public Function UXBJsEmitInstruction(ByRef ins As MIRIRInstruction, ByRef outTex
                 outText &= "      " & UXBJsAssignTarget(ins.result) & " = " & UXBJsBinaryExpression(op, lhs, rhs) & ";" & Chr(10)
             Else
                 ' S-834: tamsayi sonuc tamsayi us kuralindan gecer (Math.pow 2 ** -1 = 0.5 verirdi).
-                outText &= "      " & UXBJsAssignTarget(ins.result) & " = ux.pow64(" & UXBJsOperand(ins.operands(0)) & ", " & UXBJsOperand(ins.operands(1)) & ");" & Chr(10)
+                ' S-835: I32/U32 sonuc moduler (UXBJsWrapIfU32 POW dali ux.powWrap verir).
+                Dim powNarrow As String = UXBJsWrapIfU32(ins, op, UXBJsOperand(ins.operands(0)), UXBJsOperand(ins.operands(1)), "")
+                If powNarrow <> "" Then
+                    outText &= "      " & UXBJsAssignTarget(ins.result) & " = " & powNarrow & ";" & Chr(10)
+                Else
+                    outText &= "      " & UXBJsAssignTarget(ins.result) & " = ux.pow64(" & UXBJsOperand(ins.operands(0)) & ", " & UXBJsOperand(ins.operands(1)) & ");" & Chr(10)
+                End If
             End If
         End If
 

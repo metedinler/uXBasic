@@ -1,5 +1,5 @@
 #ifndef UXB_JS_RUNTIME_EMBEDDED_GENERATED_FBS
-' uxb-embed: source=runtime/js/common/ux_runtime_core.js source-sha256=86b1238b45881a6340e4420df9580bd6efae0af043c46fe487de3686d86e3065 body-sha256=243f5a7337e1601e9683232556acb463eb0203604b4cade8cd0d1e512e50dc0e
+' uxb-embed: source=runtime/js/common/ux_runtime_core.js source-sha256=10c5eaf48680323dea3446bc04f3dac999b52727ac9e36792a9fbae23c88f454 body-sha256=afc6ddc1a3c60eb26e1c15a04d95e9cdcfdabd3e30500c2090710312ddd36bd8
 #define UXB_JS_RUNTIME_EMBEDDED_GENERATED_FBS
 
 ' GENERATED FILE. Source: runtime/js/common/ux_runtime_core.js
@@ -245,6 +245,21 @@ Function UXBJsEmbeddedRuntimeText() As String
     s &= "  // Bit islemleri BigInt uzerinde tanimlidir; sonuc hibrit bicime normalize edilir." & Chr(10)
     s &= "  const bit64 = (b, u) => wrapW(b, u);" & Chr(10)
     s &= "// R2 v5 §7: kind 0 SHL, 1 aritmetik SHR, 2 mantiksal SHR; eksi miktar yonu cevirir; 64 ve ustu: 0 / isaret dolgusu." & Chr(10)
+    s &= "// S-835: I32/U32 tamsayi ussu moduler (kare-carp, her adimda genislige sarar); negatif us kesilmis 1/(a^n)." & Chr(10)
+    s &= "const powWrap = (a, b, bits, uns) => {" & Chr(10)
+    s &= "  let e = Math.trunc(Number(b));" & Chr(10)
+    s &= "  const base = BigInt(Math.trunc(Number(a)));" & Chr(10)
+    s &= "  if (e < 0) {" & Chr(10)
+    s &= "    if (base === 0n) throw new Error(""UXB_DIV_ZERO: division by zero"");" & Chr(10)
+    s &= "    if (base === 1n) return 1;" & Chr(10)
+    s &= "    if (base === -1n) return (e % 2 === 0) ? 1 : -1;" & Chr(10)
+    s &= "    return 0;" & Chr(10)
+    s &= "  }" & Chr(10)
+    s &= "  const wrap = (x) => (uns ? BigInt.asUintN(bits, x) : BigInt.asIntN(bits, x));" & Chr(10)
+    s &= "  let r = 1n, m = wrap(base), k = BigInt(e);" & Chr(10)
+    s &= "  while (k > 0n) { if (k & 1n) r = wrap(r * m); m = wrap(m * m); k >>= 1n; }" & Chr(10)
+    s &= "  return Number(r);" & Chr(10)
+    s &= "};" & Chr(10)
     s &= "const shiftBig = (v, n, kind, uns) => {" & Chr(10)
     s &= "  let x = toBig(v), c = toBig(n);" & Chr(10)
     s &= "  if (c < 0n) { c = -c; kind = kind === 0 ? (uns ? 2 : 1) : 0; }" & Chr(10)
@@ -1598,6 +1613,7 @@ Function UXBJsEmbeddedRuntimeText() As String
     s &= "    set wasm(value) { uxb.wasm.instance = value; }," & Chr(10)
     s &= "    big: toBig," & Chr(10)
     s &= "  shiftBig," & Chr(10)
+    s &= "  powWrap," & Chr(10)
     s &= "    i64," & Chr(10)
     s &= "    u64," & Chr(10)
     s &= "    add64," & Chr(10)

@@ -9791,6 +9791,13 @@ pwsh -NoProfile -File tools/uxb_arac_bul.ps1 -DllTopla    # (2026-12-19) calisma
                                                           # UXB_NATIVE_RUNTIME_DIR gerekmez.
 # Aday derleme: tools\claude\uxb_build.ps1 -Name <ad> [-Tut 3]  basarili derlemeden sonra bin'de en yeni 3 uxb_claude_* kalir,
 #   gerisi kalici silinir (calisan aday, uxb.exe ve baska adli derleyiciler silinmez; -Tut 0 = ayiklama yok).
+# GitHub yedegi (2026-12-28): python tools\claude\uxb_yedek_github.py --kok <uxb> [--dal yedek/claude-yerel] [--taban <commit>]
+#   [--mesaj "..."] [--kuru] [--gonder]. Claude'un kendi yerel kolunu origin'e (metedinler/uXBasic) zorlamasiz yedekler.
+#   Asil dal/indeks/calisma dosyalari DEGISMEZ (gecici GIT_INDEX_FILE). Kokler: src runtime native tools tests xtestx include
+#   docs doc ai_koordinasyon i18n config examples libs manifests; .gitignore + disla kurali (tools/third_party, FreeBASIC-*,
+#   wabt, uxotcc_final_release/build, out/, ikili dosyalar, >20 MB). Gizli anahtar desenleri yedekte [GIZLI-SILINDI] olur.
+#   --taban verilmezse uzak dalin ucu taban olur (her yedek bir oncekinin ustune commit). --kuru: yalniz sayim ve tarama.
+#   Ornek: python tools\claude\uxb_yedek_github.py --kok . --gonder --mesaj "Back up after S-841"
 ```
 
 Arama sırası her araç için: ortam değişkeni, `uxb\tools\…`, bilinen kurulum klasörleri (Program Files, `%LOCALAPPDATA%\Programs`, `C:\msys64\mingw64` …), PATH. gcc/g++ yalnız `-dumpmachine` çıktısı `x86_64` ise kabul edilir; CodeBlocks MinGW, öteki 64 bit MinGW kurulumlarından önce gelir (native derlemenin bugüne kadar kullandığı araç).

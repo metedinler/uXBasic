@@ -236,6 +236,21 @@
   // Bit islemleri BigInt uzerinde tanimlidir; sonuc hibrit bicime normalize edilir.
   const bit64 = (b, u) => wrapW(b, u);
 // R2 v5 §7: kind 0 SHL, 1 aritmetik SHR, 2 mantiksal SHR; eksi miktar yonu cevirir; 64 ve ustu: 0 / isaret dolgusu.
+// S-835: I32/U32 tamsayi ussu moduler (kare-carp, her adimda genislige sarar); negatif us kesilmis 1/(a^n).
+const powWrap = (a, b, bits, uns) => {
+  let e = Math.trunc(Number(b));
+  const base = BigInt(Math.trunc(Number(a)));
+  if (e < 0) {
+    if (base === 0n) throw new Error("UXB_DIV_ZERO: division by zero");
+    if (base === 1n) return 1;
+    if (base === -1n) return (e % 2 === 0) ? 1 : -1;
+    return 0;
+  }
+  const wrap = (x) => (uns ? BigInt.asUintN(bits, x) : BigInt.asIntN(bits, x));
+  let r = 1n, m = wrap(base), k = BigInt(e);
+  while (k > 0n) { if (k & 1n) r = wrap(r * m); m = wrap(m * m); k >>= 1n; }
+  return Number(r);
+};
 const shiftBig = (v, n, kind, uns) => {
   let x = toBig(v), c = toBig(n);
   if (c < 0n) { c = -c; kind = kind === 0 ? (uns ? 2 : 1) : 0; }
@@ -1589,6 +1604,7 @@ const shiftBig = (v, n, kind, uns) => {
     set wasm(value) { uxb.wasm.instance = value; },
     big: toBig,
   shiftBig,
+  powWrap,
     i64,
     u64,
     add64,

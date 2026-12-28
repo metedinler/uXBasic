@@ -72,6 +72,13 @@ End Function
 
 Private Function UXBMIRInterpIntResult(ByRef ins As UXBMIRInstructionRecord, ByVal bits As LongInt) As UXBInterpValue
     If UXBMIRInterpResultIsU64(ins) <> 0 Then Return UXBInterpValueUInt(CULngInt(bits))
+    ' S-835 (R2 v5 5, D-025): normal tamsayi aritmetigi moduler; I32/U32 sonuc kendi genisligine sarar (x64/WASM ile ayni).
+    Dim narrowT As String = UCase(Trim(ins.resultType))
+    If Left(narrowT, 5) = "TYPE_" Then narrowT = Mid(narrowT, 6)
+    Select Case narrowT
+    Case "I32", "INTEGER", "INT", "LONG": Return UXBInterpValueInt(CLngInt(CLng(bits And &HFFFFFFFFLL)))
+    Case "U32", "UINTEGER", "UINT", "ULONG": Return UXBInterpValueInt(bits And &HFFFFFFFFLL)
+    End Select
     Return UXBInterpValueInt(bits)
 End Function
 
@@ -336,7 +343,9 @@ Function UXBMIRInterpExecArith(ByRef ins As UXBMIRInstructionRecord, ByRef ctx A
     Case "MIR_BNOT": Return UXBInterpValueInt(Not UXBMIRInterpAsInt(leftValue))
     Case "MIR_POW"
         If UXBMIRInterpNeedsFloat(leftValue, rightValue, op) <> 0 Then Return UXBMIRInterpFloatResult(ins, UXBMIRInterpAsDouble(leftValue) ^ UXBMIRInterpAsDouble(rightValue))
-        Return UXBMIRInterpIntegerPow(UXBMIRInterpAsInt(leftValue), UXBMIRInterpAsInt(rightValue))
+        Dim powValue As UXBInterpValue = UXBMIRInterpIntegerPow(UXBMIRInterpAsInt(leftValue), UXBMIRInterpAsInt(rightValue))
+        If powValue.kind = UXB_VAL_I64 Or powValue.kind = UXB_VAL_I32 Then Return UXBMIRInterpIntResult(ins, UXBMIRInterpAsInt(powValue))
+        Return powValue
     Case "MIR_NAND", "MIR_NOR", "MIR_XNOR", "MIR_IMP", "MIR_CIMP", "MIR_NIMP", "MIR_NCIMP", "MIR_IDA", "MIR_IDB", "MIR_NOTA", "MIR_NOTB"
         Return UXBMIRInterpLogic16Value(op, leftValue, rightValue)
     Case "MIR_SHL"
