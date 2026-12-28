@@ -1699,6 +1699,18 @@ Private Function MIRLowerExprNode(ByRef ps As ParseState, ByVal nodeIdx As Integ
 
         Dim t As String
         t = MIRNextTemp(tempSeed)
+        ' R2 v5: STRING ROL/ROR/SHL/SHR grafem birimli metin servisleri TEXTROL/TEXTROR/TEXTSHL/TEXTSHR(metin, miktar).
+        Select Case UCase(Trim(bop))
+        Case "ROL", "ROR", "SHL", "SHR"
+            Dim textShiftLeftType As String
+            If MIRTryInferExprTypeName(ps, n.left, textShiftLeftType) <> 0 AndAlso UXBStep3TypeIsString(MIRCanonicalTypeName(textShiftLeftType)) <> 0 Then
+                MIRSetCurrentSourceFromAstNode ps, nodeIdx
+                MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, t, 3, "TEXT" & UCase(Trim(bop)), lName, rName
+                MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "STRING"
+                valueNameOut = t
+                Return 1
+            End If
+        End Select
         MIRAppendInstruction module, fnIdx, blkIdx, bop, t, 2, lName, rName
         Dim binaryResultType As String
         ' The float-kind inference is the lowering-side source of truth for

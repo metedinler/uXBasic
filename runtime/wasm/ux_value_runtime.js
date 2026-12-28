@@ -439,6 +439,20 @@ const stringOp = (id, a, b) => {
       if (typeof Intl === 'undefined' || typeof Intl.Segmenter !== 'function') throw new Error('UXB_GRAPHEME_PROVIDER_MISSING: LEN(GRAPHEME) needs Intl.Segmenter');
       let n = 0; for (const _ of new Intl.Segmenter('und', { granularity: 'grapheme' }).segment(text(a))) n++; return n;
     }
+    // R2 v5: metin ROL(20)/ROR(21)/SHL(22)/SHR(23) grafem birimiyle; negatif miktar yonu cevirir; bosluk dolgusu.
+    case 20: case 21: case 22: case 23: {
+      if (typeof Intl === 'undefined' || typeof Intl.Segmenter !== 'function') throw new Error('UXB_GRAPHEME_PROVIDER_MISSING: text ROL/ROR/SHL/SHR needs Intl.Segmenter');
+      const g = Array.from(new Intl.Segmenter('und', { granularity: 'grapheme' }).segment(text(a)), (x) => x.segment);
+      let amt = Math.trunc(Number(b)); let kind = (id | 0) - 20;
+      if (amt < 0) { amt = -amt; kind = kind === 0 ? 1 : kind === 1 ? 0 : kind === 2 ? 3 : 2; }
+      const n = g.length; let out;
+      if (n === 0) out = '';
+      else if (kind === 0 || kind === 1) { let k = amt % n; if (kind === 1) k = (n - k) % n; out = g.slice(k).join('') + g.slice(0, k).join(''); }
+      else if (amt >= n) out = ' '.repeat(n);
+      else if (kind === 2) out = g.slice(amt).join('') + ' '.repeat(amt);
+      else out = ' '.repeat(amt) + g.slice(0, n - amt).join('');
+      return internText(out);
+    }
     case 99: throw new Error(text(a));
     default: throw new Error('UXB_WASM_STRING_OPERATION_UNBOUND:' + id);
   }

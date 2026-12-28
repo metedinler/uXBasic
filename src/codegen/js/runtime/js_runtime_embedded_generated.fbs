@@ -1,5 +1,5 @@
 #ifndef UXB_JS_RUNTIME_EMBEDDED_GENERATED_FBS
-' uxb-embed: source=runtime/js/common/ux_runtime_core.js source-sha256=10c5eaf48680323dea3446bc04f3dac999b52727ac9e36792a9fbae23c88f454 body-sha256=afc6ddc1a3c60eb26e1c15a04d95e9cdcfdabd3e30500c2090710312ddd36bd8
+' uxb-embed: source=runtime/js/common/ux_runtime_core.js source-sha256=2b443a65b9bb90166311d0eb830829e0a44e588f730d566415c4714b6ecc24fe body-sha256=34c70b351e46aa831232521496211deb10feb372ba30e585f40fa1fa45ccc311
 #define UXB_JS_RUNTIME_EMBEDDED_GENERATED_FBS
 
 ' GENERATED FILE. Source: runtime/js/common/ux_runtime_core.js
@@ -494,6 +494,24 @@ Function UXBJsEmbeddedRuntimeText() As String
     s &= "          let n = 0;" & Chr(10)
     s &= "          for (const _ of new Intl.Segmenter(""und"", { granularity: ""grapheme"" }).segment(String(a[0] ?? """"))) n++;" & Chr(10)
     s &= "          return n;" & Chr(10)
+    s &= "        }" & Chr(10)
+    s &= "        // R2 v5: metin ROL/ROR/SHL/SHR grafem birimiyle (0 ROL, 1 ROR, 2 SHL, 3 SHR); negatif miktar yonu cevirir; bosluk dolgusu." & Chr(10)
+    s &= "        case ""TEXTROL"": case ""TEXTROR"": case ""TEXTSHL"": case ""TEXTSHR"": {" & Chr(10)
+    s &= "          if (typeof Intl === ""undefined"" || typeof Intl.Segmenter !== ""function"") fail(""UXB_GRAPHEME_PROVIDER_MISSING"", ""text ROL/ROR/SHL/SHR needs Intl.Segmenter"");" & Chr(10)
+    s &= "          const g = Array.from(new Intl.Segmenter(""und"", { granularity: ""grapheme"" }).segment(String(a[0] ?? """")), (x) => x.segment);" & Chr(10)
+    s &= "          let amt = Math.trunc(Number(a[1] || 0));" & Chr(10)
+    s &= "          let kind = [""TEXTROL"", ""TEXTROR"", ""TEXTSHL"", ""TEXTSHR""].indexOf(op);" & Chr(10)
+    s &= "          if (amt < 0) { amt = -amt; kind = kind === 0 ? 1 : kind === 1 ? 0 : kind === 2 ? 3 : 2; }" & Chr(10)
+    s &= "          const n = g.length;" & Chr(10)
+    s &= "          if (n === 0) return """";" & Chr(10)
+    s &= "          if (kind === 0 || kind === 1) {" & Chr(10)
+    s &= "            let k = amt % n;" & Chr(10)
+    s &= "            if (kind === 1) k = (n - k) % n;" & Chr(10)
+    s &= "            return g.slice(k).join("""") + g.slice(0, k).join("""");" & Chr(10)
+    s &= "          }" & Chr(10)
+    s &= "          if (amt >= n) return "" "".repeat(n);" & Chr(10)
+    s &= "          if (kind === 2) return g.slice(amt).join("""") + "" "".repeat(amt);" & Chr(10)
+    s &= "          return "" "".repeat(amt) + g.slice(0, n - amt).join("""");" & Chr(10)
     s &= "        }" & Chr(10)
     s &= "        case ""CPLEN"": {" & Chr(10)
     s &= "          const cpSource = String(a[0] ?? """");" & Chr(10)

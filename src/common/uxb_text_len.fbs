@@ -68,11 +68,62 @@ Private Function UXBGraphemeProp(ByVal cp As LongInt) As Integer
 End Function
 
 ' UAX #29 genisletilmis grafem kumesi sayisi (GB3..GB999, GB9c ve GB11 dahil). Gecersiz UTF-8: -1.
+Declare Function UXBTextGraphemeSplit(ByRef textValue As String, starts() As Integer) As Integer
+
 Function UXBTextGraphemeCount(ByRef textValue As String) As Integer
+    Dim starts() As Integer
+    Return UXBTextGraphemeSplit(textValue, starts())
+End Function
+
+' R2 v5: metin ROL/ROR/SHL/SHR grafem birimiyle. kind 0 ROL, 1 ROR, 2 SHL, 3 SHR; negatif miktar yonu cevirir;
+' kaydirmada bosalan yerler U+0020 ile dolar; gecersiz UTF-8 errOut doldurur.
+Function UXBTextShiftGrapheme(ByRef textValue As String, ByVal amount As LongInt, ByVal kind As Integer, ByRef errOut As String) As String
+    errOut = ""
+    Dim starts() As Integer
+    Dim n As Integer = UXBTextGraphemeSplit(textValue, starts())
+    If n < 0 Then
+        errOut = "UXB_TEXT_INVALID_UTF8: text shift needs valid UTF-8"
+        Return ""
+    End If
+    If amount < 0 Then
+        amount = -amount
+        Select Case kind
+        Case 0: kind = 1
+        Case 1: kind = 0
+        Case 2: kind = 3
+        Case Else: kind = 2
+        End Select
+    End If
+    If n = 0 Then Return textValue
+    Dim totalLen As Integer = Len(textValue)
+    ' grafem k'nin bayt baslangici: starts(k) (0 tabanli k), k = n icin metin sonu
+    Dim k As LongInt
+    Select Case kind
+    Case 0, 1
+        k = amount Mod n
+        If kind = 1 Then k = (n - k) Mod n
+        If k = 0 Then Return textValue
+        Return Mid(textValue, starts(k)) & Left(textValue, starts(k) - 1)
+    Case 2
+        If amount >= n Then Return Space(n)
+        k = amount
+        Return Mid(textValue, starts(k)) & Space(k)
+    Case Else
+        If amount >= n Then Return Space(n)
+        k = amount
+        Return Space(k) & Left(textValue, starts(n - k) - 1)
+    End Select
+    Return textValue
+End Function
+
+' UAX #29 grafem kumesi sinirlari: starts(0..n-1) her kumenin 1 tabanli bayt baslangici; sonuc n, gecersiz UTF-8: -1.
+Function UXBTextGraphemeSplit(ByRef textValue As String, starts() As Integer) As Integer
     Dim i As Integer = 1, n As Integer = 0
+    ReDim starts(0 To Len(textValue))
     Dim prevProp As Integer = 0, riRun As Integer = 0, emojiState As Integer = 0, incbState As Integer = 0
     Do While i <= Len(textValue)
         Dim w As Integer, cp As LongInt
+        Dim clusterStart As Integer = i
         If UXBTextUtf8Decode(textValue, i, w, cp) = 0 Then Return -1
         i += w
         Dim cur As Integer = UXBGraphemeProp(cp)
@@ -104,7 +155,10 @@ Function UXBTextGraphemeCount(ByRef textValue As String) As Integer
                 brk = 0
             End If
         End If
-        If brk <> 0 Then n += 1
+        If brk <> 0 Then
+            starts(n) = clusterStart
+            n += 1
+        End If
         If cb = 6 Then
             If brk <> 0 Then riRun = 1 Else riRun += 1
         Else

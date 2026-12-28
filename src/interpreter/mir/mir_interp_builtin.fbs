@@ -91,6 +91,7 @@ Function UXBMIRInterpBuiltinOpcodeFromCall(ByRef ins As UXBMIRInstructionRecord)
     Case "CPLEN": Return "MIR_CPLEN"
     Case "CPCOUNT": Return "MIR_CPCOUNT"   ' S-807
     Case "GRAPHEMECOUNT": Return "MIR_GRAPHEMECOUNT"   ' R2 D-056/057
+    Case "TEXTROL", "TEXTROR", "TEXTSHL", "TEXTSHR": Return "MIR_" & UCase(Trim(ins.operands(0)))   ' R2 v5 metin ROL/ROR/SHL/SHR
     Case "ENVIRON": Return "MIR_ENVIRON"   ' S-779
     Case "ARGC": Return "MIR_ARGC"
     Case "ARGV": Return "MIR_ARGV"
@@ -255,6 +256,20 @@ Function UXBMIRInterpExecBuiltin(ByRef ins As UXBMIRInstructionRecord, ByRef ctx
         If cpLead < 224 Then Return UXBInterpValueInt(2)
         If cpLead < 240 Then Return UXBInterpValueInt(3)
         Return UXBInterpValueInt(4)
+    Case "MIR_TEXTROL", "MIR_TEXTROR", "MIR_TEXTSHL", "MIR_TEXTSHR"
+        ' R2 v5: grafem birimli metin dondurme/kaydirma
+        Dim tsErr As String
+        Dim tsText As String = UXBInterpValueToString(a)
+        Dim tsKind As Integer
+        Select Case op
+        Case "MIR_TEXTROL": tsKind = 0
+        Case "MIR_TEXTROR": tsKind = 1
+        Case "MIR_TEXTSHL": tsKind = 2
+        Case Else: tsKind = 3
+        End Select
+        Dim tsOut As String = UXBTextShiftGrapheme(tsText, UXBMIRBuiltinAsInt(b), tsKind, tsErr)
+        If tsErr <> "" Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, tsErr)
+        Return UXBInterpValueString(tsOut)
     Case "MIR_GRAPHEMECOUNT"
         ' R2 D-056/057: UAX #29 genisletilmis grafem kumesi sayisi (gecersiz UTF-8 hata)
         Dim gcText As String = UXBInterpValueToString(a)

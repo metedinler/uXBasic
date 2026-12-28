@@ -486,6 +486,24 @@ const shiftBig = (v, n, kind, uns) => {
           for (const _ of new Intl.Segmenter("und", { granularity: "grapheme" }).segment(String(a[0] ?? ""))) n++;
           return n;
         }
+        // R2 v5: metin ROL/ROR/SHL/SHR grafem birimiyle (0 ROL, 1 ROR, 2 SHL, 3 SHR); negatif miktar yonu cevirir; bosluk dolgusu.
+        case "TEXTROL": case "TEXTROR": case "TEXTSHL": case "TEXTSHR": {
+          if (typeof Intl === "undefined" || typeof Intl.Segmenter !== "function") fail("UXB_GRAPHEME_PROVIDER_MISSING", "text ROL/ROR/SHL/SHR needs Intl.Segmenter");
+          const g = Array.from(new Intl.Segmenter("und", { granularity: "grapheme" }).segment(String(a[0] ?? "")), (x) => x.segment);
+          let amt = Math.trunc(Number(a[1] || 0));
+          let kind = ["TEXTROL", "TEXTROR", "TEXTSHL", "TEXTSHR"].indexOf(op);
+          if (amt < 0) { amt = -amt; kind = kind === 0 ? 1 : kind === 1 ? 0 : kind === 2 ? 3 : 2; }
+          const n = g.length;
+          if (n === 0) return "";
+          if (kind === 0 || kind === 1) {
+            let k = amt % n;
+            if (kind === 1) k = (n - k) % n;
+            return g.slice(k).join("") + g.slice(0, k).join("");
+          }
+          if (amt >= n) return " ".repeat(n);
+          if (kind === 2) return g.slice(amt).join("") + " ".repeat(amt);
+          return " ".repeat(amt) + g.slice(0, n - amt).join("");
+        }
         case "CPLEN": {
           const cpSource = String(a[0] ?? "");
           const cpPos = Number(a[1] || 0);

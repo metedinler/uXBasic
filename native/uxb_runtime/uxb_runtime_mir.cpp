@@ -997,14 +997,16 @@ bool utf8_next(const std::string& s, size_t& i, uint32_t& cp) {
 }
 }  // namespace
 
-UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_grapheme_count(const char* value) {
-    const std::string s = text_or_empty(value);
+namespace {
+// UAX #29 kume sinirlari: starts her kumenin 0 tabanli bayt baslangici; gecersiz UTF-8: false.
+bool grapheme_split(const std::string& s, std::vector<size_t>& starts) {
     size_t i = 0;
     int64_t n = 0;
     int prev = 0, ri_run = 0, emoji = 0, incb = 0;
     while (i < s.size()) {
         uint32_t cp = 0;
-        if (!utf8_next(s, i, cp)) return __uxb_rt_runtime_error_exit("LEN(GRAPHEME) invalid UTF-8 text");
+        const size_t cluster_start = i;
+        if (!utf8_next(s, i, cp)) return false;
         const int cur = grapheme_prop(cp);
         const int cb = cur & 31, ci = cur & 192;
         bool brk = true;
@@ -1022,7 +1024,7 @@ UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_grapheme_count(const char* value) {
             else if (emoji == 2 && (cur & 32)) brk = false;
             else if (pb == 6 && cb == 6 && (ri_run % 2) == 1) brk = false;
         }
-        if (brk) ++n;
+        if (brk) { starts.push_back(cluster_start); ++n; }
         if (cb == 6) ri_run = brk ? 1 : ri_run + 1; else ri_run = 0;
         if (cur & 32) emoji = 1;
         else if (emoji == 1 && cb == 4) emoji = 1;
@@ -1034,7 +1036,14 @@ UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_grapheme_count(const char* value) {
         else incb = 0;
         prev = cur;
     }
-    return n;
+    return true;
+}
+}  // namespace
+
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_grapheme_count(const char* value) {
+    std::vector<size_t> starts;
+    if (!grapheme_split(text_or_empty(value), starts)) return __uxb_rt_runtime_error_exit("LEN(GRAPHEME) invalid UTF-8 text");
+    return static_cast<int64_t>(starts.size());
 }
 // S-737: VAL metnin BASIC sayi onekini okur. Eskiden strtod/strtoll kullaniliyordu: "&H1F" 0 cikiyor,
 // "0x1F" 31 cikiyor ("0x" BASIC sayisi degil), "1d2" 1 cikiyordu; AST/MIR yorumlayicilari (FreeBASIC Val)
@@ -1528,6 +1537,29 @@ UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_string(int64_t count, int64_t code)
     if (count > 65535) __uxb_rt_runtime_error_exit("STRING count too large");
     if (code < 0 || code > 255) __uxb_rt_runtime_error_exit("STRING char code range error");
     return hold_text(std::string(static_cast<std::size_t>(count), static_cast<char>(code)));
+}
+// R2 v5: metin ROL/ROR/SHL/SHR grafem birimiyle (kind 0 ROL, 1 ROR, 2 SHL, 3 SHR); negatif miktar yonu cevirir;
+// kaydirmada bosalan yerler U+0020; kural src/common/uxb_text_len.fbs UXBTextShiftGrapheme ile ayni.
+UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_text_shift(const char* value, int64_t amount, int64_t kind) {
+    const std::string s = text_or_empty(value);
+    std::vector<size_t> starts;
+    if (!grapheme_split(s, starts)) { __uxb_rt_runtime_error_exit("UXB_TEXT_INVALID_UTF8: text shift needs valid UTF-8"); return hold_text(std::string()); }
+    if (amount < 0) {
+        amount = -amount;
+        kind = (kind == 0) ? 1 : (kind == 1) ? 0 : (kind == 2) ? 3 : 2;
+    }
+    const int64_t n = static_cast<int64_t>(starts.size());
+    if (n == 0) return hold_text(s);
+    if (kind == 0 || kind == 1) {
+        int64_t k = amount % n;
+        if (kind == 1) k = (n - k) % n;
+        if (k == 0) return hold_text(s);
+        const size_t at = starts[static_cast<size_t>(k)];
+        return hold_text(s.substr(at) + s.substr(0, at));
+    }
+    if (amount >= n) return hold_text(std::string(static_cast<size_t>(n), ' '));
+    if (kind == 2) return hold_text(s.substr(starts[static_cast<size_t>(amount)]) + std::string(static_cast<size_t>(amount), ' '));
+    return hold_text(std::string(static_cast<size_t>(amount), ' ') + s.substr(0, starts[static_cast<size_t>(n - amount)]));
 }
 UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_string_text(int64_t count, const char* text) {
     const std::string snapshot = text_or_empty(text);

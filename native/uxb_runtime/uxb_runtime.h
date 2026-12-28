@@ -154,6 +154,7 @@ UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_str_release(const char** slot);
 UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_str_temp(const char* value);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_strlen(const char* value);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_grapheme_count(const char* value);
+UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_text_shift(const char* value, int64_t amount, int64_t kind);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_val_i64(const char* value);
 // S-179: the language's VAL() itself returns a Double; __uxb_rt_val_i64 truncates and is for other
 // integer-context callers only (e.g. an explicit VALINT once implemented).

@@ -10855,6 +10855,7 @@ R2 kodu H: yetkili sağlayıcı varsa gerçek işlev, yoksa açık ret. Bugün a
 Ölçüm (a17c): `ROL=`/`ROR=` zaten çalışıyordu (belgedeki lexer kopukluğu notu eskiydi). Eksikler: `.>`/`<.` yoktu; `NOT 12` = -13 (`!12` = 0); `-2**2` = 4 (B-031 -4 ister); `flags & 4 = 4` `flags & (4 = 4)` diye okunuyordu (v5 §25: `&` karşılaştırmadan sıkı); `NOT a = b` `(NOT a) = b` idi; CIMP/NIMP/NCIMP/IDA/IDB/NOTA/NOTB dildeydi.
 **Düzeltme (aday `uxb_claude_a17e`, ortak ayrıştırıcı):** `lexer_readers.fbs` `.>` `<.`; `parser_expr.fbs` ParseShift `.>`→ROL `<.`→ROR; NOT→`LNOT` (`!` ile aynı); yeni zincir kaydırma > `&` > `^` > `|` > karşılaştırma > `NOT`/`!` (ParseNotLevel) > AND…; `**` tekli işaretten sıkı (ParseUnary→ParsePower→ParsePostfix); yedi Logic16 adı açık hata + yerine yazılacak formül. Testler `tests/kv_kapanis/r2v5_*` (13 dosya, 4 motor).
 **Açık:** sözcük işleçlerinin (AND/OR/XOR/NAND/NOR/IMP) her zaman mantıksal olması ve `^` sembolünün ayrı bit XOR olması (v5 §8.2) davranış kırar; kullanım envanteri çıkarıldıktan sonra uygulanacak. XNOR→EQV ad değişikliği S-809 kararıyla çeliştiği için Mete'ye sorulacak. ZERO/ONE eşlemesi değiştirilmedi (belge "katma" diyor).
+**Ek (2026-12-28, aday `uxb_claude_a18d`, çalışma zamanı `claude_s841`):** metin `ROL`/`ROR`/`SHL`/`SHR` (v5 §4) YAPILDI. Grafem birimli (`"mete" ROR 1` = `emet`, `ROL 2` = `teme`, `SHL 1` = `"ete "`); kaydırmada boşluk (U+0020) dolgusu; negatif miktar yönü çevirir; miktar ≥ uzunluk = tümü boşluk; ondalık miktar `UXB_TEXT_SHIFT_COUNT` derleme hatası. Kod: `type_infer_expr.fbs` (STRING op tamsayı → STRING), `mir_lower_expr.fbs` (TEXTROL/TEXTROR/TEXTSHL/TEXTSHR çağrısı), ortak çekirdek `uxb_text_len.fbs` `UXBTextGraphemeSplit`/`UXBTextShiftGrapheme` (grafem sayacı da artık bu sınır bulucuyu kullanır), C++ `__uxb_rt_text_shift` + `grapheme_split`, JS/WASM `Intl.Segmenter` (sağlayıcı yoksa `UXB_GRAPHEME_PROVIDER_MISSING`). Testler `tests/kv_kapanis/r2v5_metin_dondur_kaydir`, `r2v5_metin_kaydir_ondalik_hata` (4 motor). LIST için ROL/ROR/SHL/SHR hâlâ açık.
 
 
 ## S-837 — `LEN(GRAPHEME, s)` kod noktası sayıyordu (R2 D-056/057 sessiz yerine koymayı yasaklar); koleksiyon literal boşlukları
@@ -10878,6 +10879,13 @@ R2 kodu H: yetkili sağlayıcı varsa gerçek işlev, yoksa açık ret. Bugün a
 **Bulundu:** 2026-12-19 (Claude, R2 v5 §6 / kaynak denetimi ROUND maddesi) · **Durum:** `YAPILDI`
 MIR/JS/WASM `1e+20`, x64 `-9.223372036854776e+18` (ROUND ailesinin hepsi: EVEN/AWAY/TRUNC/FLOOR/CEIL). Kök neden: `mir_x64_builtins.fbs` ROUND ondalık değeri `cvttsd2si` ile 64 bit tamsayıya çevirip yuvarlıyordu.
 **Düzeltme (aday `uxb_claude_a17o`):** `|x| >= 2^52` (zaten tam sayı) ve NaN tamsayı yoluna girmeden olduğu gibi saklanır (`round_big` etiketi). `type_builtin_registry.fbs` ROUND dönüşü I32 → F64 (ABS gibi sayısal yol; gerçek tip ROUND dalında girdiden gelir). Test `tests/kv_kapanis/s840_round_buyuk_sayi` (10 durum, dört motor); kv MIR/x64 244, JS 241, WASM 231, 0 düşüş.
+
+
+## S-841 — JS `CHR(n)` 128…255 için UTF-8 baytı değil UTF-16 karakteri üretir; bayt birleştirmesi diğer motorlardan ayrışır
+**Bulundu:** 2026-12-28 (Claude, metin ROL sınamasında) · **Durum:** `KARAR-BEKLIYOR`
+`DIM e AS STRING = "a" + CHR(204) + CHR(129) + "bc" : PRINT LEN(GRAPHEME, e)` → MIR/x64/WASM `4` (CC 81 baytları birlikte U+0301 birleşen vurgu olarak okunur), JS `5` (`String.fromCharCode(204)` = `Ì`, 129 ayrı bir denetim karakteri). Yerel motorlarda metin UTF-8 bayt dizisi, JS'de UTF-16 dizisi olduğu için `CHR` 128…255 farklı anlam taşır.
+**Kök neden:** `ux_runtime_core.js` `CHR` kod birimi üretir; JS metin modeli R2 D-056 (metin UTF-8) ile uzlaştırılmamış.
+**Karar gerekiyor:** `CHR(n)` 128…255 (a) tek bayt mı, (b) U+0080…U+00FF kod noktası mı? Öneri: R2 metni UTF-8 sayar, bu yüzden (b) taşınabilir anlamdır; bayt üretmek BUFFER/BYTEARRAY işidir.
 
 ## S-776 — PRINT'in ham bayt çıktısı motorlar arasında farklı: MIR satır sonu LF, native x64 gömülü LF'yi CRLF'ye ve CRLF'yi CR CR LF'ye çeviriyor
 **Bulundu:** 2026-12-12 (Claude, uxlogic Prolog çıktısında yalnız native'de fazladan boş satır) · **Durum:** `YAPILDI` (2026-12-12, aday `uxb_claude_a12u`; düzeltme satırı aşağıda) · Önceden de vardı (a12r; testler `\r`'yi atarak karşılaştırdığı için görünmüyordu).

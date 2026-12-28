@@ -401,6 +401,18 @@ Function MIRX64EmitBuiltinTwoArgResult(ByRef ins As MIRIRInstruction, ByRef cg A
     If MIRX64LoadOperandToReg(cg, ins.operands(2), "r10", errText) = 0 Then Return 0
 
     Select Case target
+    Case "TEXTROL", "TEXTROR", "TEXTSHL", "TEXTSHR"
+        ' R2 v5: metin ROL/ROR/SHL/SHR grafem birimiyle (C++ __uxb_rt_text_shift; MIR UXBTextShiftGrapheme ile ayni kural).
+        Dim textShiftKindCode As String
+        Select Case target
+        Case "TEXTROL": textShiftKindCode = "0"
+        Case "TEXTROR": textShiftKindCode = "1"
+        Case "TEXTSHL": textShiftKindCode = "2"
+        Case Else: textShiftKindCode = "3"
+        End Select
+        MIRX64Emit cg, "    mov r11, " & textShiftKindCode
+        MIRX64EmitRuntimeCall3Reg cg, "__uxb_rt_text_shift", "rax", "r10", "r11"
+        Return MIRX64StoreRegToVar(cg, "rax", ins.result, errText)
     Case "CPLEN"
         ' S-107: bytes of the UTF-8 code point that starts at 0-based byte offset r10 of the string at rax
         ' (inline, no runtime call): lead 0xxxxxxx / stray continuation -> 1, 110xxxxx -> 2, 1110xxxx -> 3, 11110xxx -> 4
@@ -463,6 +475,7 @@ Function MIRX64EmitBuiltinThreeArgResult(ByRef ins As MIRIRInstruction, ByRef cg
     Case "MID", "MID$"
         Return MIRX64EmitRuntimeStringMid(cg, "rax", "r10", "r11", ins.result, errText)
     Case "INSTR"
+
         ' Source INSTR(start, haystack, needle); runtime ABI is haystack, needle, start.
         Return MIRX64EmitRuntimeStringInstr(cg, "r10", "r11", "rax", ins.result, errText)
     End Select
@@ -655,6 +668,9 @@ Function MIRX64TryEmitBuiltinCall(ByRef ins As MIRIRInstruction, ByRef cg As MIR
         handledOut = 1
         Return MIRX64EmitBuiltinOneArgResult(ins, cg, errText)
     Case "STRING", "LEFT", "LEFT$", "RIGHT", "RIGHT$", "POW", "STR_CONCAT", "STR_COMPARE", "CPLEN"
+        handledOut = 1
+        Return MIRX64EmitBuiltinTwoArgResult(ins, cg, errText)
+    Case "TEXTROL", "TEXTROR", "TEXTSHL", "TEXTSHR"
         handledOut = 1
         Return MIRX64EmitBuiltinTwoArgResult(ins, cg, errText)
     Case "MID", "MID$"
