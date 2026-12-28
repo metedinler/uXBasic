@@ -121,6 +121,31 @@ Private Function UXBMIRInterpRotateByWidth(ByRef ins As UXBMIRInstructionRecord,
     Return ((sourceBits Shr shiftBits) Or (sourceBits Shl (widthBits - shiftBits))) And mask
 End Function
 
+' R2 v5 §7: kaydirma miktari eksi ise yon ters doner; 64 ve ustu: SHL/mantiksal SHR 0, aritmetik SHR isaret dolgusu.
+' kind: 0 SHL, 1 aritmetik SHR, 2 mantiksal SHR. leftUnsigned: eksi SHL'nin ters yonu mantiksal olur.
+Private Function UXBMIRInterpDirShift64(ByVal kind As Integer, ByVal value As LongInt, ByVal countValue As LongInt, ByVal leftUnsigned As Integer) As LongInt
+    Dim n As ULongInt
+    If countValue < 0 Then
+        n = CULngInt(0) - CULngInt(countValue)
+        If kind = 0 Then
+            kind = IIf(leftUnsigned <> 0, 2, 1)
+        Else
+            kind = 0
+        End If
+    Else
+        n = CULngInt(countValue)
+    End If
+    If kind = 1 Then
+        If n > 63 Then n = 63
+        If n = 0 Then Return value
+        If value >= 0 Then Return CLngInt(CULngInt(value) Shr n)
+        Return Not CLngInt(CULngInt(Not value) Shr n)
+    End If
+    If n > 63 Then Return 0
+    If kind = 2 Then Return CLngInt(CULngInt(value) Shr n)
+    Return CLngInt(CULngInt(value) Shl n)
+End Function
+
 Private Function UXBMIRInterpArithmeticShr64(ByVal value As LongInt, ByVal countValue As LongInt) As LongInt
     Dim shiftBits As Integer = countValue And 63
     If shiftBits = 0 Then Return value
@@ -141,7 +166,13 @@ Private Function UXBMIRInterpRor64(ByVal value As ULongInt, ByVal countValue As 
 End Function
 
 Private Function UXBMIRInterpIntegerPow(ByVal baseValue As LongInt, ByVal exponentValue As LongInt) As UXBInterpValue
-    If exponentValue < 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "MIR integer exponent cannot be negative")
+    ' S-834: negatif us 1/(a^n) degerinin sifira dogru kesilmis halidir (x64/JS/WASM ile ayni); 0 tabani sifira bolme.
+    If exponentValue < 0 Then
+        If baseValue = 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "UXB_DIV_ZERO: division by zero")
+        If baseValue = 1 Then Return UXBInterpValueInt(1)
+        If baseValue = -1 Then Return UXBInterpValueInt(IIf((exponentValue And 1) = 0, 1, -1))
+        Return UXBInterpValueInt(0)
+    End If
     Dim baseWork As LongInt = baseValue
     Dim exponentWork As ULongInt = CULngInt(exponentValue)
     Dim resultValue As LongInt = 1
@@ -310,15 +341,15 @@ Function UXBMIRInterpExecArith(ByRef ins As UXBMIRInstructionRecord, ByRef ctx A
         Return UXBMIRInterpLogic16Value(op, leftValue, rightValue)
     Case "MIR_SHL"
         ' S-818: dar tamsayida (8/16/32 bit) sonuc soldaki islenenin genisliginde (U8 129 SHL 1 = 2), x64 ile ayni.
-        If UXBMIRInterpIsNarrowInteger(ins) <> 0 Then Return UXBMIRInterpRotateResult(ins, CULngInt(UXBMIRInterpAsInt(leftValue)) Shl (UXBMIRInterpAsInt(rightValue) And 63))
-        If UXBMIRInterpIsUnsignedInteger(leftValue) <> 0 Then Return UXBInterpValueUInt(leftValue.uintValue Shl (UXBMIRInterpAsInt(rightValue) And 63))
-        Return UXBInterpValueInt(CLngInt(CULngInt(UXBMIRInterpAsInt(leftValue)) Shl (UXBMIRInterpAsInt(rightValue) And 63)))
+        If UXBMIRInterpIsNarrowInteger(ins) <> 0 Then Return UXBMIRInterpRotateResult(ins, CULngInt(UXBMIRInterpDirShift64(0, UXBMIRInterpAsInt(leftValue), UXBMIRInterpAsInt(rightValue), 0)))
+        If UXBMIRInterpIsUnsignedInteger(leftValue) <> 0 Then Return UXBInterpValueUInt(CULngInt(UXBMIRInterpDirShift64(0, CLngInt(leftValue.uintValue), UXBMIRInterpAsInt(rightValue), 1)))
+        Return UXBInterpValueInt(UXBMIRInterpDirShift64(0, UXBMIRInterpAsInt(leftValue), UXBMIRInterpAsInt(rightValue), 0))
     Case "MIR_SHR"
-        If UXBMIRInterpIsNarrowInteger(ins) <> 0 Then Return UXBMIRInterpRotateResult(ins, CULngInt(UXBMIRInterpArithmeticShr64(UXBMIRInterpAsInt(leftValue), UXBMIRInterpAsInt(rightValue))))
-        Return UXBInterpValueInt(UXBMIRInterpArithmeticShr64(UXBMIRInterpAsInt(leftValue), UXBMIRInterpAsInt(rightValue)))
+        If UXBMIRInterpIsNarrowInteger(ins) <> 0 Then Return UXBMIRInterpRotateResult(ins, CULngInt(UXBMIRInterpDirShift64(1, UXBMIRInterpAsInt(leftValue), UXBMIRInterpAsInt(rightValue), 0)))
+        Return UXBInterpValueInt(UXBMIRInterpDirShift64(1, UXBMIRInterpAsInt(leftValue), UXBMIRInterpAsInt(rightValue), 0))
     Case "MIR_USHR"
-        If UXBMIRInterpIsNarrowInteger(ins) <> 0 Then Return UXBMIRInterpRotateResult(ins, CULngInt(UXBMIRInterpAsInt(leftValue)) Shr (UXBMIRInterpAsInt(rightValue) And 63))
-        Return UXBInterpValueUInt(CULngInt(UXBMIRInterpAsInt(leftValue)) Shr (UXBMIRInterpAsInt(rightValue) And 63))
+        If UXBMIRInterpIsNarrowInteger(ins) <> 0 Then Return UXBMIRInterpRotateResult(ins, CULngInt(UXBMIRInterpDirShift64(2, UXBMIRInterpAsInt(leftValue), UXBMIRInterpAsInt(rightValue), 1)))
+        Return UXBInterpValueUInt(CULngInt(UXBMIRInterpDirShift64(2, UXBMIRInterpAsInt(leftValue), UXBMIRInterpAsInt(rightValue), 1)))
     Case "MIR_ROL"
         Dim rolResult As ULongInt = UXBMIRInterpRotateByWidth(ins, leftValue, UXBMIRInterpAsInt(rightValue), 0)
         Return UXBMIRInterpRotateResult(ins, rolResult)

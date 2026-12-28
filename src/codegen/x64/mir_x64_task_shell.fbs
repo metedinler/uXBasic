@@ -458,9 +458,22 @@ Private Function MIRX64EmitShellFinalCall(ByRef ins As MIRIRInstruction, ByRef c
         shellOkLabel = MIRX64NextLabel(cg, "shell_ok")
         MIRX64Emit cg, "    test eax, eax"
         MIRX64Emit cg, "    jne " & shellOkLabel
+        ' S-830 (Mete 2026-12-19, A): a TIMEOUT that expires is always an error (exit code 124 is not swallowed),
+        ' with the MIR interpreter's text; a process that could not start is a named error too (was a silent exit 1).
+        Dim shTimeoutMsg As String, shStartMsg As String, shStartLabel As String
+        If MIRX64EnsureStringLiteralLabel(cg, Chr(34) & "SHELL failed: shell timeout" & Chr(34), shTimeoutMsg) = 0 Then errText = "MIR x64 SHELL: message label failed": Return 0
+        If MIRX64EnsureStringLiteralLabel(cg, Chr(34) & "SHELL failed: process could not be started" & Chr(34), shStartMsg) = 0 Then errText = "MIR x64 SHELL: message label failed": Return 0
+        shStartLabel = MIRX64NextLabel(cg, "shell_start_fail")
+        MIRX64EmitRuntimeExtern cg, "__uxb_rt_runtime_error_exit"
         MIRX64Emit cg, "    cmp dword [rel " & exitLabel & "], 124"
-        MIRX64Emit cg, "    je " & shellOkLabel
-        MIRX64EmitNativeAbort cg
+        MIRX64Emit cg, "    jne " & shStartLabel
+        MIRX64Emit cg, "    lea rcx, [rel " & shTimeoutMsg & "]"
+        MIRX64Emit cg, "    sub rsp, 32"
+        MIRX64Emit cg, "    call __uxb_rt_runtime_error_exit"
+        MIRX64Emit cg, shStartLabel & ":"
+        MIRX64Emit cg, "    lea rcx, [rel " & shStartMsg & "]"
+        MIRX64Emit cg, "    sub rsp, 32"
+        MIRX64Emit cg, "    call __uxb_rt_runtime_error_exit"
         MIRX64Emit cg, shellOkLabel & ":"
 
         If cg.shellOutPathOperand <> "" Then

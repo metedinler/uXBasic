@@ -9783,6 +9783,14 @@ pwsh -NoProfile -File tools/uxb_arac_bul.ps1              # bul ve config\uxb_ar
 pwsh -NoProfile -File tools/uxb_arac_bul.ps1 -PathEkle    # ayrica kullanici PATH'ine uxb\bin + arac klasorleri, UXB_HOME, UXB_TOOLS_JSON
 pwsh -NoProfile -File tools/uxb_arac_bul.ps1 -Denetle     # dosyadaki yollar hala var mi (zorunlu arac eksikse cikis 1)
 pwsh -NoProfile -File tools/uxb_arac_bul.ps1 -Derin       # bulunamayanlari sabit disklerde (5 klasor derinligine kadar) ara
+pwsh -NoProfile -File tools/uxb_arac_bul.ps1 -DllTopla    # (2026-12-19) calisma dosyalarini (uxb_runtime + bagimliliklar, F80/F128/bigfp,
+                                                          # bin\compiler_interpreter_runtime.json DLL'leri) bin'e toplar; bin'dekinin uzerine
+                                                          # yazmaz, yalniz eksigi en yeni kopyadan getirir; sonuc bin\uxb_calisma_dosyalari.json;
+                                                          # eksik kalan varsa cikis 1. -Derin ile birlikte sabit disklerde de arar.
+                                                          # Derleyici calisma zamanini once kendi klasorunde (bin) aradigi icin
+                                                          # UXB_NATIVE_RUNTIME_DIR gerekmez.
+# Aday derleme: tools\claude\uxb_build.ps1 -Name <ad> [-Tut 3]  basarili derlemeden sonra bin'de en yeni 3 uxb_claude_* kalir,
+#   gerisi kalici silinir (calisan aday, uxb.exe ve baska adli derleyiciler silinmez; -Tut 0 = ayiklama yok).
 ```
 
 Arama sırası her araç için: ortam değişkeni, `uxb\tools\…`, bilinen kurulum klasörleri (Program Files, `%LOCALAPPDATA%\Programs`, `C:\msys64\mingw64` …), PATH. gcc/g++ yalnız `-dumpmachine` çıktısı `x86_64` ise kabul edilir; CodeBlocks MinGW, öteki 64 bit MinGW kurulumlarından önce gelir (native derlemenin bugüne kadar kullandığı araç).

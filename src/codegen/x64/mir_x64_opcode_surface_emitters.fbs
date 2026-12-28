@@ -94,6 +94,17 @@ Private Function MIRX64EmitCompareOpcode(ByRef ins As MIRIRInstruction, ByRef op
     Return MIRX64StoreRegToVar(cg, "rax", ins.result, errText)
 End Function
 
+' R2 v5 §7: a negative SHL count shifts right; logically for a U64 left operand.
+Private Function MIRX64ShiftLeftUnsigned(ByRef cg As MIRX64Context, ByRef ins As MIRIRInstruction) As Integer
+    Dim t As String = UCase(Trim(ins.resultType))
+    If t = "" Then t = UCase(Trim(MIRX64ResolvedOperandType(cg, ins.operands(0))))
+    If Left(t, 5) = "TYPE_" Then t = Mid(t, 6)
+    Select Case t
+    Case "U64", "ULONGINT", "UINT64": Return 1
+    End Select
+    Return 0
+End Function
+
 Private Function MIRX64EmitShiftRotateOpcode(ByRef ins As MIRIRInstruction, ByRef op As String, ByRef cg As MIRX64Context, ByRef errText As String) As Integer
     If ins.operandCount < 2 Or Trim(ins.result) = "" Then
         errText = "MIR x64 emitter: " & op & " requires value, count and result"
@@ -117,7 +128,7 @@ Private Function MIRX64EmitShiftRotateOpcode(ByRef ins As MIRIRInstruction, ByRe
             If op = "ROL" Then MIRX64Emit cg, "    rol rax, cl" Else MIRX64Emit cg, "    ror rax, cl"
         End Select
     Else
-        If MIRX64EmitSafeShiftRotateI64(cg, op, errText) = 0 Then Return 0
+        If MIRX64EmitSafeShiftRotateI64(cg, op, errText, MIRX64ShiftLeftUnsigned(cg, ins)) = 0 Then Return 0
     End If
     Return MIRX64StoreRegToVar(cg, "rax", ins.result, errText)
 End Function

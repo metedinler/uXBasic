@@ -9,7 +9,8 @@ Private Function UXBRuntimeFileMode(ByVal modeText As String) As String
     Select Case m
     Case "OUTPUT", "WRITE", "W": Return "OUTPUT"
     Case "APPEND", "A": Return "APPEND"
-    Case "BINARY", "BIN": Return "BINARY"
+    Case "BINARY", "BIN", "B": Return "BINARY"
+    Case "RANDOM", "RAND", "R": Return "RANDOM"
     End Select
     Return "INPUT"
 End Function
@@ -34,7 +35,8 @@ Private Function UXBRuntimeTryOpenFile(ByVal pathText As String, ByVal modeText 
         If Open(pathText For Output As #fileNoOut) <> 0 Then GoTo _uxb_runtime_file_open_error
     Case "APPEND"
         If Open(pathText For Append As #fileNoOut) <> 0 Then GoTo _uxb_runtime_file_open_error
-    Case "BINARY"
+    Case "BINARY", "RANDOM"
+        ' S-304: RANDOM records are addressed by the runtime itself ((record-1)*length), so both modes open the file as raw bytes.
         If Open(pathText For Binary As #fileNoOut) <> 0 Then GoTo _uxb_runtime_file_open_error
     Case Else
         If Open(pathText For Input As #fileNoOut) <> 0 Then GoTo _uxb_runtime_file_open_error
@@ -61,6 +63,37 @@ _uxb_runtime_file_delete_error:
     Return 0
 End Function
 
+' S-304: GET/PUT transfer width. Same contract as the WASM provider: 1, 2 or 4 bytes; the default is 4 for BINARY
+' and the record length for RANDOM, and a RANDOM transfer must match the record length.
+Private Function UXBRuntimeFileBinaryWidth(ByVal hp As UXBRuntimeHandle Ptr, ByVal widthArg As LongInt, ByRef errText As String) As Integer
+    Dim w As Integer = 4
+    If hp->fileMode = "RANDOM" Then w = hp->recordLength
+    If widthArg > 0 Then w = CInt(widthArg)
+    If (w <> 1 And w <> 2 And w <> 4) Or (hp->fileMode = "RANDOM" And w <> hp->recordLength) Then
+        errText = "UXB_FILE_TRANSFER_WIDTH: requires 1, 2 or 4 bytes and matching RANDOM length"
+        Return 0
+    End If
+    Return w
+End Function
+
+' S-304: 1-based position (bytes for BINARY, records for RANDOM) -> FreeBASIC 1-based byte position.
+' A negative position keeps the current one; 0 is rejected like the WASM provider.
+Private Function UXBRuntimeFileBinarySeekPos(ByVal hp As UXBRuntimeHandle Ptr, ByVal posArg As LongInt, ByRef errText As String) As LongInt
+    If posArg < 0 Then Return 0
+    If posArg = 0 Then
+        errText = "UXB_FILE_POSITION: position must be at least 1"
+        Return -1
+    End If
+    Dim unitLen As LongInt = 1
+    If hp->fileMode = "RANDOM" Then unitLen = hp->recordLength
+    Return (posArg - 1) * unitLen + 1
+End Function
+
+Private Function UXBRuntimeFileIsBinary(ByVal hp As UXBRuntimeHandle Ptr) As Integer
+    If hp->fileMode = "BINARY" Or hp->fileMode = "RANDOM" Then Return 1
+    Return 0
+End Function
+
 Function UXBRuntimeFileDispatch(ByRef rt As UXBRuntimeContext, ByVal serviceId As String, ByRef args As UXBRuntimeArgList) As UXBInterpValue
     Select Case UCase(Trim(serviceId))
     Case RT_FILE_OPEN
@@ -76,7 +109,21 @@ Function UXBRuntimeFileDispatch(ByRef rt As UXBRuntimeContext, ByVal serviceId A
         If UXBRuntimeTryOpenFile(pathText, modeText, f, errText, requestedChannel) = 0 Then
             Return UXBRuntimeSetError(rt, UXB_RT_ERR_IO, errText)
         End If
+        Dim recLen As Integer = 0
+        If modeText = "RANDOM" Then
+            recLen = 4
+            If args.count >= 4 Then recLen = CInt(UXBRuntimeArgInt(args, 3))
+            If recLen < 1 Then
+                Close #f
+                Return UXBRuntimeSetError(rt, UXB_RT_ERR_IO, "UXB_FILE_RECORD_LENGTH: record length must be at least 1")
+            End If
+        End If
         Dim hid As Integer = UXBRuntimeAllocHandle(rt, "FILE", pathText, f)
+        Dim hpOpen As UXBRuntimeHandle Ptr = UXBRuntimeFindHandle(rt, hid)
+        If hpOpen <> 0 Then
+            hpOpen->fileMode = modeText
+            hpOpen->recordLength = recLen
+        End If
         Return UXBInterpValueHandle("FILE_HANDLE", hid)
     Case RT_FILE_CLOSE
         Dim hp As UXBRuntimeHandle Ptr = UXBRuntimeFindHandle(rt, CInt(UXBRuntimeArgInt(args, 0)))
@@ -88,14 +135,62 @@ Function UXBRuntimeFileDispatch(ByRef rt As UXBRuntimeContext, ByVal serviceId A
     Case RT_FILE_READ
         Dim hp As UXBRuntimeHandle Ptr = UXBRuntimeFindHandle(rt, CInt(UXBRuntimeArgInt(args, 0)))
         If hp = 0 Then Return UXBRuntimeSetError(rt, UXB_RT_ERR_IO, "file handle not found")
-        Dim lineText As String = ""
         Dim fnRead As Integer = hp->fileNo
+        If UCase(UXBRuntimeArgText(args, 1)) = "BIN" Then
+            ' S-304: GET #ch [, pos [, width]], target
+            If UXBRuntimeFileIsBinary(hp) = 0 Then Return UXBRuntimeSetError(rt, UXB_RT_ERR_IO, "UXB_FILE_BINARY_MODE: GET requires BINARY or RANDOM")
+            Dim getErr As String
+            Dim getWidth As Integer = UXBRuntimeFileBinaryWidth(hp, UXBRuntimeArgInt(args, 3), getErr)
+            If getWidth = 0 Then Return UXBRuntimeSetError(rt, UXB_RT_ERR_IO, getErr)
+            Dim getPos As LongInt = UXBRuntimeFileBinarySeekPos(hp, UXBRuntimeArgInt(args, 2), getErr)
+            If getPos < 0 Then Return UXBRuntimeSetError(rt, UXB_RT_ERR_IO, getErr)
+            If getPos > 0 Then Seek #fnRead, getPos
+            If Seek(fnRead) - 1 + getWidth > LOF(fnRead) Then Return UXBRuntimeSetError(rt, UXB_RT_ERR_IO, "UXB_FILE_READ_PAST_END")
+            Select Case getWidth
+            Case 1
+                Dim getU8 As UByte
+                Get #fnRead, , getU8
+                Return UXBInterpValueInt(CLngInt(getU8))
+            Case 2
+                Dim getU16 As UShort
+                Get #fnRead, , getU16
+                Return UXBInterpValueInt(CLngInt(getU16))
+            Case Else
+                Dim getI32 As Long
+                Get #fnRead, , getI32
+                Return UXBInterpValueInt(CLngInt(getI32))
+            End Select
+        End If
+        Dim lineText As String = ""
         If EOF(fnRead) = 0 Then Line Input #fnRead, lineText
         Return UXBInterpValueString(lineText)
     Case RT_FILE_WRITE
         Dim hp As UXBRuntimeHandle Ptr = UXBRuntimeFindHandle(rt, CInt(UXBRuntimeArgInt(args, 0)))
         If hp = 0 Then Return UXBRuntimeSetError(rt, UXB_RT_ERR_IO, "file handle not found")
         Dim fnWrite As Integer = hp->fileNo
+        If UCase(Trim(UXBRuntimeArgText(args, 2))) = "BIN" Then
+            ' S-304: PUT #ch [, pos [, width]], value
+            If UXBRuntimeFileIsBinary(hp) = 0 Then Return UXBRuntimeSetError(rt, UXB_RT_ERR_IO, "UXB_FILE_BINARY_MODE: PUT requires BINARY or RANDOM")
+            Dim putErr As String
+            Dim putWidth As Integer = UXBRuntimeFileBinaryWidth(hp, UXBRuntimeArgInt(args, 4), putErr)
+            If putWidth = 0 Then Return UXBRuntimeSetError(rt, UXB_RT_ERR_IO, putErr)
+            Dim putPos As LongInt = UXBRuntimeFileBinarySeekPos(hp, UXBRuntimeArgInt(args, 3), putErr)
+            If putPos < 0 Then Return UXBRuntimeSetError(rt, UXB_RT_ERR_IO, putErr)
+            If putPos > 0 Then Seek #fnWrite, putPos
+            Dim putValue As LongInt = UXBRuntimeArgInt(args, 1)
+            Select Case putWidth
+            Case 1
+                Dim putU8 As UByte = CUByte(putValue And 255)
+                Put #fnWrite, , putU8
+            Case 2
+                Dim putU16 As UShort = CUShort(putValue And 65535)
+                Put #fnWrite, , putU16
+            Case Else
+                Dim putI32 As Long = CLng(putValue)
+                Put #fnWrite, , putI32
+            End Select
+            Return UXBInterpValueInt(putWidth)
+        End If
         If UCase(Trim(UXBRuntimeArgText(args, 2))) = "RAW" Then
             Print #fnWrite, UXBRuntimeArgText(args, 1);
         Else
@@ -106,6 +201,13 @@ Function UXBRuntimeFileDispatch(ByRef rt As UXBRuntimeContext, ByVal serviceId A
         Dim hp As UXBRuntimeHandle Ptr = UXBRuntimeFindHandle(rt, CInt(UXBRuntimeArgInt(args, 0)))
         If hp = 0 Then Return UXBRuntimeSetError(rt, UXB_RT_ERR_IO, "file handle not found")
         Dim fnSeek As Integer = hp->fileNo
+        If UXBRuntimeFileIsBinary(hp) <> 0 Then
+            Dim seekErr As String
+            Dim seekPos As LongInt = UXBRuntimeFileBinarySeekPos(hp, UXBRuntimeArgInt(args, 1), seekErr)
+            If seekPos <= 0 Then Return UXBRuntimeSetError(rt, UXB_RT_ERR_IO, IIf(seekErr <> "", seekErr, "UXB_FILE_POSITION: position must be at least 1"))
+            Seek #fnSeek, seekPos
+            Return UXBInterpValueVoid()
+        End If
         Seek #fnSeek, CLng(UXBRuntimeArgInt(args, 1))
         Return UXBInterpValueVoid()
     Case RT_FILE_EOF

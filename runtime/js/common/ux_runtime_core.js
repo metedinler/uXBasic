@@ -235,6 +235,14 @@
   };
   // Bit islemleri BigInt uzerinde tanimlidir; sonuc hibrit bicime normalize edilir.
   const bit64 = (b, u) => wrapW(b, u);
+// R2 v5 §7: kind 0 SHL, 1 aritmetik SHR, 2 mantiksal SHR; eksi miktar yonu cevirir; 64 ve ustu: 0 / isaret dolgusu.
+const shiftBig = (v, n, kind, uns) => {
+  let x = toBig(v), c = toBig(n);
+  if (c < 0n) { c = -c; kind = kind === 0 ? (uns ? 2 : 1) : 0; }
+  if (kind === 1) return BigInt.asIntN(64, x) >> (c > 63n ? 63n : c);
+  if (c > 63n) return 0n;
+  return kind === 2 ? BigInt.asUintN(64, x) >> c : BigInt.asIntN(64, x) << c;
+};
   // AND/OR/XOR/NOT: iki islenen int32 araligindaysa JS 32 bit islemi 64 bit iki tumleyen sonucuyla aynidir
   // (isaret uzatmasi tutarli); isaretsiz sonuc negatifse ya da islenen genisse BigInt yolu.
   const i32 = (v) => typeof v === "number" && (v | 0) === v;
@@ -456,6 +464,13 @@
         // code units, matching LEN/MID's own unit) of the code point starting at 0-based unit pos.
         // S-807: CPLEN(s) / LEN(CODEPOINT, s) -> number of Unicode code points.
         case "CPCOUNT": return Array.from(String(a[0] ?? "")).length;
+        // R2 D-056/057: grafem kumesi sayisi Unicode'un kendi bolutleyicisiyle; saglayici yoksa acik hata.
+        case "GRAPHEMECOUNT": {
+          if (typeof Intl === "undefined" || typeof Intl.Segmenter !== "function") fail("UXB_GRAPHEME_PROVIDER_MISSING", "LEN(GRAPHEME) needs Intl.Segmenter");
+          let n = 0;
+          for (const _ of new Intl.Segmenter("und", { granularity: "grapheme" }).segment(String(a[0] ?? ""))) n++;
+          return n;
+        }
         case "CPLEN": {
           const cpSource = String(a[0] ?? "");
           const cpPos = Number(a[1] || 0);
@@ -1078,7 +1093,7 @@
     raw: false,
     waiters: [],
     handles(name) {
-      return name === "INPUT_PROMPT" || name === "GETKEY" || name === "INKEY" || name === "ARGC" || name === "ARGV" || name === "ENVIRON";
+      return name === "INPUT_PROMPT" || name === "GETKEY" || name === "INKEY" || name === "ARGC" || name === "ARGV" || name === "ENVIRON" || name === "SHELL_OPT" || name === "SHELL_RUN";
     },
     // Terminal escape sequences of the navigation keys become the two codes a Windows console gives (224, n).
     keySequences: { "[A": 72, "[B": 80, "[C": 77, "[D": 75, "[H": 71, "[F": 79, "OH": 71, "OF": 79, "[2~": 82, "[3~": 83, "[5~": 73, "[6~": 81 },
@@ -1193,6 +1208,44 @@
       if (i === 0) return String(nodeProcess.argv[1] ?? "");
       return String(nodeProcess.argv[i + 1] ?? "");
     },
+    // S-829 (R2 E): SHELL with the native runtime's rules (native/uxb_runtime/uxb_runtime_shell.cpp): the command
+    // runs as `cmd.exe /d /s /c "<command>"` (POSIX: sh -c), RUNPATH is its folder, TIMEOUT ms ends it with
+    // "SHELL failed: shell timeout", OUTPATH/ERRPATH receive non-empty output, NOWAIT starts it and returns.
+    shell: { nowait: false, timeout: 0, runPath: "", outPath: "", errPath: "" },
+    shellReset() { this.shell = { nowait: false, timeout: 0, runPath: "", outPath: "", errPath: "" }; },
+    shellOpt(kind, value) {
+      if (kind === "NOWAIT") this.shell.nowait = true;
+      else if (kind === "TIMEOUT") this.shell.timeout = Math.max(0, Math.trunc(Number(value) || 0));
+      else if (kind === "RUNPATH") this.shell.runPath = String(value ?? "");
+      else if (kind === "OUTPATH") this.shell.outPath = String(value ?? "");
+      else if (kind === "ERRPATH") this.shell.errPath = String(value ?? "");
+      return 0;
+    },
+    shellRun(command) {
+      const opt = this.shell;
+      this.shellReset();
+      if (command.trim() === "") return fail("UXB_SHELL_FAILED", "SHELL failed: empty shell command");
+      const cp = require("child_process");
+      const fs = require("fs");
+      const win = nodeProcess.platform === "win32";
+      const file = win ? "cmd.exe" : "sh";
+      const argv = win ? ["/d", "/s", "/c", `"${command}"`] : ["-c", command];
+      const base = { cwd: opt.runPath || undefined, windowsVerbatimArguments: win, windowsHide: true };
+      if (opt.nowait) {
+        const out = opt.outPath ? fs.openSync(opt.outPath, "w") : "ignore";
+        const err = opt.errPath ? fs.openSync(opt.errPath, "w") : "ignore";
+        const child = cp.spawn(file, argv, { ...base, detached: true, stdio: ["ignore", out, err] });
+        child.unref();
+        return { out: "", err: "", code: 0 };
+      }
+      const r = cp.spawnSync(file, argv, { ...base, timeout: opt.timeout > 0 ? opt.timeout : undefined, encoding: "utf8", maxBuffer: 1 << 30 });
+      if (r.error && r.error.code === "ETIMEDOUT") return fail("UXB_SHELL_FAILED", "SHELL failed: shell timeout");
+      if (r.error) return fail("UXB_SHELL_FAILED", "SHELL failed: " + r.error.message);
+      const out = String(r.stdout ?? ""), err = String(r.stderr ?? "");
+      if (opt.outPath && out.trim() !== "") fs.writeFileSync(opt.outPath, out);
+      if (opt.errPath && err.trim() !== "") fs.writeFileSync(opt.errPath, err);
+      return { out, err, code: r.status ?? 0 };
+    },
     async call(name, args) {
       switch (name) {
         case "INPUT_PROMPT": return await this.input(args[0]);
@@ -1201,6 +1254,175 @@
         case "ARGC": return Math.max(0, nodeProcess.argv.length - 2);
         case "ARGV": return this.argv(args[0]);
         case "ENVIRON": return String(nodeProcess.env[String(args[0] ?? "")] ?? "");
+        case "SHELL_OPT": return this.shellOpt(String(args[0] ?? ""), args[1]);
+        case "SHELL_RUN": return this.shellRun(String(args[0] ?? ""));
+      }
+      return fail("UXB_HOST_BINDING_MISSING", `UXB host binding missing: ${name}`);
+    },
+  } : null;
+
+  // S-831 (R2 H): file I/O on Node with the rules of the WASM provider and the native runtime: channels 1..255,
+  // OPEN modes INPUT/OUTPUT/APPEND/BINARY/RANDOM (LEN = record length, default 4), PRINT # with ";" "," " "
+  // separators, INPUT # reads one line, BINARY/RANDOM GET/PUT move 1, 2 or 4 bytes (default 4 or the record
+  // length) at 1-based positions, 4-byte values are signed I32, reading past the end is an error.
+  // Without a file system (browser) every file statement fails with UXB_FILE_PROVIDER_MISSING.
+  const fileOps = new Set(["OPEN", "CLOSE", "EOF", "LOF", "SEEK", "GET", "PUT", "INPUTF", "FILE_PRINT_BEGIN", "FILE_PRINT_ITEM", "FILE_PRINT_END"]);
+  const nodeFiles = nodeProcess ? {
+    files: new Map(),
+    printing: [],
+    fs() { return require("fs"); },
+    channel(value) {
+      const c = Number(value);
+      if (!Number.isInteger(c) || c < 1 || c > 255) return fail("UXB_FILE_CHANNEL_RANGE", `UXB_FILE_CHANNEL_RANGE: channel must be in 1..255, not ${String(value)}`);
+      return c;
+    },
+    state(value) {
+      const c = this.channel(value);
+      const file = this.files.get(c);
+      if (!file) return fail("UXB_FILE_NOT_OPEN", `UXB_FILE_NOT_OPEN: channel ${c} is not open`);
+      return file;
+    },
+    size(file) { return this.fs().fstatSync(file.fd).size; },
+    write(file, bytes) {
+      if (!file.writable) return fail("UXB_FILE_NOT_WRITABLE", "UXB_FILE_NOT_WRITABLE: the channel is not open for writing");
+      let done = 0;
+      while (done < bytes.length) {
+        const count = this.fs().writeSync(file.fd, bytes, done, bytes.length - done, file.position);
+        if (count <= 0) return fail("UXB_FILE_IO", "UXB_FILE_IO: short write");
+        done += count;
+        file.position += count;
+      }
+      if (file.mode === "APPEND") file.position = this.size(file);
+      return bytes.length;
+    },
+    offset(file, position) {
+      const p = Number(position);
+      if (!Number.isInteger(p) || p < 1) return fail("UXB_FILE_POSITION", "UXB_FILE_POSITION: position must be at least 1");
+      return (p - 1) * (file.mode === "RANDOM" ? file.recordLength : 1);
+    },
+    binary(file, op) {
+      if (file.mode !== "BINARY" && file.mode !== "RANDOM") return fail("UXB_FILE_BINARY_MODE", `UXB_FILE_BINARY_MODE: ${op} requires BINARY or RANDOM`);
+    },
+    width(file, value) {
+      let w = file.mode === "RANDOM" ? file.recordLength : 4;
+      if (value !== undefined && Number(value) > 0) w = Number(value);
+      if (![1, 2, 4].includes(w) || (file.mode === "RANDOM" && w !== file.recordLength))
+        return fail("UXB_FILE_TRANSFER_WIDTH", "UXB_FILE_TRANSFER_WIDTH: requires 1, 2 or 4 bytes and matching RANDOM length");
+      return w;
+    },
+    closeAll() {
+      for (const [c, file] of this.files) { this.fs().closeSync(file.fd); this.files.delete(c); }
+      this.printing.length = 0;
+    },
+    call(name, args) {
+      const fs = this.fs();
+      switch (name) {
+        case "OPEN": {
+          const path = String(args[0] ?? ""), raw = String(args[1] ?? "").toUpperCase();
+          const mode = ({ I: "INPUT", IN: "INPUT", O: "OUTPUT", A: "APPEND", B: "BINARY", R: "RANDOM", RAND: "RANDOM" })[raw] || raw;
+          const c = this.channel(args[2]);
+          if (this.files.has(c)) return fail("UXB_FILE_CHANNEL_IN_USE", `UXB_FILE_CHANNEL_IN_USE: channel ${c} is already open`);
+          const flags = { INPUT: "r", OUTPUT: "w", APPEND: "a", BINARY: "r+", RANDOM: "r+" }[mode];
+          if (!flags) return fail("UXB_FILE_MODE", `UXB_FILE_MODE: unknown OPEN mode ${mode}`);
+          let recordLength = 0;
+          if (mode === "RANDOM") {
+            recordLength = args.length >= 4 ? Number(args[3]) : 4;
+            if (!Number.isInteger(recordLength) || recordLength < 1) return fail("UXB_FILE_RECORD_LENGTH", "UXB_FILE_RECORD_LENGTH: record length must be at least 1");
+          }
+          let fd;
+          try { fd = fs.openSync(path, flags); }
+          catch (error) {
+            if ((mode !== "BINARY" && mode !== "RANDOM") || error.code !== "ENOENT") return fail("UXB_FILE_OPEN", `UXB_FILE_OPEN: ${path}: ${error.code || error.message}`);
+            fd = fs.openSync(path, "w+");
+          }
+          const position = mode === "APPEND" ? fs.fstatSync(fd).size : 0;
+          this.files.set(c, { fd, mode, position, recordLength, readable: mode !== "OUTPUT" && mode !== "APPEND", writable: mode !== "INPUT" });
+          return 0;
+        }
+        case "CLOSE": {
+          if (!args.length) { this.closeAll(); return 0; }
+          const c = this.channel(args[0]);
+          const file = this.state(c);
+          fs.closeSync(file.fd);
+          this.files.delete(c);
+          return 0;
+        }
+        case "FILE_PRINT_BEGIN": {
+          const file = this.state(args[0]);
+          if (!file.writable) return fail("UXB_FILE_NOT_WRITABLE", "UXB_FILE_NOT_WRITABLE: the channel is not open for writing");
+          this.printing.push({ channel: args[0], text: "", sep: "" });
+          return 0;
+        }
+        case "FILE_PRINT_ITEM": {
+          const ctx = this.printing[this.printing.length - 1];
+          if (!ctx) return fail("UXB_FILE_PRINT_CONTEXT", "UXB_FILE_PRINT_CONTEXT: PRINT # item outside PRINT #");
+          const v = args[0];
+          ctx.text += typeof v === "string" ? v : formatNumber(v);
+          ctx.sep = String(args[1] ?? "");
+          if (ctx.sep === ",") ctx.text += "\t";
+          else if (ctx.sep === " ") ctx.text += " ";
+          return 0;
+        }
+        case "FILE_PRINT_END": {
+          const ctx = this.printing.pop();
+          if (!ctx) return fail("UXB_FILE_PRINT_CONTEXT", "UXB_FILE_PRINT_CONTEXT: PRINT # end without PRINT #");
+          const lineEnd = nodeProcess.platform === "win32" ? "\r\n" : "\n";
+          const tail = ctx.sep === ";" || ctx.sep === "," ? "" : lineEnd;
+          this.write(this.state(ctx.channel), Buffer.from(ctx.text + tail, "utf8"));
+          return 0;
+        }
+        case "EOF": { const file = this.state(args[0]); return file.position >= this.size(file) ? -1 : 0; }
+        case "LOF": return this.size(this.state(args[0]));
+        case "SEEK": {
+          const file = this.state(args[0]);
+          if (args.length >= 2) {
+            this.binary(file, "SEEK");
+            file.position = this.offset(file, args[1]);
+          }
+          return file.mode === "RANDOM" ? Math.floor(file.position / file.recordLength) + 1 : file.position + 1;
+        }
+        case "INPUTF": {
+          const file = this.state(args[0]);
+          if (!file.readable) return fail("UXB_FILE_NOT_READABLE", "UXB_FILE_NOT_READABLE: the channel is not open for reading");
+          const parts = [], buffer = Buffer.alloc(4096);
+          for (;;) {
+            const count = fs.readSync(file.fd, buffer, 0, buffer.length, file.position);
+            if (!count) break;
+            const nl = buffer.subarray(0, count).indexOf(10);
+            const length = nl < 0 ? count : nl;
+            parts.push(Buffer.from(buffer.subarray(0, length)));
+            file.position += length + (nl < 0 ? 0 : 1);
+            if (nl >= 0) break;
+          }
+          let bytes = Buffer.concat(parts);
+          if (bytes.length && bytes[bytes.length - 1] === 13) bytes = bytes.subarray(0, bytes.length - 1);
+          return bytes.toString("utf8");
+        }
+        case "GET":
+        case "PUT": {
+          const isGet = name === "GET";
+          const file = this.state(args[0]);
+          this.binary(file, name);
+          if (isGet && !file.readable) return fail("UXB_FILE_NOT_READABLE", "UXB_FILE_NOT_READABLE: the channel is not open for reading");
+          // GET ch [pos [width]] ; PUT ch [pos [width]] value
+          const extra = isGet ? args.slice(1) : args.slice(1, -1);
+          const width = this.width(file, extra.length >= 2 ? extra[1] : undefined);
+          if (extra.length >= 1 && Number(extra[0]) >= 0) file.position = this.offset(file, extra[0]);
+          const buffer = Buffer.alloc(width);
+          if (isGet) {
+            const count = fs.readSync(file.fd, buffer, 0, width, file.position);
+            if (count !== width) return fail("UXB_FILE_READ_PAST_END", "UXB_FILE_READ_PAST_END");
+            file.position += count;
+            return width === 4 ? buffer.readInt32LE(0) : buffer.readUIntLE(0, width);
+          }
+          let value = args[args.length - 1];
+          if (typeof value === "bigint") value = Number(BigInt.asIntN(32, value));
+          value = Math.trunc(Number(value));
+          if (!Number.isSafeInteger(value)) return fail("UXB_FILE_BINARY_INTEGER_REQUIRED", "UXB_FILE_BINARY_INTEGER_REQUIRED: PUT needs an integer value");
+          if (width === 4) buffer.writeInt32LE(value | 0, 0);
+          else buffer.writeUIntLE((value >>> 0) & (width === 1 ? 255 : 65535), 0, width);
+          return this.write(file, buffer);
+        }
       }
       return fail("UXB_HOST_BINDING_MISSING", `UXB host binding missing: ${name}`);
     },
@@ -1339,6 +1561,10 @@
         default:
           if (typeof uxb.host._call !== "function") {
             if (nodeTerminal && nodeTerminal.handles(normalized)) return await nodeTerminal.call(normalized, Array.isArray(args) ? args : []);
+            if (fileOps.has(normalized)) {
+              if (!nodeFiles) return fail("UXB_FILE_PROVIDER_MISSING", `UXB_FILE_PROVIDER_MISSING: ${normalized} requires a Node or browser host file provider`);
+              return nodeFiles.call(normalized, Array.isArray(args) ? args : []);
+            }
             return fail("UXB_HOST_BINDING_MISSING", `UXB host binding missing: ${name}`);
           }
           return await uxb.host._call(String(name), Array.isArray(args) ? args : []);
@@ -1362,6 +1588,7 @@
     get wasm() { return uxb.wasm.instance || null; },
     set wasm(value) { uxb.wasm.instance = value; },
     big: toBig,
+  shiftBig,
     i64,
     u64,
     add64,

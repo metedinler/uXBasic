@@ -148,8 +148,23 @@ Function ParseDimDeclarator(ByRef ps As ParseState) As Integer
         Dim initExpr As Integer
         initExpr = ParseExpression(ps)
         If initExpr = -1 Then
-            ps.lastError = "DIM: invalid initializer"
+            If ps.lastError = "" Then ps.lastError = "DIM: invalid initializer"
             Return -1
+        End If
+
+        ' R2 D-067: bos {} varsayilan olarak DICT'tir; hedef SET ise bos SET olarak cozulur.
+        If ps.ast.nodes(initExpr).kind = "CALL_EXPR" AndAlso ps.ast.nodes(initExpr).value = "DICT_LITERAL" AndAlso ASTPoolChildCount(ps.ast, initExpr) = 0 Then
+            Dim setTargetName As String = UCase(Trim(ps.ast.nodes(declNode).typeName))
+            If setTargetName = "SET" OrElse Left(setTargetName, 7) = "SET OF " Then ps.ast.nodes(initExpr).value = "SET_LITERAL"
+        End If
+        ' R2 v5 / K-LIT: parantezli seri (a, b) / (5,) hedef LIST ise LIST, SET ise SET kurar.
+        If ps.ast.nodes(initExpr).kind = "CALL_EXPR" AndAlso ps.ast.nodes(initExpr).value = "TUPLE_LITERAL" Then
+            Dim seriesTargetName As String = UCase(Trim(ps.ast.nodes(declNode).typeName))
+            If seriesTargetName = "LIST" OrElse Left(seriesTargetName, 8) = "LIST OF " Then
+                ps.ast.nodes(initExpr).value = "LIST_LITERAL"
+            ElseIf seriesTargetName = "SET" OrElse Left(seriesTargetName, 7) = "SET OF " Then
+                ps.ast.nodes(initExpr).value = "SET_LITERAL"
+            End If
         End If
 
         Dim initNode As Integer

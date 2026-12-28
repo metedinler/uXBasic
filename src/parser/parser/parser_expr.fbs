@@ -441,10 +441,23 @@ Private Function ParsePrimary(ByRef ps As ParseState) As Integer
                 Dim firstDictValue As Integer = ParseExpression(ps)
                 If firstDictValue = -1 Then Return -1
                 ASTAddChild ps.ast, collectionNode, firstDictValue
+                ' R2 v5 / D-067: bir DICT literalinde ayni SABIT anahtar iki kez yazilamaz (derleme hatasi).
+                Dim seenDictKeys As String = "|"
+                If ps.ast.nodes(firstCollectionExpr).kind = "STRING" Or ps.ast.nodes(firstCollectionExpr).kind = "NUMBER" Then
+                    seenDictKeys &= ps.ast.nodes(firstCollectionExpr).kind & ":" & ps.ast.nodes(firstCollectionExpr).value & "|"
+                End If
                 Do
                     If MatchOp(ps, ",") = 0 Then Exit Do
                     Dim nextDictKey As Integer = ParseExpression(ps)
                     If nextDictKey = -1 Or MatchOp(ps, ":") = 0 Then ps.lastError = "DICT literal expects key:value": Return -1
+                    If ps.ast.nodes(nextDictKey).kind = "STRING" Or ps.ast.nodes(nextDictKey).kind = "NUMBER" Then
+                        Dim dictKeyMark As String = ps.ast.nodes(nextDictKey).kind & ":" & ps.ast.nodes(nextDictKey).value & "|"
+                        If InStr(seenDictKeys, "|" & dictKeyMark) > 0 Then
+                            ps.lastError = "UXB_LITERAL_DUPLICATE_KEY: DICT literal repeats key " & ps.ast.nodes(nextDictKey).value
+                            Return -1
+                        End If
+                        seenDictKeys &= dictKeyMark
+                    End If
                     Dim nextDictValue As Integer = ParseExpression(ps)
                     If nextDictValue = -1 Then Return -1
                     ASTAddChild ps.ast, collectionNode, nextDictKey
@@ -515,6 +528,24 @@ Private Function ParsePrimary(ByRef ps As ParseState) As Integer
         Dim inner As Integer
         inner = ParseExpression(ps)
         If inner = -1 Then Return -1
+        If CurToken(ps).kind = "OP" AndAlso CurToken(ps).lexeme = "," Then
+            ' R2 v5 / D30:348: (5) gruplamadir; (5,) ve (a, b, ...) seridir (TUPLE_LITERAL). Hedef LIST/SET ise
+            ' o koleksiyon kurulur (DIM); genel TUPLE tipi S-552 ile gelir, o zamana kadar acik hata verilir.
+            Dim seriesNode As Integer = MakeNodeFromToken(ps, "CALL_EXPR", "TUPLE_LITERAL", "", tk)
+            If seriesNode = -1 Then Return -1
+            ASTAddChild ps.ast, seriesNode, inner
+            Do While MatchOp(ps, ",")
+                If CurToken(ps).kind = "OP" AndAlso CurToken(ps).lexeme = ")" Then Exit Do
+                Dim seriesItem As Integer = ParseExpression(ps)
+                If seriesItem = -1 Then Return -1
+                ASTAddChild ps.ast, seriesNode, seriesItem
+            Loop
+            If MatchOp(ps, ")") = 0 Then
+                ps.lastError = "missing ) in series"
+                Return -1
+            End If
+            Return seriesNode
+        End If
         If MatchOp(ps, ")") = 0 Then
             ps.lastError = "missing )"
             Return -1
@@ -560,6 +591,8 @@ Private Function ParseUnary(ByRef ps As ParseState) As Integer
             End If
         ElseIf tk.kind = "KEYWORD" Then
             unaryOp = UCase(tk.lexeme)
+            ' R2 v5: NOT ile ! ayni mantiksal degildir (LNOT); bit tersi yalniz ~.
+            If unaryOp = "NOT" Then unaryOp = "LNOT"
         End If
 
         n = MakeNodeFromToken(ps, "UNARY", "", unaryOp, tk)
@@ -567,12 +600,13 @@ Private Function ParseUnary(ByRef ps As ParseState) As Integer
         Return n
     End If
 
-    Return ParsePostfix(ps)
+    ' R2 B-031 / v5 25: ** tekli isaretten siki baglanir: -2**2 = -(2**2) = -4.
+    Return ParsePower(ps)
 End Function
 
-Private Function ParsePower(ByRef ps As ParseState) As Integer
+Function ParsePower(ByRef ps As ParseState) As Integer
     Dim leftExpr As Integer
-    leftExpr = ParseUnary(ps)
+    leftExpr = ParsePostfix(ps)
     If leftExpr = -1 Then Return -1
 
     Dim opTok As Token
@@ -581,7 +615,7 @@ Private Function ParsePower(ByRef ps As ParseState) As Integer
         AdvanceTok ps
 
         Dim rightExpr As Integer
-        rightExpr = ParsePower(ps)
+        rightExpr = ParseUnary(ps)
         If rightExpr = -1 Then Return -1
 
         Dim n As Integer
@@ -596,7 +630,7 @@ End Function
 
 Private Function ParseTerm(ByRef ps As ParseState) As Integer
     Dim leftExpr As Integer
-    leftExpr = ParsePower(ps)
+    leftExpr = ParseUnary(ps)
     If leftExpr = -1 Then Return -1
 
     Do
@@ -609,7 +643,7 @@ Private Function ParseTerm(ByRef ps As ParseState) As Integer
 
         AdvanceTok ps
         Dim rightExpr As Integer
-        rightExpr = ParsePower(ps)
+        rightExpr = ParseUnary(ps)
         If rightExpr = -1 Then Return -1
 
         Dim n As Integer
@@ -663,7 +697,7 @@ Private Function ParseShift(ByRef ps As ParseState) As Integer
 
         Dim isShiftOp As Integer
         isShiftOp = 0
-        If tk.kind = "OP" And (tk.lexeme = "<<" Or tk.lexeme = ">>") Then
+        If tk.kind = "OP" And (tk.lexeme = "<<" Or tk.lexeme = ">>" Or tk.lexeme = ".>" Or tk.lexeme = "<.") Then
             isShiftOp = 1
         End If
         If IsKeywordOp(tk, "SHL") Or IsKeywordOp(tk, "SHR") Or IsKeywordOp(tk, "ROL") Or IsKeywordOp(tk, "ROR") Then
@@ -680,6 +714,10 @@ Private Function ParseShift(ByRef ps As ParseState) As Integer
         Dim opText As String
         If tk.kind = "KEYWORD" Then
             opText = UCase(tk.lexeme)
+        ElseIf tk.lexeme = ".>" Then
+            opText = "ROL"
+        ElseIf tk.lexeme = "<." Then
+            opText = "ROR"
         Else
             opText = tk.lexeme
         End If
@@ -694,9 +732,10 @@ Private Function ParseShift(ByRef ps As ParseState) As Integer
     Return leftExpr
 End Function
 
+' R2 v5 25 oncelik: kaydirma > & > ^ > | > karsilastirma > NOT/! > AND ... (flags & mask = 0 -> (flags & mask) = 0).
 Function ParseRelation(ByRef ps As ParseState) As Integer
     Dim leftExpr As Integer
-    leftExpr = ParseShift(ps)
+    leftExpr = ParseBitwiseOr(ps)
     If leftExpr = -1 Then Return -1
 
     Do
@@ -707,7 +746,7 @@ Function ParseRelation(ByRef ps As ParseState) As Integer
 
         AdvanceTok ps
         Dim rightExpr As Integer
-        rightExpr = ParseShift(ps)
+        rightExpr = ParseBitwiseOr(ps)
         If rightExpr = -1 Then Return -1
 
         Dim n As Integer
@@ -727,7 +766,7 @@ End Function
 
 Private Function ParseBitwiseAnd(ByRef ps As ParseState) As Integer
     Dim leftExpr As Integer
-    leftExpr = ParseRelation(ps)
+    leftExpr = ParseShift(ps)
     If leftExpr = -1 Then Return -1
 
     Do
@@ -737,7 +776,7 @@ Private Function ParseBitwiseAnd(ByRef ps As ParseState) As Integer
         AdvanceTok ps
 
         Dim rightExpr As Integer
-        rightExpr = ParseRelation(ps)
+        rightExpr = ParseShift(ps)
         If rightExpr = -1 Then Return -1
 
         Dim n As Integer
@@ -775,7 +814,7 @@ Private Function ParseBitwiseXor(ByRef ps As ParseState) As Integer
     Return leftExpr
 End Function
 
-Private Function ParseBitwiseOr(ByRef ps As ParseState) As Integer
+Function ParseBitwiseOr(ByRef ps As ParseState) As Integer
     Dim leftExpr As Integer
     leftExpr = ParseBitwiseXor(ps)
     If leftExpr = -1 Then Return -1
@@ -855,9 +894,40 @@ Private Function IsLogicOrFamily(ByRef tk As Token, ByRef opOut As String) As In
     Return 0
 End Function
 
+' R2 v5 (Mete 2026-12-19): Logic16'nin yedi gereksiz adi dilden kaldirildi; islev formulle yazilir.
+Private Function Logic16RetiredHint(ByRef opRaw As String) As String
+    Select Case UCase(Trim(opRaw))
+    Case "CIMP": Return "a OR NOT b"
+    Case "NIMP": Return "a AND NOT b"
+    Case "NCIMP": Return "NOT a AND b"
+    Case "IDA": Return "a"
+    Case "IDB": Return "b"
+    Case "NOTA": Return "NOT a"
+    Case "NOTB": Return "NOT b"
+    End Select
+    Return ""
+End Function
+
+' NOT / ! : karsilastirmanin altinda, AND'in ustunde (NOT a = b -> NOT (a = b)).
+Private Function ParseNotLevel(ByRef ps As ParseState) As Integer
+    Dim tk As Token
+    tk = CurToken(ps)
+    If (tk.kind = "OP" And tk.lexeme = "!") Or (tk.kind = "KEYWORD" And UCase(tk.lexeme) = "NOT") Then
+        AdvanceTok ps
+        Dim operandExpr As Integer
+        operandExpr = ParseNotLevel(ps)
+        If operandExpr = -1 Then Return -1
+        Dim n As Integer
+        n = MakeNodeFromToken(ps, "UNARY", "", "LNOT", tk)
+        ps.ast.nodes(n).left = operandExpr
+        Return n
+    End If
+    Return ParseRelation(ps)
+End Function
+
 Private Function ParseLogicalAnd(ByRef ps As ParseState) As Integer
     Dim leftExpr As Integer
-    leftExpr = ParseBitwiseOr(ps)
+    leftExpr = ParseNotLevel(ps)
     If leftExpr = -1 Then Return -1
 
     Do
@@ -865,10 +935,14 @@ Private Function ParseLogicalAnd(ByRef ps As ParseState) As Integer
         If IsLogicAndFamily(CurToken(ps), opText) = 0 Then Exit Do
         Dim tk As Token
         tk = CurToken(ps)
+        If Logic16RetiredHint(tk.lexeme) <> "" Then
+            ps.lastError = UCase(Trim(tk.lexeme)) & " islec olarak kaldirildi; yerine " & Logic16RetiredHint(tk.lexeme) & " yazin (Logic16 sadelestirme)"
+            Return -1
+        End If
         AdvanceTok ps
 
         Dim rightExpr As Integer
-        rightExpr = ParseBitwiseOr(ps)
+        rightExpr = ParseNotLevel(ps)
         If rightExpr = -1 Then Return -1
 
         Dim n As Integer
@@ -925,6 +999,10 @@ Private Function ParseLogicalOr(ByRef ps As ParseState) As Integer
         If IsLogicOrFamily(CurToken(ps), opText) = 0 Then Exit Do
         Dim tk As Token
         tk = CurToken(ps)
+        If Logic16RetiredHint(tk.lexeme) <> "" Then
+            ps.lastError = UCase(Trim(tk.lexeme)) & " islec olarak kaldirildi; yerine " & Logic16RetiredHint(tk.lexeme) & " yazin (Logic16 sadelestirme)"
+            Return -1
+        End If
         AdvanceTok ps
 
         Dim rightExpr As Integer

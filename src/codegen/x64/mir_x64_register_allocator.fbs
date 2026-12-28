@@ -183,15 +183,43 @@ Function MIRX64EmitSafeCompareI64(ByRef cg As MIRX64Context, ByRef op As String,
     Return 1
 End Function
 
-Function MIRX64EmitSafeShiftRotateI64(ByRef cg As MIRX64Context, ByRef op As String, ByRef errText As String) As Integer
+' R2 v5 §7: one direction of a 64-bit shift on rax by rcx (rcx unsigned): 64 and more -> SHL/SHR 0, SAR sign fill.
+Private Sub MIRX64EmitClampedShift(ByRef cg As MIRX64Context, ByRef kindText As String)
+    Select Case kindText
+    Case "SAR"
+        MIRX64Emit cg, "    mov r11d, 63"
+        MIRX64Emit cg, "    cmp rcx, r11"
+        MIRX64Emit cg, "    cmova rcx, r11"
+        MIRX64Emit cg, "    sar rax, cl"
+    Case Else
+        MIRX64Emit cg, "    " & LCase(kindText) & " rax, cl"
+        MIRX64Emit cg, "    xor r11d, r11d"
+        MIRX64Emit cg, "    cmp rcx, 63"
+        MIRX64Emit cg, "    cmova rax, r11"
+    End Select
+End Sub
+
+Function MIRX64EmitSafeShiftRotateI64(ByRef cg As MIRX64Context, ByRef op As String, ByRef errText As String, ByVal leftUnsigned As Integer = 0) As Integer
     MIRX64Emit cg, "    mov rcx, r10"
     Select Case UCase(Trim(op))
-    Case "SHL"
-        MIRX64Emit cg, "    shl rax, cl"
-    Case "SHR"
-        MIRX64Emit cg, "    sar rax, cl"
-    Case "USHR"
-        MIRX64Emit cg, "    shr rax, cl"
+    Case "SHL", "SHR", "USHR"
+        ' R2 v5 §7: a negative count reverses the direction (a SHL -n = a SHR n).
+        Dim fwdKind As String, revKind As String
+        Select Case UCase(Trim(op))
+        Case "SHL": fwdKind = "SHL": revKind = IIf(leftUnsigned <> 0, "SHR", "SAR")
+        Case "SHR": fwdKind = "SAR": revKind = "SHL"
+        Case Else: fwdKind = "SHR": revKind = "SHL"
+        End Select
+        Dim negLabel As String = MIRX64NextLabel(cg, "shift_neg")
+        Dim doneLabel As String = MIRX64NextLabel(cg, "shift_done")
+        MIRX64Emit cg, "    test rcx, rcx"
+        MIRX64Emit cg, "    js " & negLabel
+        MIRX64EmitClampedShift cg, fwdKind
+        MIRX64Emit cg, "    jmp " & doneLabel
+        MIRX64Emit cg, negLabel & ":"
+        MIRX64Emit cg, "    neg rcx"
+        MIRX64EmitClampedShift cg, revKind
+        MIRX64Emit cg, doneLabel & ":"
     Case "ROL"
         MIRX64Emit cg, "    rol rax, cl"
     Case "ROR"

@@ -252,7 +252,7 @@ const fileInteger = (value, label, minimum = 0) => {
 };
 const fileChannel = value => {
   const channel = fileInteger(value, 'channel must be in 1..255', 1);
-  if (channel > 255) throw new Error('UXB_WASM_FILE_CHANNEL_RANGE: ' + channel);
+  if (channel > 255) throw new Error('UXB_WASM_FILE_CHANNEL_RANGE: channel must be in 1..255, not ' + channel);
   return channel;
 };
 const fileState = channel => {
@@ -431,8 +431,14 @@ const stringOp = (id, a, b) => {
     case 16: { const raw = new TextEncoder().encode(text(a)); const p = b|0; if (p < 0 || p >= raw.length) return 1; const c = raw[p]; return c < 192 ? 1 : c < 224 ? 2 : c < 240 ? 3 : 4; }
     // S-823: SPACE(n) -> n bosluk; n <= 0 bos metin (AST/MIR/native ile ayni).
     case 17: return internText(' '.repeat(Math.max(0, a | 0)));
-    // S-807: CPLEN(s) / LEN(CODEPOINT, s) -> UTF-8 baytlarindan devam bayti (10xxxxxx) olmayanlarin sayisi.
-    case 18: { const t = text(a); let n = 0; for (let i = 0; i < t.length; i++) if ((t.charCodeAt(i) & 192) !== 128) n++; return n; }
+    // S-807: CPLEN(s) / LEN(CODEPOINT, s) -> kod noktasi sayisi. text() UTF-8'i JS metnine cozer; vekil ciftler
+    // (BMP disi) tek kod noktasidir, bu yuzden Array.from ile sayilir.
+    case 18: return Array.from(text(a)).length;
+    // R2 D-056/057: LEN(GRAPHEME, s) -> Unicode bolutleyicisiyle grafem kumesi sayisi; saglayici yoksa acik hata.
+    case 19: {
+      if (typeof Intl === 'undefined' || typeof Intl.Segmenter !== 'function') throw new Error('UXB_GRAPHEME_PROVIDER_MISSING: LEN(GRAPHEME) needs Intl.Segmenter');
+      let n = 0; for (const _ of new Intl.Segmenter('und', { granularity: 'grapheme' }).segment(text(a))) n++; return n;
+    }
     case 99: throw new Error(text(a));
     default: throw new Error('UXB_WASM_STRING_OPERATION_UNBOUND:' + id);
   }

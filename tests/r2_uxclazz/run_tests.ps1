@@ -1,5 +1,6 @@
 param(
-    [string]$Python = 'python'
+    [string]$Python = 'python',
+    [Alias('Compiler')][string]$Uxb = ''
 )
 $ErrorActionPreference = 'Continue'
 $passed = 0; $failed = 0
@@ -18,7 +19,9 @@ if (Test-Path $out) {
     $generated = Get-Content $out -Raw
     Check 'DERIVE JSON uses doubled uXBasic quotes' ($generated.Contains('"""Name"":') -and $generated -notmatch '\\\"Name') $generated
     Check 'DERIVE JSON emits ToJson method' ($generated -match 'METHOD ToJson\(\) AS STRING') $generated
-    $compiler = Join-Path $root 'build\compiler\uxb_x64.new.exe'
+    # Derleyici: -Uxb, yoksa kurulumun bin\uxb.exe'si; eski sabit build\compiler yolu yok olunca 6 denetim sessizce atlaniyordu.
+    $compiler = if ($Uxb) { $Uxb } else { Join-Path $root 'bin\uxb.exe' }
+    Check 'UXClazz runtime compiler exists' (Test-Path $compiler) $compiler
     if (Test-Path $compiler) {
         $compileText = (& $compiler run $out --target ast 2>&1 | Out-String)
         Check 'generated DERIVE JSON source passes compiler AST' ($LASTEXITCODE -eq 0) $compileText

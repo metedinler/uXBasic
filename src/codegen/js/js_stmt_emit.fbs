@@ -25,6 +25,10 @@ End Function
 ' parameter through every JS emit function, to keep the change contained.
 Dim Shared gJsCurrentModulePtr As MIRModule Ptr
 Dim Shared gJsCurrentFunctionPtr As MIRFunction Ptr
+' S-829: SHELL ... OUTVAR/ERRVAR/CODEVAR name the variables SHELL fills; MIR gives them just before SHELL.
+Dim Shared gJsShellOutVar As String
+Dim Shared gJsShellErrVar As String
+Dim Shared gJsShellCodeVar As String
 
 ' S-085: I64/U64 degerlerin JS tasiyicisi BigInt'tir. Degismez: genis tipli yuvaya yazilan deger ux.i64/ux.u64 ile BigInt'e
 ' sarilir; genis sonuclu islem islenenlerini ux.i64/ux.u64 ile okur (Number da kabul eder); genis olmayan sonuclu islem
@@ -571,7 +575,7 @@ Private Function UXBJsIsRuntimeBuiltinName(ByRef callName As String) As Integer
         Return 1
     Case "_UXB_VAL_STATUS", "_UXB_VALI8_VALUE", "_UXB_VALU8_VALUE", "_UXB_VALI16_VALUE", "_UXB_VALU16_VALUE", "_UXB_VALI32_VALUE", "_UXB_VALU32_VALUE", "_UXB_VALI64_VALUE", "_UXB_VALU64_VALUE", "_UXB_VALF32_VALUE", "_UXB_VALF64_VALUE"   ' TIP-P2b
         Return 1
-    Case "ASC", "CHR", "VAL", "STR", "CINT", "CLNG", "CSNG", "CDBL", "LEN", "CPLEN", "CPCOUNT", "LEFT", "RIGHT", "MID", "INSTR", "LCASE", "UCASE", "LTRIM", "RTRIM", "TRIM", "SPACE", "STRING", "HEX", "OCT", "BIN", "BIGINIT", "RATIONAL.FROM_I64", "RATIONAL.FROM_PAIR", "RATIONAL.ADD", "RATIONAL.SUB", "RATIONAL.MUL", "RATIONAL.DIV", "RATIONAL.EQ", "RATIONAL.NE", "RATIONAL.LT", "RATIONAL.LE", "RATIONAL.GT", "RATIONAL.GE"
+    Case "ASC", "CHR", "VAL", "STR", "CINT", "CLNG", "CSNG", "CDBL", "LEN", "CPLEN", "CPCOUNT", "GRAPHEMECOUNT", "LEFT", "RIGHT", "MID", "INSTR", "LCASE", "UCASE", "LTRIM", "RTRIM", "TRIM", "SPACE", "STRING", "HEX", "OCT", "BIN", "BIGINIT", "RATIONAL.FROM_I64", "RATIONAL.FROM_PAIR", "RATIONAL.ADD", "RATIONAL.SUB", "RATIONAL.MUL", "RATIONAL.DIV", "RATIONAL.EQ", "RATIONAL.NE", "RATIONAL.LT", "RATIONAL.LE", "RATIONAL.GT", "RATIONAL.GE"
         Return 1
     End Select
     Return 0
@@ -583,7 +587,7 @@ Private Function UXBJsEmitRuntimeBuiltin(ByRef ins As MIRIRInstruction, ByRef ou
         If Trim(ins.result) <> "" Then outText &= "      " & UXBJsAssignTarget(ins.result) & " = ux.builtin(" & UXBJsQuote(callName) & ", []);" & Chr(10)
     Case "ABS", "SQR", "SQRT", "SIN", "COS", "TAN", "ATN", "LOG", "EXP", "FIX", "INT", "ROUND", "ROUND_EVEN", "ROUND_AWAY", "ROUND_TRUNC", "ROUND_FLOOR", "ROUND_CEIL", "SGN", "RND", "TIMER", "ISNAN", "ISINF", "ISFINITE", "_UXB_VAL_STATUS", "_UXB_VALI8_VALUE", "_UXB_VALU8_VALUE", "_UXB_VALI16_VALUE", "_UXB_VALU16_VALUE", "_UXB_VALI32_VALUE", "_UXB_VALU32_VALUE", "_UXB_VALI64_VALUE", "_UXB_VALU64_VALUE", "_UXB_VALF32_VALUE", "_UXB_VALF64_VALUE"
         If Trim(ins.result) <> "" Then outText &= "      " & UXBJsAssignTarget(ins.result) & " = ux.builtin(" & UXBJsQuote(callName) & ", [" & args & "]);" & Chr(10)
-    Case "ASC", "CHR", "VAL", "STR", "CINT", "CLNG", "CSNG", "CDBL", "LEN", "CPLEN", "CPCOUNT", "LEFT", "RIGHT", "MID", "INSTR", "LCASE", "UCASE", "LTRIM", "RTRIM", "TRIM", "SPACE", "STRING", "HEX", "OCT", "BIN", "BIGINIT", "RATIONAL.FROM_I64", "RATIONAL.FROM_PAIR", "RATIONAL.ADD", "RATIONAL.SUB", "RATIONAL.MUL", "RATIONAL.DIV", "RATIONAL.EQ", "RATIONAL.NE", "RATIONAL.LT", "RATIONAL.LE", "RATIONAL.GT", "RATIONAL.GE"
+    Case "ASC", "CHR", "VAL", "STR", "CINT", "CLNG", "CSNG", "CDBL", "LEN", "CPLEN", "CPCOUNT", "GRAPHEMECOUNT", "LEFT", "RIGHT", "MID", "INSTR", "LCASE", "UCASE", "LTRIM", "RTRIM", "TRIM", "SPACE", "STRING", "HEX", "OCT", "BIN", "BIGINIT", "RATIONAL.FROM_I64", "RATIONAL.FROM_PAIR", "RATIONAL.ADD", "RATIONAL.SUB", "RATIONAL.MUL", "RATIONAL.DIV", "RATIONAL.EQ", "RATIONAL.NE", "RATIONAL.LT", "RATIONAL.LE", "RATIONAL.GT", "RATIONAL.GE"
         If Trim(ins.result) <> "" Then
             If callName = "STR" And ins.operandCount >= 2 And UXBJsTypeIsF32(UXBJsStaticTypeForOperand(ins.operands(1))) <> 0 Then
                 outText &= "      " & UXBJsAssignTarget(ins.result) & " = ux.formatF32(" & UXBJsOperand(ins.operands(1)) & ");" & Chr(10)
@@ -610,6 +614,33 @@ Private Function UXBJsEmitCall(ByRef ins As MIRIRInstruction, ByRef outText As S
     ' S-030 (2026-12-18): SLOT_DEF/SLOT_CAP only register a task lane's metadata (the MIR interpreter keeps
     ' it in a table, native x64 emits nothing); SPAWN/TASKGROUP do not read it, so the web targets emit nothing.
     If UCase(callName) = "SLOT_DEF" Or UCase(callName) = "SLOT_CAP" Then Return 1
+    ' S-829 (R2 E): SHELL and its clauses, as the MIR interpreter (mir_interp.fbs SHELL_*): the clauses set
+    ' options, SHELL runs the command (Node host, ux_runtime_core.js SHELL_RUN) and fills the named variables.
+    Select Case UCase(callName)
+    Case "SHELL_OUTVAR", "SHELL_ERRVAR", "SHELL_CODEVAR"
+        If ins.operandCount > 1 Then
+            If UCase(callName) = "SHELL_OUTVAR" Then gJsShellOutVar = Trim(ins.operands(1))
+            If UCase(callName) = "SHELL_ERRVAR" Then gJsShellErrVar = Trim(ins.operands(1))
+            If UCase(callName) = "SHELL_CODEVAR" Then gJsShellCodeVar = Trim(ins.operands(1))
+        End If
+        Return 1
+    Case "SHELL_TIMEOUT", "SHELL_RUNPATH", "SHELL_OUTPATH", "SHELL_ERRPATH", "SHELL_NOWAIT"
+        Dim shOptVal As String = "0"
+        If ins.operandCount > 1 Then
+            If Trim(ins.operands(1)) <> "" Then shOptVal = UXBJsOperand(ins.operands(1))
+        End If
+        outText &= "      await ux.callHost(""SHELL_OPT"", [" & UXBJsQuote(Mid(UCase(callName), 7)) & ", " & shOptVal & "]);" & Chr(10)
+        Return 1
+    Case "SHELL"
+        If ins.operandCount < 2 Then errText = "JS SHELL command missing": Return 0
+        outText &= "      { const __uxb_sh = await ux.callHost(""SHELL_RUN"", [" & UXBJsOperand(ins.operands(1)) & "]);"
+        If gJsShellOutVar <> "" Then outText &= " " & UXBJsAssignTarget(gJsShellOutVar) & " = __uxb_sh.out;"
+        If gJsShellErrVar <> "" Then outText &= " " & UXBJsAssignTarget(gJsShellErrVar) & " = __uxb_sh.err;"
+        If gJsShellCodeVar <> "" Then outText &= " " & UXBJsAssignTarget(gJsShellCodeVar) & " = __uxb_sh.code;"
+        outText &= " }" & Chr(10)
+        gJsShellOutVar = "": gJsShellErrVar = "": gJsShellCodeVar = ""
+        Return 1
+    End Select
 
     If callName = "__UXB_DATA_APPEND" Or callName = "__UXB_DATA_RESTORE" Then
         outText &= "      await ux.callHost(" & UXBJsQuote(callName) & ", [" & args & "]);" & Chr(10)
@@ -720,12 +751,12 @@ Private Sub UXBJsEmitCompoundAssign(ByRef ins As MIRIRInstruction, ByRef outText
             Case "IDIV": e = "ux.div64(" & lhs & ", " & r & u & ")"
             Case "MOD": e = "ux.mod64(" & lhs & ", " & r & u & ")"
             Case "DIV": e = w & "(Number(" & lhs & ") / Number(" & r & "))"
-            Case "SHL": e = "ux.bit64(ux.big(" & lhs & ") << (ux.big(" & r & ") & 63n)" & u & ")"
+            Case "SHL": e = "ux.bit64(ux.shiftBig(" & lhs & ", " & r & ", 0, " & IIf(u <> "", "1", "0") & ")" & u & ")"
             Case "SHR"
                 If u <> "" Then
-                    e = "ux.bit64(BigInt.asUintN(64, ux.big(" & lhs & ")) >> (ux.big(" & r & ") & 63n)" & u & ")"
+                    e = "ux.bit64(ux.shiftBig(" & lhs & ", " & r & ", 2, 1)" & u & ")"
                 Else
-                    e = "ux.bit64(BigInt.asIntN(64, ux.big(" & lhs & ")) >> (ux.big(" & r & ") & 63n))"
+                    e = "ux.bit64(ux.shiftBig(" & lhs & ", " & r & ", 1, 0))"
                 End If
             Case "OR": e = "ux.or64(" & lhs & ", " & r & u & ")"
             Case "XOR": e = "ux.xor64(" & lhs & ", " & r & u & ")"
@@ -896,14 +927,14 @@ Private Function UXBJsWideBinaryExpression(ByRef ins As MIRIRInstruction, ByRef 
         Case "AND": exprOut = "ux.and64(" & l & ", " & r & u & ")"
         Case "OR": exprOut = "ux.or64(" & l & ", " & r & u & ")"
         Case "XOR": exprOut = "ux.xor64(" & l & ", " & r & u & ")"
-        Case "SHL": exprOut = "ux.bit64(" & a & " << " & sh & u & ")"
+        Case "SHL": exprOut = "ux.bit64(ux.shiftBig(" & a & ", " & b & ", 0, " & IIf(u <> "", "1", "0") & ")" & u & ")"
         Case "SHR"
             If u <> "" Then
-                exprOut = "ux.bit64(BigInt.asUintN(64, " & a & ") >> " & sh & u & ")"
+                exprOut = "ux.bit64(ux.shiftBig(" & a & ", " & b & ", 2, 1)" & u & ")"
             Else
-                exprOut = "ux.bit64(BigInt.asIntN(64, " & a & ") >> " & sh & ")"
+                exprOut = "ux.bit64(ux.shiftBig(" & a & ", " & b & ", 1, 0))"
             End If
-        Case "USHR": exprOut = "ux.bit64(BigInt.asUintN(64, " & a & ") >> " & sh & u & ")"
+        Case "USHR": exprOut = "ux.bit64(ux.shiftBig(" & a & ", " & b & ", 2, 1)" & u & ")"
         Case "NAND": exprOut = "ux.bit64(~(" & a & " & " & b & ")" & u & ")"
         Case "NOR": exprOut = "ux.bit64(~(" & a & " | " & b & ")" & u & ")"
         Case "XNOR": exprOut = "ux.bit64(~(" & a & " ^ " & b & ")" & u & ")"
@@ -1086,10 +1117,13 @@ Public Function UXBJsEmitInstruction(ByRef ins As MIRIRInstruction, ByRef outTex
         If Trim(ins.result) <> "" And ins.operandCount >= 2 Then
             If UXBJsTypeIsWide(ins.resultType) <> 0 Then
                 outText &= "      " & UXBJsAssignTarget(ins.result) & " = ux.pow64(" & UXBJsOperand(ins.operands(0)) & ", " & UXBJsOperand(ins.operands(1)) & UXBJsWideU(ins.resultType) & ");" & Chr(10)
-            Else
+            ElseIf UXBJsTypeIsIntegral(ins.resultType) = 0 Then
                 lhs = UXBJsOperandNumber(ins.operands(0))
                 rhs = UXBJsOperandNumber(ins.operands(1))
                 outText &= "      " & UXBJsAssignTarget(ins.result) & " = " & UXBJsBinaryExpression(op, lhs, rhs) & ";" & Chr(10)
+            Else
+                ' S-834: tamsayi sonuc tamsayi us kuralindan gecer (Math.pow 2 ** -1 = 0.5 verirdi).
+                outText &= "      " & UXBJsAssignTarget(ins.result) & " = ux.pow64(" & UXBJsOperand(ins.operands(0)) & ", " & UXBJsOperand(ins.operands(1)) & ");" & Chr(10)
             End If
         End If
 
@@ -1413,14 +1447,15 @@ Public Function UXBJsEmitInstruction(ByRef ins As MIRIRInstruction, ByRef outTex
                         End Select
                         If shiftBits > 0 Then
                             Dim shiftSrc As String = "ux.big(" & UXBJsOperand(ins.operands(0)) & ")"
-                            Dim shiftCnt As String = "(ux.big(" & UXBJsOperand(ins.operands(1)) & ") & 63n)"
+                            ' R2 v5 §7: eksi miktar yonu cevirir, genislik asimi 0 / isaret dolgusu (ux.shiftBig).
+                            Dim shiftCnt As String = UXBJsOperand(ins.operands(1))
                             Dim shiftCore As String
                             If op = "SHL" Then
-                                shiftCore = "(" & shiftSrc & " << " & shiftCnt & ")"
+                                shiftCore = "ux.shiftBig(" & shiftSrc & ", " & shiftCnt & ", 0, 0)"
                             ElseIf op = "USHR" OrElse shiftUnsigned <> 0 Then
-                                shiftCore = "(BigInt.asUintN(" & LTrim(Str(shiftBits)) & ", " & shiftSrc & ") >> " & shiftCnt & ")"
+                                shiftCore = "ux.shiftBig(BigInt.asUintN(" & LTrim(Str(shiftBits)) & ", " & shiftSrc & "), " & shiftCnt & ", 2, 1)"
                             Else
-                                shiftCore = "(BigInt.asIntN(" & LTrim(Str(shiftBits)) & ", " & shiftSrc & ") >> " & shiftCnt & ")"
+                                shiftCore = "ux.shiftBig(BigInt.asIntN(" & LTrim(Str(shiftBits)) & ", " & shiftSrc & "), " & shiftCnt & ", 1, 0)"
                             End If
                             binExpr = "Number(BigInt.as" & IIf(shiftUnsigned <> 0, "Uint", "Int") & "N(" & LTrim(Str(shiftBits)) & ", " & shiftCore & "))"
                         End If

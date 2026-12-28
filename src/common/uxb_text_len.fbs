@@ -1,6 +1,8 @@
 #ifndef UXB_TEXT_LEN_FBS
 #define UXB_TEXT_LEN_FBS
 
+#include once "uxb_grapheme_table_generated.fbs"
+
 ' D30-11 / R2 A-04: one implementation of LEN selectors for interpreter paths.
 ' The default and UTF8 selector are byte lengths; Unicode selectors count decoded
 ' scalar values, UTF16 counts surrogate pairs as two code units, and ASCII is a
@@ -47,6 +49,89 @@ Private Function UXBTextUtf8Decode(ByRef textValue As String, ByVal bytePos As I
     Return 1
 End Function
 
+' R2 D-056/057, v5 2.3: grafem kumesi ozelligi (tools/unicode/uxb_grafem_tablo_uret.mjs ile Unicode'un
+' kendi Intl.Segmenter davranisindan uretilmis tablo). Dusuk 5 bit sinif, 32 = Extended_Pictographic,
+' 64/128/192 = InCB Consonant/Linker/Extend. C++ (uxb_runtime_mir.cpp) ayni tabloyu ve kurali kullanir.
+Private Function UXBGraphemeProp(ByVal cp As LongInt) As Integer
+    Dim lo As Integer = 0, hi As Integer = UXB_GRAPHEME_RANGE_COUNT - 1
+    Do While lo <= hi
+        Dim probeIdx As Integer = (lo + hi) \ 2
+        If cp < UXBGraphemeRangeStart(probeIdx) Then
+            hi = probeIdx - 1
+        ElseIf cp > UXBGraphemeRangeEnd(probeIdx) Then
+            lo = probeIdx + 1
+        Else
+            Return UXBGraphemeRangeProp(probeIdx)
+        End If
+    Loop
+    Return 0
+End Function
+
+' UAX #29 genisletilmis grafem kumesi sayisi (GB3..GB999, GB9c ve GB11 dahil). Gecersiz UTF-8: -1.
+Function UXBTextGraphemeCount(ByRef textValue As String) As Integer
+    Dim i As Integer = 1, n As Integer = 0
+    Dim prevProp As Integer = 0, riRun As Integer = 0, emojiState As Integer = 0, incbState As Integer = 0
+    Do While i <= Len(textValue)
+        Dim w As Integer, cp As LongInt
+        If UXBTextUtf8Decode(textValue, i, w, cp) = 0 Then Return -1
+        i += w
+        Dim cur As Integer = UXBGraphemeProp(cp)
+        Dim cb As Integer = cur And 31, ci As Integer = cur And 192
+        Dim brk As Integer = 1
+        If n > 0 Then
+            Dim pb As Integer = prevProp And 31
+            If pb = 1 AndAlso cb = 2 Then
+                brk = 0
+            ElseIf pb = 1 OrElse pb = 2 OrElse pb = 3 Then
+                brk = 1
+            ElseIf cb = 1 OrElse cb = 2 OrElse cb = 3 Then
+                brk = 1
+            ElseIf pb = 9 AndAlso (cb = 9 OrElse cb = 10 OrElse cb = 12 OrElse cb = 13) Then
+                brk = 0
+            ElseIf (pb = 12 OrElse pb = 10) AndAlso (cb = 10 OrElse cb = 11) Then
+                brk = 0
+            ElseIf (pb = 13 OrElse pb = 11) AndAlso cb = 11 Then
+                brk = 0
+            ElseIf cb = 4 OrElse cb = 5 OrElse cb = 8 Then
+                brk = 0
+            ElseIf pb = 7 Then
+                brk = 0
+            ElseIf incbState = 2 AndAlso ci = 64 Then
+                brk = 0
+            ElseIf emojiState = 2 AndAlso (cur And 32) <> 0 Then
+                brk = 0
+            ElseIf pb = 6 AndAlso cb = 6 AndAlso (riRun Mod 2) = 1 Then
+                brk = 0
+            End If
+        End If
+        If brk <> 0 Then n += 1
+        If cb = 6 Then
+            If brk <> 0 Then riRun = 1 Else riRun += 1
+        Else
+            riRun = 0
+        End If
+        If (cur And 32) <> 0 Then
+            emojiState = 1
+        ElseIf emojiState = 1 AndAlso cb = 4 Then
+            emojiState = 1
+        ElseIf emojiState = 1 AndAlso cb = 5 Then
+            emojiState = 2
+        Else
+            emojiState = 0
+        End If
+        If ci = 64 Then
+            incbState = 1
+        ElseIf incbState >= 1 AndAlso ci = 128 Then
+            incbState = 2
+        ElseIf incbState >= 1 AndAlso ci = 192 Then
+        Else
+            incbState = 0
+        End If
+        prevProp = cur
+    Loop
+    Return n
+End Function
+
 Function UXBTextLenSelector(ByRef selectorIn As String, ByRef textValue As String) As Integer
     Dim selector As String = UCase(Trim(selectorIn))
     If selector = "" Or selector = "UTF8" Or selector = "BYTES" Then Return Len(textValue)
@@ -64,9 +149,7 @@ Function UXBTextLenSelector(ByRef selectorIn As String, ByRef textValue As Strin
     Case "UTF32", "CODEPOINT": Return scalarCount
     Case "UTF16": Return utf16Count
     Case "GRAPHEME"
-        ' The first provider is intentionally conservative: one scalar is one
-        ' grapheme. A manifest-pinned grapheme provider can replace this branch.
-        Return scalarCount
+        Return UXBTextGraphemeCount(textValue)
     Case "ASCII"
         For i = 1 To Len(textValue)
             If (Asc(Mid(textValue, i, 1)) And &HFF) > &H7F Then Return -1

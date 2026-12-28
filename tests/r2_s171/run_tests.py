@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -23,7 +24,10 @@ def main() -> int:
     rows = []
     positive = SUITE / "dim_loop_scope.uxb"
     expected = "1\n2"
-    parity_out = ROOT / "reports" / "r2_s171_20261207" / "positive_six_engine"
+    # The parity runner refuses an existing output folder (evidence is never overwritten), so every run gets
+    # its own folder; a fixed folder made every later run fail and read the first run's stale results.json.
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    parity_out = ROOT / "reports" / "r2_s171_20261207" / ("positive_six_engine_" + stamp + "_" + str(os.getpid()))
     parity_cmd = [sys.executable, str(ROOT / "tests" / "support" / "run_six_engine_parity.py"),
                   "--compiler", str(compiler), "--suite", str(SUITE), "--out", str(parity_out),
                   "--engines", "AST", "MIR", "MIR-x64", "AST-x64", "JS", "WASM",

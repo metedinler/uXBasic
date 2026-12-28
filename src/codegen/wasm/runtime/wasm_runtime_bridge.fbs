@@ -27,6 +27,8 @@ Function UXBWasmRuntimeBridgeJs(ByRef moduleValue As MIRModule) As String
     s &= "    case 9: printRow=Math.max(1,a|0); printColumn=Math.max(1,b|0)-1; if(typeof process!=='undefined'&&process.stdout?.isTTY) process.stdout.write('\x1b['+printRow+';'+(printColumn+1)+'H'); else if(globalThis.ux?.locate) globalThis.ux.locate(printRow,printColumn+1); return 0;" & Chr(10)
     s &= "    case 10: return Math.abs(a|0)|0; case 11: return Math.sqrt(a|0)|0; case 12: return Math.sin(a|0)|0; case 13: return Math.cos(a|0)|0;" & Chr(10)
     s &= "    case 14: return Math.tan(a|0)|0; case 15: return Math.atan(a|0)|0; case 16: return Math.log(a|0)|0; case 17: return Math.exp(a|0)|0;" & Chr(10)
+    ' S-834: tamsayi us (POW, id 18) tamsayi yolunda bagli degildi. Kural MIR/x64/JS ile ayni: tam hesap, negatif us kesilir.
+    s &= "    case 18: { let x=BigInt(a|0), e=b|0; if(e<0){ if(x===0n) throw new Error('UXB_DIV_ZERO: division by zero'); if(x===1n) return 1; if(x===-1n) return (e%2===0)?1:-1; return 0; } let r=1n; while(e>0){ if(e&1) r=BigInt.asIntN(64,r*x); e=Math.floor(e/2); if(e>0) x=BigInt.asIntN(64,x*x); } return Number(BigInt.asIntN(32,r))|0; }" & Chr(10)
     s &= "    case 80: { const h=nextHandle++; const n=Math.max(0,a|0); arrays.set(h,{lower:c|0,data:new Array(n).fill(b|0)}); return h|0; }" & Chr(10)
     s &= "    case 81: { const r=arrays.get(a|0); if(!r) throw new Error('UXB_WASM_ARRAY_MISSING:'+a); const i=(b|0)-(r.lower|0); if(i<0||i>=r.data.length) throw new Error('array index out of bounds'); return Number(r.data[i]||0)|0; }" & Chr(10)
     s &= "    case 82: { const r=arrays.get(a|0); if(!r) throw new Error('UXB_WASM_ARRAY_MISSING:'+a); const i=(b|0)-(r.lower|0); if(i<0||i>=r.data.length) throw new Error('array index out of bounds'); r.data[i]=c|0; return c|0; }" & Chr(10)
@@ -70,6 +72,15 @@ Function UXBWasmRuntimeBridgeJs(ByRef moduleValue As MIRModule) As String
     s &= "    case 96: { if(!objects.has(a|0)) throw new Error('UXB_OBJECT_TARGET_MISSING: method call on a null object reference'); return a|0; }" & Chr(10)
     ' S-538: END inside a routine ends the whole program: the signal unwinds the WASM frames to the runner's catch, which treats it as a normal end.
     s &= "    case 97: { const e=new Error('UXB_PROGRAM_END'); e.uxbProgramEnd=true; throw e; }" & Chr(10)
+    ' S-829: SHELL (native runtime rules, native/uxb_runtime/uxb_runtime_shell.cpp; same as the JS target's Node provider).
+    s &= "    case 200: { const k=a|0; if(k===1) wasmShell.timeout=Math.max(0,b|0); else if(k===2) wasmShell.runPath=text(b); else if(k===3) wasmShell.outPath=text(b); else if(k===4) wasmShell.errPath=text(b); else if(k===5) wasmShell.nowait=true; return 0; }" & Chr(10)
+    s &= "    case 201: { const o=wasmShell; wasmShell={nowait:false,timeout:0,runPath:'',outPath:'',errPath:''}; const cmd=text(a); if(cmd.trim()==='') throw new Error('SHELL failed: empty shell command');" & Chr(10)
+    s &= " const cp=require('child_process'), fs=require('fs'); const win=process.platform==='win32'; const file=win?'cmd.exe':'sh'; const argv=win?['/d','/s','/c','""'+cmd+'""']:['-c',cmd];" & Chr(10)
+    s &= " const base={cwd:o.runPath||undefined,windowsVerbatimArguments:win,windowsHide:true}; if(o.nowait){ const so=o.outPath?fs.openSync(o.outPath,'w'):'ignore', se=o.errPath?fs.openSync(o.errPath,'w'):'ignore'; const ch=cp.spawn(file,argv,{...base,detached:true,stdio:['ignore',so,se]}); ch.unref(); wasmShellOut=''; wasmShellErr=''; return 0; }" & Chr(10)
+    s &= " const r=cp.spawnSync(file,argv,{...base,timeout:o.timeout>0?o.timeout:undefined,encoding:'utf8',maxBuffer:1<<30}); if(r.error&&r.error.code==='ETIMEDOUT') throw new Error('SHELL failed: shell timeout'); if(r.error) throw new Error('SHELL failed: '+r.error.message);" & Chr(10)
+    s &= " wasmShellOut=String(r.stdout??''); wasmShellErr=String(r.stderr??''); if(o.outPath&&wasmShellOut.trim()!=='') fs.writeFileSync(o.outPath,wasmShellOut); if(o.errPath&&wasmShellErr.trim()!=='') fs.writeFileSync(o.errPath,wasmShellErr); return (r.status??0)|0; }" & Chr(10)
+    s &= "    case 202: return internText(wasmShellOut);" & Chr(10)
+    s &= "    case 203: return internText(wasmShellErr);" & Chr(10)
     s &= "    case 160: { const k=a|0; if(k!==0 && !dataLabels.has(text(k))) dataLabels.set(text(k),dataItems.length); dataItems.push(b|0); return b|0; }" & Chr(10)
     s &= "    case 161: { if(dataCursor>=dataItems.length) throw new Error('UXB_DATA_EXHAUSTED'); return dataItems[dataCursor++]|0; }" & Chr(10)
     s &= "    case 162: { const k=a|0; if(k===0){ dataCursor=0; return 0; } const n=text(k); if(!dataLabels.has(n)) throw new Error('UXB_DATA_LABEL_UNKNOWN: '+n); dataCursor=dataLabels.get(n); return 0; }" & Chr(10)
@@ -80,6 +91,7 @@ Function UXBWasmRuntimeBridgeJs(ByRef moduleValue As MIRModule) As String
     s &= "  throw new Error('uXBasic WASM host import is not bound: id='+id);" & Chr(10)
     s &= "};" & Chr(10)
     ' S-828: host task table (see hostCall16 180..188). K5 as MIR/x64: an ERROR task never read ends the program with an error.
+    s &= "let wasmShell = {nowait:false,timeout:0,runPath:'',outPath:'',errPath:''}; let wasmShellOut = ''; let wasmShellErr = '';" & Chr(10)
     s &= "const wasmTasks = new Map(); let wasmTaskPendingI64 = null; let wasmTaskLast = 0;" & Chr(10)
     s &= "const wasmTaskFailure = (t) => { if(t.status==='ERROR'){ t.read=true; return 'gorev hatasi ('+t.name+'): '+t.error; } if(t.status==='CANCELLED'){ t.read=true; return 'gorev iptal edildi ('+t.name+'): CANCELLED'; } return ''; };" & Chr(10)
     s &= "globalThis.uxbWasmTasksFinish = () => { for(const t of wasmTasks.values()){ if(t.kind==='TASK' && t.status==='ERROR' && !t.read) throw new Error('okunmamis gorev hatasi ('+t.name+'): '+t.error); } };" & Chr(10)

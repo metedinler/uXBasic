@@ -65,7 +65,21 @@ Private Function UXBWasmIntegerBinary(ByRef ins As MIRIRInstruction, ByRef op As
     Case "SHR", "USHR": opText = "shr" & sx
     End Select
     Dim s As String = UXBWasmTypedValue(ins.operands(0), domainType) & UXBWasmTypedValue(ins.operands(1), domainType)
-    s &= "      " & c & "." & opText & Chr(10)
+    If op = "SHL" OrElse op = "SHR" OrElse op = "USHR" Then
+        ' R2 v5 §7: kind 0/3 SHL (3: unsigned left), 1 arithmetic SHR, 2 logical SHR; see UXBWasmShiftWat.
+        Dim shiftKind As Integer
+        If op = "SHL" Then
+            shiftKind = IIf(uns <> 0, 3, 0)
+        ElseIf op = "USHR" OrElse uns <> 0 Then
+            shiftKind = 2
+        Else
+            shiftKind = 1
+        End If
+        gUxbWasmNeedShift = 1
+        s &= "      i32.const " & LTrim(Str(shiftKind)) & Chr(10) & "      call $__uxb_shift_" & c & Chr(10)
+    Else
+        s &= "      " & c & "." & opText & Chr(10)
+    End If
     If isCmp <> 0 Then
         ' S-628: comparisons produce 0/1; uXBasic TRUE is the full -1 mask.
         s &= "      i32.const -1" & Chr(10) & "      i32.mul" & Chr(10)
@@ -74,6 +88,24 @@ Private Function UXBWasmIntegerBinary(ByRef ins As MIRIRInstruction, ByRef op As
         s &= UXBWasmConvert(domainType, resultType)
     End If
     Return s & UXBWasmEmitVarSet(ins.result)
+End Function
+
+' R2 v5 §7: shift with direction and width rules: a negative count reverses the direction, a count of the carrier
+' width or more gives 0 (SHL, logical SHR) or the sign fill (arithmetic SHR). Same rule as MIR, x64 and JS.
+Public Function UXBWasmShiftWat(ByRef c As String, ByVal maxBits As Integer) As String
+    Dim m As String = LTrim(Str(maxBits))
+    Dim s As String
+    s = "  (func $__uxb_shift_" & c & " (param $v " & c & ") (param $n " & c & ") (param $k i32) (result " & c & ")" & Chr(10)
+    s &= "    (if (" & c & ".lt_s (local.get $n) (" & c & ".const 0)) (then" & Chr(10)
+    s &= "      (local.set $n (" & c & ".sub (" & c & ".const 0) (local.get $n)))" & Chr(10)
+    s &= "      (if (i32.eqz (local.get $k)) (then (local.set $k (i32.const 1)))" & Chr(10)
+    s &= "        (else (if (i32.eq (local.get $k) (i32.const 3)) (then (local.set $k (i32.const 2))) (else (local.set $k (i32.const 0))))))))" & Chr(10)
+    s &= "    (if (i32.eq (local.get $k) (i32.const 1)) (then (return (" & c & ".shr_s (local.get $v)" & _
+         " (select (" & c & ".const " & m & ") (local.get $n) (" & c & ".gt_u (local.get $n) (" & c & ".const " & m & ")))))))" & Chr(10)
+    s &= "    (if (" & c & ".gt_u (local.get $n) (" & c & ".const " & m & ")) (then (return (" & c & ".const 0))))" & Chr(10)
+    s &= "    (if (i32.eq (local.get $k) (i32.const 2)) (then (return (" & c & ".shr_u (local.get $v) (local.get $n)))))" & Chr(10)
+    s &= "    (" & c & ".shl (local.get $v) (local.get $n)))" & Chr(10)
+    Return s
 End Function
 
 ' S-085: exact integer power for 64-bit results (square-and-multiply modulo 2^64, O(log n)); emitted once per module.
@@ -603,6 +635,7 @@ Private Function UXBWasmTypedInstruction(ByRef m As MIRModule, ByRef ins As MIRI
         Case "BIN", "BIN$": stringId = 15
         Case "CPLEN": stringId = 16
         Case "CPCOUNT": stringId = 18 ' S-807: kod noktasi sayisi
+        Case "GRAPHEMECOUNT": stringId = 19 ' R2 D-056/057: grafem kumesi sayisi
         Case "SPACE", "SPACE$": stringId = 17 ' S-823: n boslukluk metin (ilk islenen sayi)
         End Select
         If stringId <> 0 Then
@@ -611,7 +644,7 @@ Private Function UXBWasmTypedInstruction(ByRef m As MIRModule, ByRef ins As MIRI
                 If i < ins.operandCount Then s &= UXBWasmTypedValue(ins.operands(i), "I32") Else s &= "      i32.const 0" & Chr(10)
             Next i
             s &= "      call $__uxb_str_op" & Chr(10)
-            If callName = "LEN" Or callName = "CPLEN" Or callName = "CPCOUNT" Then s &= UXBWasmConvert("I32", resultType)
+            If callName = "LEN" Or callName = "CPLEN" Or callName = "CPCOUNT" Or callName = "GRAPHEMECOUNT" Then s &= UXBWasmConvert("I32", resultType)
             If ins.result <> "" Then Return s & UXBWasmEmitVarSet(ins.result)
             Return s & "      drop" & Chr(10)
         End If

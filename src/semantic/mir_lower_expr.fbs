@@ -7,6 +7,10 @@
 
 ' Dotted method-call MIR lowering. The RECEIVER_LIST contract keeps
 ' CALL_EXPR.left as receiver and firstChild as the argument list.
+#ifndef UXB_DECL_MIR_MANAGED_DROPS
+#define UXB_DECL_MIR_MANAGED_DROPS
+Declare Sub MIRAppendManagedFunctionDrops(ByRef module As MIRModule, ByVal fnIdx As Integer, ByVal blkIdx As Integer)
+#endif
 Declare Function MIRLowerExprNode(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef module As MIRModule, ByVal fnIdx As Integer, ByRef blkIdx As Integer, ByRef tempSeed As Integer, ByRef valueNameOut As String, ByRef errText As String) As Integer
 Declare Function MIRLowerChainExpr(ByRef ps As ParseState, ByVal callNodeIdx As Integer, ByRef module As MIRModule, ByVal fnIdx As Integer, ByRef blkIdx As Integer, ByRef tempSeed As Integer, ByRef valueNameOut As String, ByRef errText As String) As Integer
 Declare Function MIRLowerZipExpr(ByRef ps As ParseState, ByVal callNodeIdx As Integer, ByRef module As MIRModule, ByVal fnIdx As Integer, ByRef blkIdx As Integer, ByRef tempSeed As Integer, ByRef valueNameOut As String, ByRef errText As String) As Integer
@@ -1872,20 +1876,61 @@ Private Function MIRLowerExprNode(ByRef ps As ParseState, ByVal nodeIdx As Integ
             valueNameOut = literalHandle
             Return 1
         End If
+        If callName = "TUPLE_LITERAL" Then
+            errText = "UXB_TUPLE_TYPE_MISSING: parenthesized series (a, b) needs a LIST or SET target; the TUPLE type is not available yet (S-552)"
+            Return 0
+        End If
         If callName = "DICT_LITERAL" Then
             Dim dictHandle As String = MIRNextTemp(tempSeed)
             MIRSetCurrentSourceFromAstNode ps, nodeIdx
             MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, dictHandle, 1, "DICT_NEW"
             MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "DICT"
             Dim dictPos As Integer
+            Dim dictPairCount As Integer = 0
+            Dim dictDynamicKey As Integer = 0
             For dictPos = 0 To MIRChildCount(ps, nodeIdx) - 1 Step 2
                 Dim dictKey As String, dictVal As String
-                If MIRLowerExprNode(ps, MIRChildAt(ps, nodeIdx, dictPos), module, fnIdx, blkIdx, tempSeed, dictKey, errText) = 0 Then Return 0
+                Dim dictKeyNode As Integer = MIRChildAt(ps, nodeIdx, dictPos)
+                If dictKeyNode >= 0 Then
+                    If ps.ast.nodes(dictKeyNode).kind <> "STRING" AndAlso ps.ast.nodes(dictKeyNode).kind <> "NUMBER" Then dictDynamicKey = 1
+                End If
+                If MIRLowerExprNode(ps, dictKeyNode, module, fnIdx, blkIdx, tempSeed, dictKey, errText) = 0 Then Return 0
                 If MIRLowerExprNode(ps, MIRChildAt(ps, nodeIdx, dictPos + 1), module, fnIdx, blkIdx, tempSeed, dictVal, errText) = 0 Then Return 0
                 Dim dictSetResult As String = MIRNextTemp(tempSeed)
                 MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, dictSetResult, 4, "DICTSET", dictHandle, dictKey, dictVal
                 MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "DICT"
+                dictPairCount += 1
             Next dictPos
+            If dictDynamicKey <> 0 AndAlso dictPairCount > 1 Then
+                ' R2 v5 / D-067: kurulumda yinelenen (degiskenden gelen) anahtar sessizce ezilmez:
+                ' DICTLEN cift sayisindan kucukse UXB_LITERAL_DUPLICATE_KEY istisnasi (TRY/CATCH ile yakalanir).
+                Dim dictLenName As String = MIRNextTemp(tempSeed)
+                MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, dictLenName, 2, "DICTLEN", dictHandle
+                MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "I64"
+                Dim dictWantName As String = MIRNextTemp(tempSeed)
+                MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_LOAD_CONST, dictWantName, 1, LTrim(Str(dictPairCount))
+                Dim dictOkName As String = MIRNextTemp(tempSeed)
+                MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_EQ, dictOkName, 2, dictLenName, dictWantName
+                MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "BOOLEAN"
+                Dim dictOkBool As String
+                MIREnsureBoolVar module, fnIdx, blkIdx, tempSeed, dictOkName, dictOkBool
+                Dim dictOkBlock As Integer = MIRAllocBlock(module, fnIdx)
+                Dim dictFailBlock As Integer = MIRAllocBlock(module, fnIdx)
+                MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_JZ, "", 2, dictOkBool, LTrim(Str(dictFailBlock))
+                MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_JMP, "", 1, LTrim(Str(dictOkBlock))
+                Dim dictMsgName As String = MIRNextTemp(tempSeed)
+                MIRAppendInstruction module, fnIdx, dictFailBlock, MIR_OP_LOAD_CONST, dictMsgName, 1, Chr(34) & "UXB_LITERAL_DUPLICATE_KEY: DICT literal repeats a key" & Chr(34)
+                MIRAppendInstruction module, fnIdx, dictFailBlock, MIR_OP_STORE_VAR, "__mir_exc_value", 1, dictMsgName
+                MIRMarkExceptionActive module, fnIdx, dictFailBlock, tempSeed
+                Dim dictTryTarget As Integer
+                If MIRCurrentTryTarget(dictTryTarget) <> 0 Then
+                    MIRAppendInstruction module, fnIdx, dictFailBlock, MIR_OP_JMP, "", 1, LTrim(Str(dictTryTarget))
+                Else
+                    MIRAppendManagedFunctionDrops module, fnIdx, dictFailBlock
+                    MIRAppendInstruction module, fnIdx, dictFailBlock, MIR_OP_RET, "", 1, "__result__"
+                End If
+                blkIdx = dictOkBlock
+            End If
             valueNameOut = dictHandle
             Return 1
         End If
@@ -2396,9 +2441,13 @@ If callName = "CHAIN" Then Return MIRLowerChainExpr(ps, nodeIdx, module, fnIdx, 
                     Select Case UCase(Trim(ps.ast.nodes(lenSel).value))
                     Case "UTF8", "BYTES"
                         roundModeNode = lenSel
-                    Case "CODEPOINT", "UTF32", "GRAPHEME"
+                    Case "CODEPOINT", "UTF32"
                         roundModeNode = lenSel
                         callName = "CPCOUNT"
+                    Case "GRAPHEME"
+                        ' R2 D-056/057: grafem kumesi sayisi ayri servistir; kod noktasi sayisiyla sessizce degistirilmez.
+                        roundModeNode = lenSel
+                        callName = "GRAPHEMECOUNT"
                     End Select
                 End If
             End If

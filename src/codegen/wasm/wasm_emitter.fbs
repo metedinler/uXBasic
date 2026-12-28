@@ -390,6 +390,61 @@ End Function
 
 #include once "wasm_typed_instructions.fbs"
 
+' S-829 (R2 E): SHELL and its clauses with the MIR interpreter's semantics (mir_interp.fbs SHELL_*). OUTVAR/ERRVAR/CODEVAR
+' name the variables SHELL fills (MIR gives them just before SHELL); the other clauses are options for the host.
+' host_call4 200 option (kind 1 TIMEOUT, 2 RUNPATH, 3 OUTPATH, 4 ERRPATH, 5 NOWAIT), 201 run -> exit code,
+' 202 last stdout text, 203 last stderr text (wasm_runtime_bridge.fbs).
+' 190..193 are taken by GETKEY/INKEY/ARGC/ARGV (wasm_instr_emit.fbs); keep SHELL ids apart.
+Dim Shared gWasmShellOutVar As String
+Dim Shared gWasmShellErrVar As String
+Dim Shared gWasmShellCodeVar As String
+Private Function UXBWasmEmitShellCall(ByRef ins As MIRIRInstruction, ByVal target As String, ByRef errText As String) As String
+    Dim outText As String = ""
+    Dim shKind As Integer = 0
+    Select Case target
+    Case "SHELL_OUTVAR": If ins.operandCount > 1 Then gWasmShellOutVar = Trim(ins.operands(1))
+        Return ""
+    Case "SHELL_ERRVAR": If ins.operandCount > 1 Then gWasmShellErrVar = Trim(ins.operands(1))
+        Return ""
+    Case "SHELL_CODEVAR": If ins.operandCount > 1 Then gWasmShellCodeVar = Trim(ins.operands(1))
+        Return ""
+    Case "SHELL_TIMEOUT": shKind = 1
+    Case "SHELL_RUNPATH": shKind = 2
+    Case "SHELL_OUTPATH": shKind = 3
+    Case "SHELL_ERRPATH": shKind = 4
+    Case "SHELL_NOWAIT": shKind = 5
+    End Select
+    If shKind > 0 Then
+        outText &= "      i32.const 200" & Chr(10) & "      i32.const " & LTrim(Str(shKind)) & Chr(10)
+        If ins.operandCount > 1 AndAlso Trim(ins.operands(1)) <> "" Then
+            outText &= UXBWasmTypedValue(ins.operands(1), IIf(shKind = 1, "I32", UXBWasmValueType(ins.operands(1))))
+        Else
+            outText &= "      i32.const 0" & Chr(10)
+        End If
+        outText &= "      i32.const 0" & Chr(10) & "      i32.const 0" & Chr(10) & "      call $uxb_host_call4" & Chr(10) & "      drop" & Chr(10)
+        Return outText
+    End If
+    If target <> "SHELL" Then errText = "WASM shell operation not supported: " & target: Return ""
+    If ins.operandCount < 2 Then errText = "WASM SHELL command missing": Return ""
+    outText &= "      i32.const 201" & Chr(10) & UXBWasmTypedValue(ins.operands(1), UXBWasmValueType(ins.operands(1)))
+    outText &= "      i32.const 0" & Chr(10) & "      i32.const 0" & Chr(10) & "      i32.const 0" & Chr(10) & "      call $uxb_host_call4" & Chr(10)
+    If gWasmShellCodeVar <> "" Then
+        outText &= UXBWasmConvert("I32", UXBWasmValueType(gWasmShellCodeVar)) & UXBWasmEmitVarSet(gWasmShellCodeVar)
+    Else
+        outText &= "      drop" & Chr(10)
+    End If
+    Dim shPick As Integer
+    For shPick = 0 To 1
+        Dim shVar As String = IIf(shPick = 0, gWasmShellOutVar, gWasmShellErrVar)
+        If shVar <> "" Then
+            outText &= "      i32.const " & IIf(shPick = 0, "202", "203") & Chr(10) & "      i32.const 0" & Chr(10) & "      i32.const 0" & Chr(10) & "      i32.const 0" & Chr(10) & "      i32.const 0" & Chr(10) & "      call $uxb_host_call4" & Chr(10)
+            outText &= UXBWasmEmitVarSet(shVar)
+        End If
+    Next shPick
+    gWasmShellOutVar = "": gWasmShellErrVar = "": gWasmShellCodeVar = ""
+    Return outText
+End Function
+
 ' S-828: TASK_* reach the emitter both as CALL and as HOST_IMPORT; one emitter for both.
 Private Function UXBWasmEmitTaskCall(ByRef module As MIRModule, ByRef ins As MIRIRInstruction, ByVal target As String, ByRef errText As String) As String
     Dim outText As String = ""
@@ -512,6 +567,10 @@ Private Function UXBWasmEmitOneInstruction(ByRef module As MIRModule, ByRef ins 
         End If
     End If
 
+    If (op = "CALL" Or op = "HOST_IMPORT") AndAlso ins.operandCount >= 1 AndAlso Left(UCase(Trim(ins.operands(0))), 5) = "SHELL" Then
+        Dim shTarget As String = UCase(Trim(ins.operands(0)))
+        If shTarget = "SHELL" Or Left(shTarget, 6) = "SHELL_" Then Return outText & UXBWasmEmitShellCall(ins, shTarget, errText)
+    End If
     ' S-828: TASK_* always go to the task emitter (the typed path would treat an I64 argument as a number service).
     If (op = "CALL" Or op = "HOST_IMPORT") AndAlso ins.operandCount >= 1 AndAlso Left(UCase(Trim(ins.operands(0))), 5) = "TASK_" Then Return outText & UXBWasmEmitTaskCall(module, ins, UCase(Trim(ins.operands(0))), errText)
     Dim typedIns As MIRIRInstruction = ins
@@ -1443,6 +1502,7 @@ Public Function UXBWasmEmitWatFromMIR(ByRef module As MIRModule, ByRef watPath A
     gWasmValueTypes = ""
     UXBWasmResetValueTypes
     gUxbWasmNeedIpow64 = 0
+    gUxbWasmNeedShift = 0
     ' R2 F80 lane: the WASM bridge represents F80 arithmetic in the f64 value
     ' lane.  Keep the conversion explicit in the type bridge and allow the
     ' backend to emit/execute the canonical arithmetic instead of refusing the
@@ -1539,6 +1599,7 @@ Public Function UXBWasmEmitWatFromMIR(ByRef module As MIRModule, ByRef watPath A
     Next i
 
     If gUxbWasmNeedIpow64 <> 0 Then outText &= UXBWasmIpow64Wat()
+    If gUxbWasmNeedShift <> 0 Then outText &= UXBWasmShiftWat("i32", 31) & UXBWasmShiftWat("i64", 63)
     outText &= gWasmStringData & ")" & Chr(10)
     ' Literal pages precede memory.grow (GOSUB); never overlap VIRTUAL or UNION.
     Dim memoryPages As Integer = (gWasmStringCursor + 65535) \ 65536

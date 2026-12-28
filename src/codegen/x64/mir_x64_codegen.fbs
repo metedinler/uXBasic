@@ -866,13 +866,15 @@ Private Function MIRX64EmitCallInstruction(ByRef ins As MIRIRInstruction, ByRef 
             Return 0
         End If
         If MIRX64LoadOperandToReg(cg, ins.operands(1), "rax", errText) = 0 Then Return 0
+        ' S-304: the value lives in r8 in every form; MIRX64EmitRuntimeFilePut writes the default
+        ' position/width into r10/r11, which used to overwrite the value of PUT #ch, v and PUT #ch, pos, v.
         If ins.operandCount = 3 Then
-            If MIRX64LoadOperandToReg(cg, ins.operands(2), "r10", errText) = 0 Then Return 0
-            Return MIRX64EmitRuntimeFilePut(cg, "rax", "", "", "r10")
+            If MIRX64LoadOperandToReg(cg, ins.operands(2), "r8", errText) = 0 Then Return 0
+            Return MIRX64EmitRuntimeFilePut(cg, "rax", "", "", "r8")
         ElseIf ins.operandCount = 4 Then
             If MIRX64LoadOperandToReg(cg, ins.operands(2), "r10", errText) = 0 Then Return 0
-            If MIRX64LoadOperandToReg(cg, ins.operands(3), "r11", errText) = 0 Then Return 0
-            Return MIRX64EmitRuntimeFilePut(cg, "rax", "r10", "", "r11")
+            If MIRX64LoadOperandToReg(cg, ins.operands(3), "r8", errText) = 0 Then Return 0
+            Return MIRX64EmitRuntimeFilePut(cg, "rax", "r10", "", "r8")
         Else
             If MIRX64LoadOperandToReg(cg, ins.operands(2), "r10", errText) = 0 Then Return 0
             If MIRX64LoadOperandToReg(cg, ins.operands(3), "r11", errText) = 0 Then Return 0
@@ -1672,7 +1674,9 @@ Private Function MIRX64EmitInstructionCore(ByRef ins As MIRIRInstruction, ByRef 
                 If op = "ROL" Then MIRX64Emit cg, "    rol rax, cl" Else MIRX64Emit cg, "    ror rax, cl"
             End Select
         Else
-            If MIRX64EmitSafeShiftRotateI64(cg, op, errText) = 0 Then Return 0
+            Dim shlUnsignedType As String = UCase(Trim(ins.resultType))
+            If Left(shlUnsignedType, 5) = "TYPE_" Then shlUnsignedType = Mid(shlUnsignedType, 6)
+            If MIRX64EmitSafeShiftRotateI64(cg, op, errText, IIf(shlUnsignedType = "U64" OrElse shlUnsignedType = "ULONGINT", 1, 0)) = 0 Then Return 0
         End If
         Return MIRX64StoreRegToVar(cg, "rax", ins.result, errText)
 

@@ -872,9 +872,15 @@ Private Function UXBMIRInterpExecTaskRuntimeCall( _
         Dim openPathValue As UXBInterpValue = UXBMIRInterpGetOperand(st, ins.operands(1))
         Dim openModeValue As UXBInterpValue = UXBMIRInterpGetOperand(st, ins.operands(2))
         Dim openChannelValue As UXBInterpValue = UXBMIRInterpGetOperand(st, ins.operands(3))
+        ' S-625: a BASIC channel is 1..255 on every engine. The runtime treats 0 as "pick a free channel" (FreeFile),
+        ' which made MIR accept OPEN ... AS #0 while native x64, JS and WASM reject it.
+        Dim openChannelNumber As LongInt = CLngInt(Val(UXBInterpValueToString(openChannelValue)))
+        If openChannelNumber < 1 Or openChannelNumber > 255 Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "UXB_FILE_CHANNEL_RANGE: channel must be in 1..255, not " & LTrim(Str(openChannelNumber)))
         UXBRuntimeArgListAdd openArgs, openPathValue
         UXBRuntimeArgListAdd openArgs, openModeValue
         UXBRuntimeArgListAdd openArgs, openChannelValue
+        ' S-304: OPEN ... FOR RANDOM ... LEN = n carries the record length as the fifth operand.
+        If ins.operandCount >= 5 Then UXBRuntimeArgListAdd openArgs, UXBMIRInterpGetOperand(st, ins.operands(4))
         Dim openResult As UXBInterpValue = UXBRuntimeDispatch(ctx.runtime, RT_FILE_OPEN, openArgs)
         If UXBInterpIsError(openResult) <> 0 Then Return openResult
         Dim openChannelText As String = UXBMIRInterpOperandText(st, ins, 3)
@@ -913,6 +919,43 @@ Private Function UXBMIRInterpExecTaskRuntimeCall( _
         Dim queryResult As UXBInterpValue = UXBRuntimeDispatch(ctx.runtime, queryService, queryArgs)
         If UXBInterpIsError(queryResult) = 0 And Trim(ins.resultName) <> "" Then UXBMIRInterpSetVar st, ins.resultName, queryResult
         Return queryResult
+
+    Case "GET", "PUT", "SEEK"
+        ' S-304: binary/RANDOM transfers. MIR operands: GET ch [pos [width]] -> result; PUT ch [pos [width]] value; SEEK ch pos.
+        handledOut = 1
+        If ins.operandCount < 2 Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, callName & " channel required")
+        Dim binChannelText As String = UXBMIRInterpOperandText(st, ins, 1)
+        Dim binMapIdx As Integer = UXBMIRInterpFindVar(st, "__UXB_FILE_" & binChannelText)
+        If binMapIdx < 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_RUNTIME_SERVICE, "file channel not open: " & binChannelText)
+        Dim binArgs As UXBRuntimeArgList
+        UXBRuntimeArgListInit binArgs
+        UXBRuntimeArgListAdd binArgs, st.vars(binMapIdx)->value
+        If callName = "SEEK" Then
+            If ins.operandCount <> 3 Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "SEEK expects channel and position")
+            UXBRuntimeArgListAdd binArgs, UXBMIRInterpGetOperand(st, ins.operands(2))
+            Return UXBRuntimeDispatch(ctx.runtime, RT_FILE_SEEK, binArgs)
+        End If
+        Dim binPos As UXBInterpValue = UXBInterpValueInt(-1)
+        Dim binWidth As UXBInterpValue = UXBInterpValueInt(0)
+        If callName = "GET" Then
+            If ins.operandCount > 4 Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "GET expects channel[, position[, width]]")
+            If ins.operandCount >= 3 Then binPos = UXBMIRInterpGetOperand(st, ins.operands(2))
+            If ins.operandCount = 4 Then binWidth = UXBMIRInterpGetOperand(st, ins.operands(3))
+            UXBRuntimeArgListAdd binArgs, UXBInterpValueString("BIN")
+            UXBRuntimeArgListAdd binArgs, binPos
+            UXBRuntimeArgListAdd binArgs, binWidth
+            Dim getResult As UXBInterpValue = UXBRuntimeDispatch(ctx.runtime, RT_FILE_READ, binArgs)
+            If UXBInterpIsError(getResult) = 0 And Trim(ins.resultName) <> "" Then UXBMIRInterpSetVar st, ins.resultName, getResult
+            Return getResult
+        End If
+        If ins.operandCount < 3 Or ins.operandCount > 5 Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "PUT expects channel[, position[, width]], value")
+        If ins.operandCount >= 4 Then binPos = UXBMIRInterpGetOperand(st, ins.operands(2))
+        If ins.operandCount = 5 Then binWidth = UXBMIRInterpGetOperand(st, ins.operands(3))
+        UXBRuntimeArgListAdd binArgs, UXBMIRInterpGetOperand(st, ins.operands(ins.operandCount - 1))
+        UXBRuntimeArgListAdd binArgs, UXBInterpValueString("BIN")
+        UXBRuntimeArgListAdd binArgs, binPos
+        UXBRuntimeArgListAdd binArgs, binWidth
+        Return UXBRuntimeDispatch(ctx.runtime, RT_FILE_WRITE, binArgs)
 
     Case "INPUTF"
         handledOut = 1

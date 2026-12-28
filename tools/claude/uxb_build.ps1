@@ -7,7 +7,11 @@ param(
     [Parameter(Mandatory = $true)][ValidatePattern('^[A-Za-z0-9_]+$')][string]$Name,
     # Kaynak kok (src/wrappers iceren). Bos = bu deponun canli agaci. Ozel calisma kopyasindan
     # derlemek icin (Codex'in canli agac hash dogrulamasini bozmamak icin): -SourceRoot <kopya>. Cikti HEP bu deponun bin\ klasorune yazilir.
-    [string]$SourceRoot = ''
+    [string]$SourceRoot = '',
+    # Mete 2026-12-19: bin'de aday birikmesin. Basarili derlemeden sonra bin\uxb_claude_*.exe adaylarindan en yeni
+    # $Tut tanesi kalir, digerleri KALICI silinir (calisan aday ve uxb.exe/baska adli derleyiciler hic silinmez).
+    # 0 = ayiklama yok.
+    [ValidateRange(0, 50)][int]$Tut = 3
 )
 $ErrorActionPreference = 'Continue'
 $uxb = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
@@ -37,4 +41,17 @@ $rc = $LASTEXITCODE
 Pop-Location
 "rc=$rc  exe=$out"
 $o | Where-Object { $_ -match 'error' } | Select-Object -First 15
+$objFile = [IO.Path]::ChangeExtension($out, '.o')
+if (Test-Path -LiteralPath $objFile) { [IO.File]::Delete($objFile) }
+if ($rc -eq 0 -and $Tut -gt 0) {
+    $running = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath } | ForEach-Object { $_.ExecutablePath.ToLowerInvariant() })
+    $adaylar = @(Get-ChildItem (Join-Path $uxb 'bin') -File -Filter 'uxb_claude_*.exe' | Sort-Object LastWriteTime -Descending)
+    $silinen = 0
+    foreach ($eski in ($adaylar | Select-Object -Skip $Tut)) {
+        if ($eski.FullName -ieq $out) { continue }
+        if ($running -contains $eski.FullName.ToLowerInvariant()) { "ayiklama: calisiyor, birakildi: $($eski.Name)"; continue }
+        try { [IO.File]::Delete($eski.FullName); $silinen++ } catch { "ayiklama: silinemedi: $($eski.Name) ($($_.Exception.Message))" }
+    }
+    if ($silinen -gt 0) { "ayiklama: $silinen eski aday silindi; kalan en yeni $Tut aday" }
+}
 exit $rc

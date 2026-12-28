@@ -961,6 +961,81 @@ UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_randomize(int64_t seed) {
 }
 
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_strlen(const char* value) { return static_cast<int64_t>(text_or_empty(value).size()); }
+
+// R2 D-056/057: LEN(GRAPHEME, s). Tablo tools/unicode/uxb_grafem_tablo_uret.mjs ile uretilir; kural src/common/uxb_text_len.fbs
+// UXBTextGraphemeCount ile bire bir aynidir (UAX #29 GB3..GB999, GB9c, GB11).
+#include "uxb_grapheme_table_generated.h"
+namespace {
+int grapheme_prop(uint32_t cp) {
+    int lo = 0, hi = uxb_grapheme_range_count - 1;
+    while (lo <= hi) {
+        const int mid = (lo + hi) / 2;
+        if (cp < uxb_grapheme_ranges[mid][0]) hi = mid - 1;
+        else if (cp > uxb_grapheme_ranges[mid][1]) lo = mid + 1;
+        else return static_cast<int>(uxb_grapheme_ranges[mid][2]);
+    }
+    return 0;
+}
+bool utf8_next(const std::string& s, size_t& i, uint32_t& cp) {
+    const unsigned char b0 = static_cast<unsigned char>(s[i]);
+    int w = 0;
+    if (b0 < 0x80) { cp = b0; i += 1; return true; }
+    if (b0 >= 0xC2 && b0 <= 0xDF) { w = 2; cp = b0 & 0x1F; }
+    else if (b0 >= 0xE0 && b0 <= 0xEF) { w = 3; cp = b0 & 0x0F; }
+    else if (b0 >= 0xF0 && b0 <= 0xF4) { w = 4; cp = b0 & 0x07; }
+    else return false;
+    if (i + w > s.size()) return false;
+    for (int j = 1; j < w; ++j) {
+        const unsigned char bx = static_cast<unsigned char>(s[i + j]);
+        if (bx < 0x80 || bx > 0xBF) return false;
+        cp = (cp << 6) | (bx & 0x3F);
+    }
+    if ((w == 2 && cp < 0x80) || (w == 3 && cp < 0x800) || (w == 4 && cp < 0x10000)) return false;
+    if ((cp >= 0xD800 && cp <= 0xDFFF) || cp > 0x10FFFF) return false;
+    i += w;
+    return true;
+}
+}  // namespace
+
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_grapheme_count(const char* value) {
+    const std::string s = text_or_empty(value);
+    size_t i = 0;
+    int64_t n = 0;
+    int prev = 0, ri_run = 0, emoji = 0, incb = 0;
+    while (i < s.size()) {
+        uint32_t cp = 0;
+        if (!utf8_next(s, i, cp)) return __uxb_rt_runtime_error_exit("LEN(GRAPHEME) invalid UTF-8 text");
+        const int cur = grapheme_prop(cp);
+        const int cb = cur & 31, ci = cur & 192;
+        bool brk = true;
+        if (n > 0) {
+            const int pb = prev & 31;
+            if (pb == 1 && cb == 2) brk = false;
+            else if (pb == 1 || pb == 2 || pb == 3) brk = true;
+            else if (cb == 1 || cb == 2 || cb == 3) brk = true;
+            else if (pb == 9 && (cb == 9 || cb == 10 || cb == 12 || cb == 13)) brk = false;
+            else if ((pb == 12 || pb == 10) && (cb == 10 || cb == 11)) brk = false;
+            else if ((pb == 13 || pb == 11) && cb == 11) brk = false;
+            else if (cb == 4 || cb == 5 || cb == 8) brk = false;
+            else if (pb == 7) brk = false;
+            else if (incb == 2 && ci == 64) brk = false;
+            else if (emoji == 2 && (cur & 32)) brk = false;
+            else if (pb == 6 && cb == 6 && (ri_run % 2) == 1) brk = false;
+        }
+        if (brk) ++n;
+        if (cb == 6) ri_run = brk ? 1 : ri_run + 1; else ri_run = 0;
+        if (cur & 32) emoji = 1;
+        else if (emoji == 1 && cb == 4) emoji = 1;
+        else if (emoji == 1 && cb == 5) emoji = 2;
+        else emoji = 0;
+        if (ci == 64) incb = 1;
+        else if (incb >= 1 && ci == 128) incb = 2;
+        else if (incb >= 1 && ci == 192) { }
+        else incb = 0;
+        prev = cur;
+    }
+    return n;
+}
 // S-737: VAL metnin BASIC sayi onekini okur. Eskiden strtod/strtoll kullaniliyordu: "&H1F" 0 cikiyor,
 // "0x1F" 31 cikiyor ("0x" BASIC sayisi degil), "1d2" 1 cikiyordu; AST/MIR yorumlayicilari (FreeBASIC Val)
 // "&H1F" -> 31, "0x1F" -> 0, "1d2" -> 100 veriyor. Tek kural seti: bastaki bosluklar atlanir; "&H/&O/&B"
@@ -1584,7 +1659,23 @@ UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_mem_write_sequence(void* address, const
     return length;
 }
 
-UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_file_open(const char* path, const char* mode, int64_t channel, int64_t) {
+// S-304: BINARY/RANDOM metadata per channel (guarded by file_mutex). Same contract as the
+// WASM provider and the MIR interpreter: positions are 1-based (bytes for BINARY, records
+// for RANDOM), transfers are 1, 2 or 4 bytes (default 4, or the RANDOM record length),
+// 4-byte values are signed I32, 1/2-byte values unsigned; reading past the end is an error.
+namespace {
+struct FileBinMeta { bool binary = false; int64_t record = 0; };
+std::unordered_map<int64_t, FileBinMeta> file_bin_meta;
+int64_t file_bin_width(const FileBinMeta& meta, int64_t bytes) {
+    int64_t width = meta.record > 0 ? meta.record : 4;
+    if (bytes > 0) width = bytes;
+    if ((width != 1 && width != 2 && width != 4) || (meta.record > 0 && width != meta.record)) return 0;
+    return width;
+}
+int64_t file_bin_unit(const FileBinMeta& meta) { return meta.record > 0 ? meta.record : 1; }
+}  // namespace
+
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_file_open(const char* path, const char* mode, int64_t channel, int64_t record_len) {
     // BASIC file channels are a closed public range: 1..255.  Accepting 0 or
     // an arbitrary positive key here made native x64 silently succeed where
     // AST/MIR correctly report UXB_FILE_ERR_BAD_CHANNEL (S-625).
@@ -1606,8 +1697,12 @@ UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_file_open(const char* path, const char*
     } else {
         file = std::fopen(path, mode);
     }
-    if (!file) { files.erase(channel); return 0; }
+    if (!file) { files.erase(channel); file_bin_meta.erase(channel); return 0; }
     files[channel] = file;
+    FileBinMeta meta;
+    meta.binary = mu == "BINARY" || mu == "B" || mu == "RANDOM" || mu == "R";
+    if (mu == "RANDOM" || mu == "R") meta.record = record_len > 0 ? record_len : 4;
+    file_bin_meta[channel] = meta;
     return 1;
 }
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_file_close(int64_t channel) {
@@ -1616,9 +1711,27 @@ UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_file_close(int64_t channel) {
     if (!file) return 0;
     const int result = std::fclose(file);
     files.erase(channel);
+    file_bin_meta.erase(channel);
     return result == 0 ? 1 : 0;
 }
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_file_seek(int64_t channel, int64_t position) {
+    const char* failure = nullptr;
+    int64_t result = -1;
+    {
+        std::lock_guard<std::mutex> lock(file_mutex);
+        std::FILE* file = channel_file(channel);
+        auto meta = file_bin_meta.find(channel);
+        if (file && meta != file_bin_meta.end() && meta->second.binary) {
+            const int64_t unit = file_bin_unit(meta->second);
+            if (position == 0) failure = "UXB_FILE_POSITION: position must be at least 1";
+            else if (position > 0 && std::fseek(file, static_cast<long>((position - 1) * unit), SEEK_SET) != 0) failure = "UXB_FILE_IO: seek failed";
+            else result = static_cast<int64_t>(std::ftell(file)) / unit + 1;
+        } else {
+            result = -2;
+        }
+    }
+    if (failure) return __uxb_rt_runtime_error_exit(failure);
+    if (result != -2) return result;
     std::lock_guard<std::mutex> lock(file_mutex);
     std::FILE* file = channel_file(channel);
     if (!file) return -1;
@@ -1644,23 +1757,70 @@ UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_file_lof(int64_t channel) {
     std::fseek(file, current, SEEK_SET);
     return static_cast<int64_t>(length);
 }
+// S-304: the error exit runs outside file_mutex (exit handlers may close files).
+namespace {
+const char* file_bin_prepare(int64_t channel, int64_t position, int64_t bytes, bool isGet, std::FILE*& file, int64_t& width) {
+    file = channel_file(channel);
+    if (!file) return isGet ? "UXB_FILE_NOT_OPEN: GET channel is not open" : "UXB_FILE_NOT_OPEN: PUT channel is not open";
+    auto meta = file_bin_meta.find(channel);
+    if (meta == file_bin_meta.end() || !meta->second.binary)
+        return isGet ? "UXB_FILE_BINARY_MODE: GET requires BINARY or RANDOM" : "UXB_FILE_BINARY_MODE: PUT requires BINARY or RANDOM";
+    width = file_bin_width(meta->second, bytes);
+    if (!width) return "UXB_FILE_TRANSFER_WIDTH: requires 1, 2 or 4 bytes and matching RANDOM length";
+    if (position == 0) return "UXB_FILE_POSITION: position must be at least 1";
+    // C requires a positioning call between reads and writes on the same stream.
+    if (position > 0) {
+        if (std::fseek(file, static_cast<long>((position - 1) * file_bin_unit(meta->second)), SEEK_SET) != 0) return "UXB_FILE_IO: seek failed";
+    } else if (std::fseek(file, 0, SEEK_CUR) != 0) {
+        return "UXB_FILE_IO: seek failed";
+    }
+    return nullptr;
+}
+}  // namespace
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_file_get(int64_t channel, int64_t position, int64_t bytes) {
-    std::lock_guard<std::mutex> lock(file_mutex);
-    std::FILE* file = channel_file(channel);
-    if (!file) return -1;
-    if (position >= 0 && std::fseek(file, static_cast<long>(position), SEEK_SET) != 0) return -1;
-    if (bytes <= 1) return std::fgetc(file);
+    const char* failure = nullptr;
     int64_t value = 0;
-    const std::size_t count = static_cast<std::size_t>(std::min<int64_t>(bytes, sizeof(value)));
-    return std::fread(&value, 1, count, file) == count ? value : -1;
+    {
+        std::lock_guard<std::mutex> lock(file_mutex);
+        std::FILE* file = nullptr;
+        int64_t width = 0;
+        failure = file_bin_prepare(channel, position, bytes, true, file, width);
+        if (!failure) {
+            unsigned char raw[4] = {0, 0, 0, 0};
+            if (std::fread(raw, 1, static_cast<std::size_t>(width), file) != static_cast<std::size_t>(width)) {
+                failure = "UXB_FILE_READ_PAST_END";
+            } else if (width == 1) {
+                value = raw[0];
+            } else if (width == 2) {
+                value = static_cast<int64_t>(raw[0]) | (static_cast<int64_t>(raw[1]) << 8);
+            } else {
+                const uint32_t bits = static_cast<uint32_t>(raw[0]) | (static_cast<uint32_t>(raw[1]) << 8) |
+                                      (static_cast<uint32_t>(raw[2]) << 16) | (static_cast<uint32_t>(raw[3]) << 24);
+                value = static_cast<int64_t>(static_cast<int32_t>(bits));
+            }
+        }
+    }
+    if (failure) return __uxb_rt_runtime_error_exit(failure);
+    return value;
 }
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_file_put(int64_t channel, int64_t position, int64_t bytes, int64_t value) {
-    std::lock_guard<std::mutex> lock(file_mutex);
-    std::FILE* file = channel_file(channel);
-    if (!file) return 0;
-    if (position >= 0 && std::fseek(file, static_cast<long>(position), SEEK_SET) != 0) return 0;
-    const std::size_t count = static_cast<std::size_t>(std::max<int64_t>(1, std::min<int64_t>(bytes, sizeof(value))));
-    return std::fwrite(&value, 1, count, file) == count ? static_cast<int64_t>(count) : 0;
+    const char* failure = nullptr;
+    int64_t written = 0;
+    {
+        std::lock_guard<std::mutex> lock(file_mutex);
+        std::FILE* file = nullptr;
+        int64_t width = 0;
+        failure = file_bin_prepare(channel, position, bytes, false, file, width);
+        if (!failure) {
+            const uint64_t bits = static_cast<uint64_t>(value);
+            unsigned char raw[4] = {static_cast<unsigned char>(bits & 0xFF), static_cast<unsigned char>((bits >> 8) & 0xFF),
+                                    static_cast<unsigned char>((bits >> 16) & 0xFF), static_cast<unsigned char>((bits >> 24) & 0xFF)};
+            if (std::fwrite(raw, 1, static_cast<std::size_t>(width), file) != static_cast<std::size_t>(width)) failure = "UXB_FILE_IO: short write";
+            else written = width;
+        }
+    }
+    if (failure) return __uxb_rt_runtime_error_exit(failure);
+    return written;
 }
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_file_delete(const char* path) { return path && std::remove(path) == 0 ? 1 : 0; }
 // S-146 adim 2: metin dosyasi PRINT # / INPUT # (yorumlayicilarla ayni bicim). Satir, is parcacigina
@@ -1723,7 +1883,25 @@ UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_tan_i64(int64_t value) { return static_
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_atn_i64(int64_t value) { return static_cast<int64_t>(std::atan(static_cast<double>(value))); }
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_log_i64(int64_t value) { return value <= 0 ? 0 : static_cast<int64_t>(std::log(static_cast<double>(value))); }
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_exp_i64(int64_t value) { return static_cast<int64_t>(std::exp(static_cast<double>(value))); }
-UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_pow_i64(int64_t left, int64_t right) { return static_cast<int64_t>(std::pow(static_cast<double>(left), static_cast<double>(right))); }
+// S-834: tamsayi us tam tamsayi hesabidir (64 bit sarma), double pow degil. Negatif us 1/(a^n) degerinin sifira
+// dogru kesilmis halidir; 0 tabani sifira bolmedir. MIR, JS ve WASM ayni kurali uygular.
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_pow_i64(int64_t left, int64_t right) {
+    if (right < 0) {
+        if (left == 0) return __uxb_rt_runtime_error_exit("UXB_DIV_ZERO: division by zero");
+        if (left == 1) return 1;
+        if (left == -1) return (right % 2 == 0) ? 1 : -1;
+        return 0;
+    }
+    uint64_t base = static_cast<uint64_t>(left);
+    uint64_t exponent = static_cast<uint64_t>(right);
+    uint64_t result = 1;
+    while (exponent != 0) {
+        if (exponent & 1u) result *= base;
+        exponent >>= 1;
+        if (exponent != 0) base *= base;
+    }
+    return static_cast<int64_t>(result);
+}
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_assert_i64(int64_t condition) {
     if (condition) return condition;
     std::fputs("uXBasic ASSERT failed\n", stderr);

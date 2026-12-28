@@ -1,0 +1,154 @@
+# Önişlemci yönerge dizini (Kılavuz V2, Ek C).  Biçim:  AD :: Grup :: Söz dizimi :: Durum :: Ne yapar?
+# Durum:  OK = etkisi gözlendi · KISMI = bir kısmı çalışıyor · KAYIT = kabul edilir ve kaydedilir, çıktıyı değiştirmez · EKSIK = tanınır ama işlevi yok
+# 21 Ekim: tek ortak motor; A/B kümeleri ve PP seçicileri yoktur. 24 Ekim (S-669…S-671): NEXTMETA/UNTILMETA döngü kapatır, BREAK/CONTINUE %%IF içinde koşula bakar, %%PP bilinmeyen yönergedir.
+# 25 Ekim (S-672, Mete'nin "tamamı işlevlendirilecek" kararı): "yalnız kayıt" olan 64 yönergenin hepsine gözlenebilir etki verildi; KAYIT durumu artık hiçbir satırda yoktur. Etki matrisi: ai_koordinasyon/ONISLEMCI_ETKI_MATRISI_20261025.md; sınama paketi tests/preprocessor_effects (aşamalar: P = önişlemci zamanı, E = `jsw --emit-browser` paketi, yerel x64 kod üretimi).
+# Kaynak: src/preprocessor/preprocess_parser.fbs içindeki kanonik liste (124 ad); üretici bu dosyayı o listeyle karşılaştırır.
+# Her durum bin\uxb_kilavuz_20261007.exe ile 2026-10-08'de çalıştırılarak bulunmuştur (tools/kitap/kilavuz_v2/yoklama/); önişlemci çıktısı (296 vaka) bin\uxb_kilavuz_20261014_0253.exe ile 2026-10-14'te yeniden üretildi: genişletilmiş kaynak aynı (fark: Ek K.5).
+
+# ---------- Komut kümesi ----------
+
+# ---------- Tanım ve makro ----------
+DEFINE :: Tanım ve makro :: `%%DEFINE AD [değer]` :: OK :: Makro tanımlar; değer yoksa `1` olur. Kullanıldığı yerde bütün sözcük olarak (büyük/küçük harf fark etmez) metin yerine konur; metin sabitlerinin içinde konmaz. Değerin başındaki/sonundaki çift tırnak atılır (G-ONISLEM-8)
+SET :: Tanım ve makro :: `%%SET AD = değer` :: OK :: `DEFINE` ile aynı etkiyi verir; `=` ya da boşlukla yazılır
+UNDEF :: Tanım ve makro :: `%%UNDEF AD` :: OK :: Makroyu siler
+MACRO :: Tanım ve makro :: `%%MACRO AD(p1, p2) gövde` :: OK :: Parametreli makro. Tek geçişte açılır; gövdedeki başka makro çağrıları açılmaz; argüman sayısı uyuşmazsa çağrı olduğu gibi kalır (G-ONISLEM-9)
+ALIAS :: Tanım ve makro :: `%%ALIAS {eski} AS {yeni}` :: OK :: Bir sözcüğü başka sözcüğe eşler (örn. `YAZ` → `PRINT`). Döngü yaratan eşleme `PREPROCESSOR_ALIAS_CYCLE` ile durur
+EVAL :: Tanım ve makro :: `%%EVAL AD = değer` :: KISMI :: Yalnız bir sayı sabitini ya da var olan bir makro değerini `AD`'a kopyalar; `2 + 3` gibi ifadeyi hesaplamaz (G-ONISLEM-10)
+
+# ---------- Koşul ----------
+IF :: Koşul :: `%%IF koşul` :: KISMI :: Doğruysa gövdeyi derlemeye alır. Bildiği biçimler: `TRUE`, `FALSE`, sayı, makro adı (değeri ≠ 0), `a == b`, `a != b`, `a <> b`, `a = b`. Başka biçimler sessizce yanlış sayılır (G-ONISLEM-1)
+IFN :: Koşul :: `%%IFN a işleç b` :: OK :: Sayısal karşılaştırma: `==`, `!=`, `<`, `<=`, `>`, `>=` ya da tek değer (≠ 0). Adı "değil" anlamına gelmez; "sayısal if" anlamındadır
+IFC :: Koşul :: `%%IFC a, b` :: OK :: İki değeri (makroysa değerini) büyük/küçük harf farkı olmadan metin olarak karşılaştırır. Virgül tam bir tane olmalıdır
+ELIF :: Koşul :: `%%ELIF koşul` :: OK :: Önceki kollar tutmadıysa denenir. Sayılar `IFN` gibi, metinler `==`/`!=` ile karşılaştırılır. `%%IF` olmadan ya da `%%ELSE` sonrasında hata verir
+ELSE :: Koşul :: `%%ELSE` :: OK :: Önceki kollar tutmadıysa gövdeyi alır (G-ONISLEM-3)
+ENDIF :: Koşul :: `%%ENDIF` :: OK :: Koşul bloğunu kapatır. Dengesiz IF/ELSE/ENDIF sessizce kabul edilir (G-ONISLEM-3)
+
+# ---------- Döngü ve kod üretimi ----------
+FOR :: Döngü ve kod üretimi :: `%%FOR AD = ilk TO son [STEP adım]` :: OK :: Gövdeyi tamsayı değerleriyle çoğaltır. Değişken `{{AD}}` biçiminde yazılır (G-ONISLEM-2). En çok 100 000 tur
+ENDFOR :: Döngü ve kod üretimi :: `%%ENDFOR` :: OK :: `%%FOR` gövdesini kapatır
+FOREACH :: Döngü ve kod üretimi :: `%%FOREACH AD IN (a, b, c)` :: OK :: Listedeki her değer için gövdeyi çoğaltır. Liste parantezli olmalıdır (G-ONISLEM-11). İç içe yazılabilir; gövdede üretilen `%%` satırları yeniden işlenir
+ENDFOREACH :: Döngü ve kod üretimi :: `%%ENDFOREACH` :: OK :: `%%FOREACH` gövdesini kapatır
+REPEAT :: Döngü ve kod üretimi :: `%%REPEAT n` :: OK :: Gövdeyi n kez yazar; sayaç `{{INDEX}}` adındadır (1'den başlar). En çok 100 000; büyük sayılar çok yavaştır (G-ONISLEM-12)
+ENDREPEAT :: Döngü ve kod üretimi :: `%%ENDREPEAT` :: OK :: `%%REPEAT` gövdesini kapatır
+BREAK :: Döngü ve kod üretimi :: `%%BREAK` :: OK :: Döngü gövdesinde tek başına satırda yazılır (genellikle `%%IF` içinde); etkin koldaysa o turun kalanını atar ve döngüyü bitirir, yanlış kolda atlanır (S-670; eskiden koşula bakmazdı). Döngü dışında `PREPROCESSOR_LOOP_CONTROL_OUTSIDE_LOOP`
+CONTINUE :: Döngü ve kod üretimi :: `%%CONTINUE` :: OK :: Etkin koldaysa o turun kalanını atar ve sonraki tura geçer; yanlış kolda atlanır (S-670)
+NEXTMETA :: Döngü ve kod üretimi :: `%%NEXTMETA` :: OK :: `%%FOR` ya da `%%FOREACH` döngüsünü kapatır (`%%ENDFOR`/`%%ENDFOREACH` ile aynı iş; BASIC `NEXT` gibi). Her kapanış en yakın açık döngüye aittir (S-669)
+UNTILMETA :: Döngü ve kod üretimi :: `%%UNTILMETA koşul` :: OK :: `%%REPEAT [n]` döngüsünü kapatır ve son-koşullu yapar: her tur önce tam işlenir, sonra koşul (`%%ELIF` değerlendiricisi) sınanır; doğruysa döngü biter. `n` en çok tur sayısıdır; `n` yoksa 100 000 tur sınırı. Koşulsuz yazılırsa `META_UNTILMETA_CONDITION_MISSING` (S-669)
+
+# ---------- Dosya katma ve dış veri ----------
+INCLUDE :: Dosya katma ve dış veri :: `%%INCLUDE "dosya.uxbh"` ya da düz `INCLUDE "dosya.uxb"` :: OK :: Dosyayı derlemeden önce yerine yapıştırır. Yol, katan dosyanın klasörüne göredir (bulunamazsa üst klasörlere çıkılır); `..` ve mutlak yol reddedilir. Aynı dosya bir kez alınır; döngü `LEX_INCLUDE_CYCLE` ile durur. `%%INCLUDE` yalnız başlık dosyası alır (G-ONISLEM-13)
+CONFIG_FILE :: Dosya katma ve dış veri :: `%%CONFIG_FILE "yol"` :: OK :: `ANAHTAR=DEĞER` satırlarını makro yapar (`#` yorumdur). Yol çalışma klasörüne göredir; dosya yoksa hata vermez (G-ONISLEM-4, G-ONISLEM-13)
+EMBEDTEXT :: Dosya katma ve dış veri :: `%%EMBEDTEXT "yol" AS AD` :: OK :: Dosyanın metnini makro olarak gömer. Güvenli olmayan yol (`..`) reddedilir
+EMBEDBASE64 :: Dosya katma ve dış veri :: `%%EMBEDBASE64 "yol" AS AD` :: OK :: Dosya içeriğini base64 metni olarak makroya gömer
+HASHFILE :: Dosya katma ve dış veri :: `%%HASHFILE "yol" AS AD` :: OK :: Dosyanın FNV-1a (32 bit) sağlama değerini onaltılık metin olarak makroya verir
+ENV :: Dosya katma ve dış veri :: `%%ENV "ORTAM_ADI" AS AD` :: OK :: Ortam değişkeninin değerini makro yapar
+PATH_ALIAS :: Dosya katma ve dış veri :: `%%PATH_ALIAS "@ad" AS "yol"` :: OK :: `@ad/…` ile başlayan yolu karşılığıyla değiştirir. `INCLUDE`, `EMBEDTEXT`, `EMBEDBASE64`, `HASHFILE`, `CONFIG_FILE`, `TEMPLATE` dosyası ve varlık kaynakları (`ASSET_*`, `COPY_DIR`, `LICENSEFILE`) bu çözümden geçer. Tanımsız takma ad olduğu gibi kalır; dosya bulunamaz (S-672)
+
+# ---------- Ortam ve yapılandırma ----------
+PROFILE :: Ortam ve yapılandırma :: `%%PROFILE ad` :: OK :: `PROFILE` makrosunu büyük harfle kurar (DEBUG, RELEASE …); ad yoksa DEBUG
+PLATFORM :: Ortam ve yapılandırma :: `%%PLATFORM ad` :: OK :: Derleyicinin çalıştığı işletim sistemiyle (WINDOWS, LINUX, MACOS) karşılaştırır; uyuşmazsa hata verir. `PLATFORM` makrosunu kurar
+DESTOS :: Ortam ve yapılandırma :: `%%DESTOS ad` :: OK :: Hedef işletim sistemi makrosunu (`DESTOS`) kurar; ad yoksa çalıştığı sistem alınır
+NOZEROVARS :: Ortam ve yapılandırma :: `%%NOZEROVARS ON` ya da `OFF` :: OK :: `NOZEROVARS` makrosunu kurar ve yerel (native) x64 yollarında (varsayılan MIR-x64 ile eski AST-x64) bir yordamın açıkça tipi verilmiş sayısal tek değişkeninin `DIM` anındaki sıfırlanmasını atlar: değişken yığındaki eski değeri taşır, okumadan önce atama sizin sorumluluğunuzdur. Dizi, metin, nesne ve ilk değerli (`= …`) bildirimler etkilenmez. Yorumlayıcılar, JS ve WASM sıfırlamayı sürdürür (S-672)
+SECSTACK :: Ortam ve yapılandırma :: `%%SECSTACK ON` ya da `OFF` :: OK :: `SECSTACK` makrosunu kurar ve yerel x64 yollarında her yordamın çıkışında kendi yığın çerçevesindeki yerel yuvaları sıfırlar (artık verinin sonraki çağrılara sızmasını önler); dönüş değeri korunur. Yorumlayıcılar, JS ve WASM'da etkisi yoktur (S-672)
+LOCK_META :: Ortam ve yapılandırma :: `%%LOCK_META AD` :: OK :: Makroyu kilitler; sonraki yazma denemeleri reddedilir ama yalnız tanı listesine yazılır (G-ONISLEM-5)
+DEPRECATED :: Ortam ve yapılandırma :: `%%DEPRECATED "eski", "yeni"` :: OK :: Genişletilmiş programda `eski` sözcüğü (bütün sözcük; metin sabiti ve yorum dışında) her kullanıldığı satır için `WARN: DEPRECATED: eski (satir n); yeni kullanin` uyarısı verir. `"yeni"` yazılmazsa son parça düşer (S-672)
+DUMP_META :: Ortam ve yapılandırma :: `%%DUMP_META "dosya.json"` :: OK :: Önişlemci sonuç özetini (sayılar, bloklar, kilitler) dosyaya yazar
+SOURCE_MAP :: Ortam ve yapılandırma :: `%%SOURCE_MAP "etiket"` :: OK :: Sonradan toplanan blokların kaydına `sourceTag` olarak yazılır (manifestte `preprocess_blocks[].sourceTag`) ve tarayıcı sayfasındaki HTML/JS/CSS bloklarının önüne `<!-- src: etiket -->`, `// src: etiket`, `/* src: etiket */` yorumu konur (S-672)
+EXPANDLIMIT :: Ortam ve yapılandırma :: `%%EXPANDLIMIT n` :: OK :: `FOR`/`FOREACH`/`REPEAT` döngülerinin tur sınırını `n` yapar (1…10 000 000; varsayılan 100 000). Aşılınca `PREPROCESSOR_*_ITERATION_LIMIT`; geçersiz değerde `PREPROCESSOR_EXPANDLIMIT_INVALID` (S-672)
+
+# ---------- Derleme denetimi ----------
+ASSERT_META :: Derleme denetimi :: `%%ASSERT_META koşul, "ileti"` :: KISMI :: Koşul yanlışsa derleme `PREPROCESSOR_ASSERT_META_FAILED` ile durur. `%%IF` ile aynı zayıf koşul değerlendiricisini kullanır; yalnız eşitlik güvenlidir (G-ONISLEM-1)
+WARN_META :: Derleme denetimi :: `%%WARN_META "ileti"` :: OK :: İletiyi tanı listesine yazar ve terminale `WARN: %%WARN_META: ileti` olarak basar; derleme sürer (S-672)
+INFOMETA :: Derleme denetimi :: `%%INFOMETA "ileti"` :: OK :: İletiyi tanı listesine yazar ve terminale `INFO: %%INFOMETA: ileti` olarak basar (S-672)
+ENDCOMP :: Derleme denetimi :: `%%ENDCOMP` :: OK :: Bu satırdan sonrasını derlemeye hiç almaz
+ERRORENDCOMP :: Derleme denetimi :: `%%ERRORENDCOMP ["ileti"]` :: OK :: Derlemeyi hata vererek durdurur
+SAFE_PATHS :: Derleme denetimi :: `%%SAFE_PATHS ON` ya da `OFF` :: OK :: Varsayılan AÇIK: `..` içeren varlık yolları reddedilir
+REQUIRE_HOST_BINDING :: Derleme denetimi :: `%%REQUIRE_HOST_BINDING ON` ya da `OFF` :: OK :: Varsayılan AÇIK: bilinmeyen bir `%%WAT_IMPORT` bağlaması `WAT_IMPORT_BINDING_MISSING` ile durur
+ALLOW_RAW_JS :: Derleme denetimi :: `%%ALLOW_RAW_JS ON` ya da `OFF` :: OK :: Ham JS bloğuna izin verir. Kapalıyken `RAW_JS_PAYLOAD_NOT_ALLOWED_FOR_TARGET` verir; `%%TARGET WEB` altındaki `RUNTIME` ya da `GATED` bloğu bunun istisnasıdır
+ALLOW_RAW_WAT :: Derleme denetimi :: `%%ALLOW_RAW_WAT ON` ya da `OFF` :: OK :: Ham WAT bloğuna izin verir (kapalıyken `RAW_WAT_PAYLOAD_NOT_ALLOWED_FOR_TARGET`)
+
+# ---------- Hedef ve çıktı ----------
+TARGET :: Hedef ve çıktı :: `%%TARGET ad` :: OK :: Hedef makrosunu (`TARGET`) ve sonuç kaydını kurar (WEB, BROWSER, JS …)
+OUTDIR :: Hedef ve çıktı :: `%%OUTDIR "klasör"` :: OK :: Web paketinin kökünü `<out-root>/<klasör>` yapar (`browser/`, `js/`, `wasm/` altında). Komut satırındaki açık yollar (`--html-out`, `--js-out` …) kazanır. `..`, sürücü harfi ve mutlak yol `PREPROCESSOR_OUTDIR_UNSAFE` ile reddedilir (S-672)
+ASSET_ROOT :: Hedef ve çıktı :: `%%ASSET_ROOT "klasör"` :: OK :: Göreli varlık kaynaklarının (`ASSET_*`, `COPY_DIR`, `LICENSEFILE`, `MD_CSS`) aranacağı kök: önce programın klasörü altındaki `klasör`, sonra çalışma klasörü altındaki, sonra programın klasörü (S-672)
+EMITNOTE :: Hedef ve çıktı :: `%%EMITNOTE "metin"` :: OK :: Geçerli `%%TARGET` çıktısına yorum olarak yazar: sayfada `<!-- … -->`, program JS'inde `// …`, WAT'ta `;; …`. `TARGET` yoksa ya da `WEB`/`BROWSER` ise üçüne de, `JS` ise yalnız JS'e, `WASM`/`WAT` ise yalnız WAT'a (S-672)
+
+# ---------- Web blokları ----------
+HTML_BEGIN :: Web blokları :: `%%HTML_BEGIN ["dosya"] [BODY]` :: OK :: Satırları HTML gövde bloğu olarak toplar; tarayıcı kabuğunun `<body>` içine yazılır. Gövdedeki makrolar açılmaz (G-ONISLEM-16)
+HTML_END :: Web blokları :: `%%HTML_END` :: OK :: HTML bloğunu kapatır
+CSS_BEGIN :: Web blokları :: `%%CSS_BEGIN ["dosya"]` :: OK :: Satırları CSS bloğu olarak toplar; kabuğa `<style>` olarak yazılır
+CSS_END :: Web blokları :: `%%CSS_END` :: OK :: CSS bloğunu kapatır
+JS_BEGIN :: Web blokları :: `%%JS_BEGIN ["dosya"] [RUNTIME]` :: OK :: Satırları ham JS bloğu olarak toplar; kabuğa `<script>` olarak yazılır. `ALLOW_RAW_JS ON` gerekir
+JS_END :: Web blokları :: `%%JS_END` :: OK :: JS bloğunu kapatır
+WAT_BEGIN :: Web blokları :: `%%WAT_BEGIN ["dosya"]` :: OK :: Satırları ham WAT metni olarak toplar ve `jsw --emit-browser` ile paketin `wasm/<dosya>` dosyasına yazar (ad yoksa `program.wat`; aynı adlı bloklar birleşir). Üretilen `output.wat` modülünün içine girmez; modüle işlev eklemek için `WAT_FUNC_BEGIN`. `ALLOW_RAW_WAT ON` gerekir (S-672)
+WAT_END :: Web blokları :: `%%WAT_END` :: OK :: WAT bloğunu kapatır
+WASM_HOST_JS_BEGIN :: Web blokları :: `%%WASM_HOST_JS_BEGIN` :: OK :: Konak JS bloğunu toplar; kabuğa `<script>` olarak yazılır
+WASM_HOST_JS_END :: Web blokları :: `%%WASM_HOST_JS_END` :: OK :: Konak JS bloğunu kapatır
+HTML_LINE :: Web blokları :: `%%HTML_LINE satır` :: OK :: Tek satır HTML ekler (gövdeye)
+CSS_LINE :: Web blokları :: `%%CSS_LINE satır` :: OK :: Tek satır CSS ekler
+JS_LINE :: Web blokları :: `%%JS_LINE satır` :: OK :: Tek satır JS ekler (`ALLOW_RAW_JS` gerekir)
+CSS_RULE :: Web blokları :: `%%CSS_RULE "seçici", "kural"` :: OK :: `seçici { kural }` yazar
+CSS_IMPORT :: Web blokları :: `%%CSS_IMPORT "dosya.css"` :: OK :: `@import url(...)` satırı ekler
+HTMLIMAGE :: Web blokları :: `%%HTMLIMAGE "kimlik", "dosya.png"` :: OK :: Gövdeye `<img>` ekler ve varlık listesine yazar
+HTMLAUDIO :: Web blokları :: `%%HTMLAUDIO "kimlik", "dosya.ogg"` :: OK :: Gövdeye `<audio controls>` ekler ve varlık listesine yazar
+JSON_SET :: Web blokları :: `%%JSON_SET anahtar değer` :: OK :: Veri dosyasına (`data.json`, adı `DATA_JSON` ile seçilir) `"anahtar": değer` yazar. Tırnaklı değer metin, tırnaksız sayı/`true`/`false`/`null` olduğu gibi, gerisi metin olur. Sayfada `globalThis.uxbDataPath` dosyanın yolunu verir (S-672)
+WAT_IMPORT :: Web blokları :: `%%WAT_IMPORT "modül", "ad", "takma", "(param i32)"` :: OK :: WAT içe aktarımını kaydeder. `REQUIRE_HOST_BINDING` açıkken `env.print_i32`, `env.print_f64`, `env.memory` dışındakini reddeder
+WAT_EXPORT :: Web blokları :: `%%WAT_EXPORT ad` :: OK :: Üretilen `output.wat` modülüne `(export "ad" (func $ad))` ekler (aynı ad zaten dışa açılmışsa eklemez); genellikle `WAT_FUNC_BEGIN` ile eklenen işlev için kullanılır (S-672)
+
+# ---------- Ham blok ve şablon yönergeleri ----------
+JSON_BEGIN :: Web blokları :: `%%JSON_BEGIN "dosya.json"` :: OK :: Satırları `%%JSON_END`'e kadar toplar ve `jsw --emit-browser` ile paketin `browser/<dosya>` dosyasına yazar. Metin geçerli JSON değilse derleme `JSON_BLOCK_INVALID` ile durur (S-672)
+JSON_END :: Web blokları :: `%%JSON_END` :: OK :: JSON bloğunu kapatır
+JSON_ARRAY_BEGIN :: Web blokları :: `%%JSON_ARRAY_BEGIN ad` :: OK :: Her dolu satır bir dizi öğesi olur (`JSON_SET` ile aynı değer kuralı); veri dosyasına `"ad": [ … ]` olarak girer (S-672)
+JSON_ARRAY_END :: Web blokları :: `%%JSON_ARRAY_END` :: OK :: JSON dizisi bloğunu kapatır
+MD_BEGIN :: Web blokları :: `%%MD_BEGIN "dosya.md"` :: OK :: Satırları `%%MD_END`'e kadar toplar; `browser/<dosya>` olarak yazar ve yanına görüntülenebilir `<dosya>.html` üretir. Küçük bir alt küme çevrilir: `#` başlıklar, paragraf, `-`/`*`/`1.` listeleri, ``` kod blokları, `**kalın**`, `*eğik*`, `` `kod` `` ve `[metin](bağlantı)` (S-672)
+MD_END :: Web blokları :: `%%MD_END` :: OK :: Markdown bloğunu kapatır
+WAT_FUNC_BEGIN :: Web blokları :: `%%WAT_FUNC_BEGIN ad` :: OK :: Satırları (bir ya da daha çok `(func …)` metni) `output.wat` modülünün sonuna ekler. `ALLOW_RAW_WAT ON` gerekir; metin olduğu gibi girer, söz dizimini `wat2wasm` denetler (S-672)
+WAT_FUNC_END :: Web blokları :: `%%WAT_FUNC_END` :: OK :: WAT işlev bloğunu kapatır
+SECTION :: Web blokları :: `%%SECTION ad` :: OK :: `%%ENDSECTION`'a kadar yakalanan blokların varsayılan bölümünü (`HEAD`, `BODY`, `RUNTIME` …) `ad` yapar; içerideki satırlar normal işlenir. Açık bölüm yazan blok kendi bölümünü korur. İç içe yazılabilir, en içteki geçerlidir. Eskiden `%%SECTION` ham blok yakalardı (S-672)
+ENDSECTION :: Web blokları :: `%%ENDSECTION` :: OK :: Son açılan `%%SECTION`'ı kapatır; açık bölüm yokken yazılırsa `META_UNMATCHED_END`
+TEMPLATE :: Web blokları :: `%%TEMPLATE ad "dosya"` :: OK :: Şablon gövdesini dosyadan okur (yol `PATH_ALIAS` çözümünden geçer, önce katan dosyanın klasörüne göre aranır). Dosyasız `%%TEMPLATE ad` hatadır: `PREPROCESSOR_TEMPLATE_FILE_MISSING` (S-672)
+TEMPLATE_BEGIN :: Web blokları :: `%%TEMPLATE_BEGIN ad` :: OK :: Gövdeyi `%%TEMPLATE_END`'e kadar `ad` adıyla saklar; kaynağa girmez. Gövdedeki `%%` satırları kullanım anında işlenir (S-672)
+TEMPLATE_END :: Web blokları :: `%%TEMPLATE_END` :: OK :: Şablon gövdesini kapatır
+TEMPLATE_USE :: Web blokları :: `%%TEMPLATE_USE ad [INTO "dosya"]` :: OK :: Şablonu `{{ANAHTAR}}` yer tutucularını makro değerleriyle doldurarak kaynağa yerleştirir; `INTO` varsa metni kaynağa değil üretilen dosyaya (`generated/<dosya>`) yazar. Tanımsız şablon `PREPROCESSOR_TEMPLATE_UNDEFINED`, tanımsız yer tutucu `PREPROCESSOR_TEMPLATE_PLACEHOLDER_UNDEFINED` verir (S-672)
+
+# ---------- Varlık ve paket ----------
+ASSET_COPY :: Varlık ve paket :: `%%ASSET_COPY "kaynak", "hedef"` :: OK :: `jsw --emit-browser` ile dosyayı paketin `browser/<hedef>` yoluna kopyalar (hedef yoksa kaynağın yolu aynen kullanılır). Kaynak yoksa `WARN: PREPROCESSOR_ASSET_MISSING` uyarısı verir; manifestin `preprocess_assets` kaydı `status`, `final`, `bytes`, `hash` taşır. Ayraç virgüldür; boşlukla yazılan `"a" "b"` `PREPROCESSOR_ASSET_SEPARATOR` ile reddedilir (S-281/S-672)
+ASSET_FILE :: Varlık ve paket :: `%%ASSET_FILE "kaynak" [, "hedef"]` :: OK :: `ASSET_COPY` ile aynı iş; manifestte tür `FILE` (S-672)
+ASSET_IMAGE :: Varlık ve paket :: `%%ASSET_IMAGE "kaynak" [, "hedef"]` :: OK :: `ASSET_COPY` ile aynı iş; manifestte tür `IMAGE` (S-672)
+ASSET_AUDIO :: Varlık ve paket :: `%%ASSET_AUDIO "kaynak" [, "hedef"]` :: OK :: `ASSET_COPY` ile aynı iş; manifestte tür `AUDIO` (S-672)
+ASSET_REQUIRE :: Varlık ve paket :: `%%ASSET_REQUIRE "kaynak" [, "hedef"]` :: OK :: `ASSET_COPY` gibi kopyalar; kaynak yoksa uyarı değil `ASSET_REQUIRED_MISSING` hatasıyla derleme durur (S-672)
+COPY_DIR :: Varlık ve paket :: `%%COPY_DIR "kaynak" TO "hedef"` :: OK :: Klasör ağacını alt klasörleriyle `browser/<hedef>` altına kopyalar (Windows `xcopy`). Klasör yoksa `PREPROCESSOR_ASSET_MISSING` uyarısı (S-672)
+LICENSEFILE :: Varlık ve paket :: `%%LICENSEFILE "dosya"` :: OK :: Dosyayı paket köküne `LICENSE` adıyla kopyalar; dosya yoksa `ASSET_REQUIRED_MISSING` hatası (S-672)
+MANIFEST_SET :: Varlık ve paket :: `%%MANIFEST_SET anahtar = "değer"` :: OK :: Anahtarı tarayıcı manifestine yazar. Noktalı anahtar iç içe nesne olur (`bundle.etiket`); bilinen bölümler (`bundle`, `entries`, `files`, `exports`, `api`, `routes`, `capabilities`, `security`, `sandbox`, `hostImports`, `features`, `tests`, `docs`) dışındaki anahtarlar `meta` altına toplanır. Aynı anahtarın son yazılışı geçerlidir (S-672)
+MANIFEST_REQUIRE :: Varlık ve paket :: `%%MANIFEST_REQUIRE ad` :: OK :: Program bütünüyle okunduktan sonra manifestte `ad` anahtarı (ya da `ad.` ile başlayan bir alt anahtar) yoksa derleme `MANIFEST_REQUIRED_MISSING` ile durur; yönerge anahtarı kuran satırdan önce de yazılabilir (S-672)
+MINIFY :: Varlık ve paket :: `%%MINIFY JS|CSS|HTML|ALL [ON|OFF]` :: OK :: Seçilen çıktıyı küçültür: yorum satırlarını, boş satırları ve baştaki boşlukları atar (metin sabitleri ve şablon metinleri korunur). `JS` hem program JS'ini hem çalışma zamanı JS'ini, `CSS` sayfadaki stilleri, `HTML` sayfa kabuğunu kapsar. Yalnız `--emit-browser` çıktısında (S-672)
+FINGERPRINT_ASSETS :: Varlık ve paket :: `%%FINGERPRINT_ASSETS ON` :: OK :: Kopyalanan dosya adlarına içerik parmak izi (FNV-1a, 8 onaltılık hane) ekler: `logo.png` → `logo.1a2b3c4d.png`. Sayfadaki `src="…"` bağlantıları (`HTMLIMAGE`/`HTMLAUDIO`) güncellenir; manifestte `final` özgün adın yerine yazılır (S-672)
+MD_SAFE :: Varlık ve paket :: `%%MD_SAFE ON` :: OK :: Markdown'daki ham HTML'i kaçışlar (`<script>` → `&lt;script&gt;`); kapalıyken geçirilir. `javascript:` ve `data:` bağlantıları her durumda bağlantı yapılmaz (S-672)
+MD_CSS :: Varlık ve paket :: `%%MD_CSS "dosya.css"` :: OK :: Üretilen Markdown sayfalarına `<link rel="stylesheet">` ekler; dosya bulunursa `browser/` altına kopyalanır (S-672)
+
+# ---------- Paket ve tarayıcı bildirimi ----------
+BUNDLE_NAME :: Paket ve tarayıcı bildirimi :: `%%BUNDLE_NAME "ad"` :: OK :: Sayfanın `<title>`'ı ve manifestte `bundle.name` olur (yoksa başlık `uXBasic Browser Output`); README başlığında da yer alır (S-672)
+BUNDLE_VERSION :: Paket ve tarayıcı bildirimi :: `%%BUNDLE_VERSION "1.0"` :: OK :: `<meta name="version">` ve manifestte `bundle.version`; README başlığına eklenir (S-672)
+BUNDLE_ID :: Paket ve tarayıcı bildirimi :: `%%BUNDLE_ID "kimlik"` :: OK :: `<meta name="bundle-id">` ve manifestte `bundle.id` (S-672)
+AUTHOR :: Paket ve tarayıcı bildirimi :: `%%AUTHOR "ad"` :: OK :: `<meta name="author">` ve manifestte `bundle.author` (S-672)
+LICENSE :: Paket ve tarayıcı bildirimi :: `%%LICENSE "MIT"` :: OK :: `<meta name="license">` ve manifestte `bundle.license` (lisans dosyası için `LICENSEFILE`) (S-672)
+BUILD_ID :: Paket ve tarayıcı bildirimi :: `%%BUILD_ID "kimlik"` :: OK :: `<meta name="build-id">` ve manifestte `bundle.buildId` (S-672)
+SANDBOX_ROOT :: Paket ve tarayıcı bildirimi :: `%%SANDBOX_ROOT "klasör"` :: OK :: Paket girdilerinin (`ASSET_*`, `COPY_DIR`, `LICENSEFILE`) okunabileceği tek klasör (programın klasörüne göre). Dışarıdaki bir kaynak `ASSET_SANDBOX_ESCAPE` hatasıyla reddedilir; `..` zaten `SAFE_PATHS` ile reddedilir. Manifestte `sandbox.root` (S-672)
+BROWSER_ENTRY :: Paket ve tarayıcı bildirimi :: `%%BROWSER_ENTRY "index.html"` :: OK :: Giriş sayfasının dosya adı (varsayılan `index.html`); `--html-out` açıkça verilmişse o kazanır. Manifestte `entries.html` (S-672)
+SCRIPT_ENTRY :: Paket ve tarayıcı bildirimi :: `%%SCRIPT_ENTRY "app.js"` :: OK :: Toplanan kullanıcı JS blokları (`JS_BEGIN`, `JS_LINE`, `WASM_HOST_JS_BEGIN`) sayfaya gömülmek yerine `browser/<dosya>` olarak yazılır ve `<script src>` ile bağlanır. Manifestte `entries.js` (S-672)
+STYLE_ENTRY :: Paket ve tarayıcı bildirimi :: `%%STYLE_ENTRY "app.css"` :: OK :: Toplanan CSS blokları (`CSS_BEGIN`, `CSS_RULE`, `CSS_LINE`, `CSS_IMPORT`) `browser/<dosya>` olarak yazılır ve `<link rel="stylesheet">` ile bağlanır. Manifestte `entries.css` (S-672)
+DATA_JSON :: Paket ve tarayıcı bildirimi :: `%%DATA_JSON "veri.json"` :: OK :: `JSON_SET` ve `JSON_ARRAY_BEGIN` verisinin yazılacağı dosya (varsayılan `data.json`); sayfada `globalThis.uxbDataPath` bu yolu taşır. Manifestte `files.dataJson` (S-672)
+CSP :: Paket ve tarayıcı bildirimi :: `%%CSP "politika"` :: OK :: Sayfaya `<meta http-equiv="Content-Security-Policy">` olarak yazılır; manifestte `security.csp`. Politika sayfanın kendi satır içi betiklerini de kısıtlar, bunu denemek sizin sorumluluğunuzdur (S-672)
+SECURITY_NOTE :: Paket ve tarayıcı bildirimi :: `%%SECURITY_NOTE "not"` :: OK :: Sayfaya `<!-- security note: … -->` yorumu ve manifestte `security.note` dizisinin bir öğesi olur (S-672)
+CAPABILITY :: Paket ve tarayıcı bildirimi :: `%%CAPABILITY ad ON` ya da `OFF` :: OK :: Sayfada `globalThis.uxbCapabilities = { "ad": true }` nesnesini kurar; manifestte `capabilities.ad` (S-672)
+EXPORT_BASIC :: Paket ve tarayıcı bildirimi :: `%%EXPORT_BASIC Ad AS "I32(I32,I32)"` :: OK :: Programdaki `Ad` işlevinin var olduğunu ve imzasının (`DÖNÜŞ(PARAMETRELER)`) birebir uyduğunu denetler: `EXPORT_BASIC_FUNCTION_MISSING`, `EXPORT_BASIC_SIGNATURE_MISMATCH`, `EXPORT_BASIC_SIGNATURE_INVALID`. Üretilen JS'te `globalThis.uxbExports.Ad(…)` (işlev `async` olduğundan Promise döner) ve WAT'ta `(export "Ad" …)` eklenir (S-672)
+API_ENDPOINT :: Paket ve tarayıcı bildirimi :: `%%API_ENDPOINT Ad GET /yol` :: OK :: Sayfada `globalThis.uxbApi.Ad(veri)` yardımcısını kurar (`fetch`; `GET` dışında JSON gövdesi gönderir, JSON yanıt bekler); manifestte `api.Ad.method` / `api.Ad.url` (S-672)
+ROUTE :: Paket ve tarayıcı bildirimi :: `%%ROUTE ad /yol` :: OK :: Sayfada `globalThis.uxbRoutes` tablosuna ve `globalThis.uxbRoute(ad)` işlevine girer; manifestte `routes.ad` (S-672)
+REQUIRE_ASSET :: Paket ve tarayıcı bildirimi :: `%%REQUIRE_ASSET "kaynak" [AS "hedef"]` :: OK :: Zorunlu varlığı tarayıcı manifestinin `preprocess_assets` listesine yazar
+HOST_IMPORT :: Paket ve tarayıcı bildirimi :: `%%HOST_IMPORT modül.ad AS takma SIG "VOID(I32)"` :: OK :: `WAT_IMPORT` ile aynı kaydı yapar: WAT modülüne `(import "modül" "ad" (func $takma …))` eklenir. Sayfada `globalThis.uxbHostImportSpec` tabloyu verir; konak işlevleri `globalThis.uxbHostImports["modül.ad"]` altına konur ve WASM yükleyici bunları içe aktarma nesnesi olarak geçirir (bağlanmamış çağrı hata verir). Manifestte `hostImports` (S-672)
+FEATURE :: Paket ve tarayıcı bildirimi :: `%%FEATURE ad` :: OK :: `FEATURE_AD = 1` makrosunu kurar (sonraki `%%IF FEATURE_AD` görür), sayfada `globalThis.uxbFeatures.ad = true` ve manifestte `features.ad` olur (S-672)
+TEST_EXPECT :: Paket ve tarayıcı bildirimi :: `%%TEST_EXPECT "çıktı satırı"` :: OK :: Paket köküne `expect.txt` dosyasını (her `TEST_EXPECT` bir satır) yazar; manifestte `tests.expect` dizisi. Dış test sürücüsü bu dosyayı programın çıktısıyla karşılaştırır (S-672)
+DOC :: Paket ve tarayıcı bildirimi :: `%%DOC anahtar "metin"` :: OK :: Manifestte `docs.anahtar`; paket köküne `README.md` yazar (başlık paket adı ve sürümüdür, her anahtar bir `##` bölümü olur). `description` anahtarı sayfada `<meta name="description">` olur (S-672)
+GEN_FILE :: Paket ve tarayıcı bildirimi :: `%%GEN_FILE "yol" TÜR` :: OK :: Üretilecek dosyayı bildirir. Dosya için `GEN_BLOCK` yoksa boş dosya yazılır ve `GEN_FILE_NO_BLOCK` uyarısı verilir; tür `JSON` ise yazılan metin geçerli JSON olmalıdır (`GEN_FILE_KIND_MISMATCH`) (S-672)
+GEN_BLOCK :: Paket ve tarayıcı bildirimi :: `%%GEN_BLOCK "yol" BÖLÜM` :: OK :: Satırları `%%GEN_END`'e kadar toplar ve her derlemede `<çıktı kökü>/<çalışma>/generated/<yol>` dosyasına yazar; `jsw --emit-browser` ayrıca paketin `generated/<yol>` kopyasını üretir (aynı dosyaya düşen bloklar sırayla birleşir)
+GEN_END :: Paket ve tarayıcı bildirimi :: `%%GEN_END` :: OK :: `%%GEN_BLOCK` bloğunu kapatır
