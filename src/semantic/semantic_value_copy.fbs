@@ -1280,4 +1280,57 @@ Private Function SemNormalizePlainRecordCopies(ByRef ps As ParseState, ByRef err
     Return 1
 End Function
 
+' S-846: kayit turlu DIM'in ilk degeri (`DIM e AS Tp = x`, `= w.f1`, `= a(1)`) yok sayiliyordu (MIR/JS 0, x64/WASM
+' `unknown operand W.F1`); yalniz kayit donduren cagri dogruydu. Ilk deger, DIM deyiminden hemen sonra gelen
+' atamaya acilir (`e = x`); butun-kayit atamasinin dogru yolu (S-227b) kullanilir. STATIC DIM'e dokunulmaz
+' (ilk degeri bir kez verilir); kayit donduren islev cagrisi kendi yolunda kalir (S-227).
+Private Function SemNormalizeRecordDimInits(ByRef ps As ParseState, ByRef errText As String) As Integer
+    Dim originalCount As Integer = ps.ast.count
+    For i As Integer = 0 To originalCount - 1
+        If UCase(Trim(ps.ast.nodes(i).kind)) <> "DIM_STMT" Then Continue For
+        If UCase(Trim(ps.ast.nodes(i).op)) <> "" Then Continue For
+        Dim container As Integer = ps.ast.nodes(i).parent
+        If container < 0 Then Continue For
+        Dim prevStmt As Integer = i
+        Dim decl As Integer = ps.ast.nodes(i).firstChild
+        Do While decl <> -1
+            If UCase(Trim(ps.ast.nodes(decl).kind)) = "DIM_DECL" AndAlso SemVcDimBounds(ps, decl) < 0 Then
+                Dim recName As String = SemVcTypeRefOf(ps, decl)
+                If recName <> "" AndAlso SemVcFindRecord(ps, recName) >= 0 Then
+                    Dim prevChild As Integer = -1
+                    Dim ie As Integer = ps.ast.nodes(decl).firstChild
+                    Do While ie <> -1
+                        If UCase(Trim(ps.ast.nodes(ie).kind)) = "INIT_EXPR" Then Exit Do
+                        prevChild = ie
+                        ie = ps.ast.nodes(ie).nextSibling
+                    Loop
+                    If ie <> -1 AndAlso ps.ast.nodes(ie).left >= 0 Then
+                        Dim initValue As Integer = ps.ast.nodes(ie).left
+                        Dim vk As String = UCase(Trim(ps.ast.nodes(initValue).kind))
+                        Dim keep As Integer = 0
+                        If vk = "CALL_EXPR" AndAlso SemVcDeclOf(ps, initValue, ps.ast.nodes(initValue).value) < 0 Then keep = 1
+                        If keep = 0 Then
+                            ' INIT_EXPR'i bildirimden ayir
+                            If prevChild = -1 Then
+                                ps.ast.nodes(decl).firstChild = ps.ast.nodes(ie).nextSibling
+                            Else
+                                ps.ast.nodes(prevChild).nextSibling = ps.ast.nodes(ie).nextSibling
+                            End If
+                            ps.ast.nodes(ie).nextSibling = -1
+                            ps.ast.nodes(ie).parent = -1
+                            ps.ast.nodes(ie).left = -1
+                            Dim asg As Integer = SemStaticNode(ps, decl, "ASSIGN_STMT", "", "=")
+                            ASTSetLeft ps.ast, asg, SemStaticNode(ps, decl, "IDENT", ps.ast.nodes(decl).value)
+                            ASTSetRight ps.ast, asg, initValue
+                            SemRpSpliceAfter ps, container, prevStmt, asg, asg
+                            prevStmt = asg
+                        End If
+                    End If
+                End If
+            End If
+            decl = ps.ast.nodes(decl).nextSibling
+        Loop
+    Next i
+    Return 1
+End Function
 #endif

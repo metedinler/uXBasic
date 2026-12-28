@@ -279,6 +279,31 @@ Private Function MIRPrepareManagedReturnValue(ByRef ps As ParseState, ByVal expr
     Return 1
 End Function
 
+' S-845: cagrilan yordam henuz indirgenmediyse (kaynakta cagirandan SONRA tanimli) MIR islev kaydi yoktur; BYREF
+' bilgisi AST bildiriminden okunur. Yoksa alan/oge argumanlarinin geri yazimi atlanir (kayit donduren islev 0 verir).
+Private Function MIRAstRoutineParamIsByRef(ByRef ps As ParseState, ByRef callNameRaw As String, ByVal paramIdx As Integer) As Integer
+    Dim want As String = UCase(Trim(callNameRaw))
+    If want = "" Or ps.rootNode < 0 Then Return 0
+    Dim r As Integer = ps.ast.nodes(ps.rootNode).firstChild
+    Do While r <> -1
+        Dim rk As String = UCase(Trim(ps.ast.nodes(r).kind))
+        If (rk = "FUNCTION_STMT" Or rk = "SUB_STMT") AndAlso UCase(Trim(ps.ast.nodes(r).value)) = want Then
+            Dim prmPos As Integer = 0
+            Dim c As Integer = ps.ast.nodes(r).firstChild
+            Do While c <> -1
+                If UCase(Trim(ps.ast.nodes(c).kind)) = "PARAM_DECL" Then
+                    If prmPos = paramIdx Then Return IIf(UCase(Trim(ps.ast.nodes(c).op)) = "BYREF", 1, 0)
+                    prmPos += 1
+                End If
+                c = ps.ast.nodes(c).nextSibling
+            Loop
+            Return 0
+        End If
+        r = ps.ast.nodes(r).nextSibling
+    Loop
+    Return 0
+End Function
+
 Private Function MIRFindCallFunctionIndexLocal(ByRef module As MIRModule, ByRef callNameRaw As String) As Integer
     Dim wanted As String
     wanted = UCase(Trim(callNameRaw))
@@ -2003,7 +2028,7 @@ Private Function MIRLowerExprNode(ByRef ps As ParseState, ByVal nodeIdx As Integ
             Return 1
         End If
         If callName = "TUPLE_LITERAL" Then
-            errText = "UXB_TUPLE_TYPE_MISSING: parenthesized series (a, b) needs a LIST or SET target; the TUPLE type is not available yet (S-552)"
+            errText = "UXB_TUPLE_TYPE_MISSING: parenthesized series (a, b) needs a known target type: TUPLE(...), LIST or SET (S-552); a series without a target does not create a TUPLE"
             Return 0
         End If
         If callName = "DICT_LITERAL" Then
@@ -2633,6 +2658,8 @@ If callName = "CHAIN" Then Return MIRLowerChainExpr(ps, nodeIdx, module, fnIdx, 
                 Dim exprArgIsByRef As Integer = 0
                 If callFunctionIndex >= 0 AndAlso callParamIndex < module.functions(callFunctionIndex).paramVarCount AndAlso callParamIndex <= UBound(module.functions(callFunctionIndex).paramByRef) Then
                     If module.functions(callFunctionIndex).paramByRef(callParamIndex) <> 0 Then exprArgIsByRef = 1
+                ElseIf callFunctionIndex < 0 Then
+                    exprArgIsByRef = MIRAstRoutineParamIsByRef(ps, callName, callParamIndex)
                 End If
                 If (callName = "LEN" Or callName = "ASC" Or callName = "VAL") And argKind = "STRING" Then
                     argName = Chr(34) & ps.ast.nodes(ch).value & Chr(34)

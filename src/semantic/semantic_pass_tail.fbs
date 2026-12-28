@@ -1958,6 +1958,7 @@ End Function
 #include once "semantic_param_defaults.fbs"
 #include once "semantic_for_decl.fbs"
 #include once "semantic_lambda.fbs"
+#include once "semantic_tuple.fbs"
 
 Function SemanticAnalyze(ByRef ps As ParseState, ByRef errText As String, ByRef diagnostic As UXBSemanticDiagnostic) As Integer
     errText = ""
@@ -1974,6 +1975,8 @@ Function SemanticAnalyze(ByRef ps As ParseState, ByRef errText As String, ByRef 
     ' S-790: FOR i AS T = ... -> DIM i AS T + FOR i = ... (semantic_for_decl.fbs)
     If SemNormalizeForDecls(ps, errText) = 0 Then Return 0
     ' S-813/S-843: DIM f = FUNCTION(...) AS T ==> ifade -> gizli FUNCTION + BYVAL yakalama (semantic_lambda.fbs)
+    ' S-552: TUPLE(T1, T2) degeri -> uretilen kayit turu + kurucu; t(0) -> alan (semantic_tuple.fbs)
+    If SemNormalizeTuples(ps, errText) = 0 Then Return 0
     If SemNormalizeLambdas(ps, errText) = 0 Then Return 0
     ' R2 D30-25 / A12: REQUIRES/ENSURES/OLD/RESULT -> govde rutini + denetleyen sarmalayici (semantic_contracts.fbs);
     ' en once: sonraki her gecis duz kodu gorur.
@@ -1999,6 +2002,8 @@ Function SemanticAnalyze(ByRef ps As ParseState, ByRef errText As String, ByRef 
     If SemNormalizeTextArgs(ps, errText) = 0 Then Return 0
     If SemNormalizeMidAssignments(ps, errText) = 0 Then Return 0
     ' S-228: butun-dizi atamasi `b = a` -> sinir denetimli oge kopyasi (semantic_value_copy.fbs)
+    ' S-846: kayit turlu DIM ilk degeri -> DIM sonrasi butun-kayit atamasi (semantic_value_copy.fbs)
+    If SemNormalizeRecordDimInits(ps, errText) = 0 Then Return 0
     If SemNormalizeArrayCopies(ps, errText) = 0 Then Return 0
     ' S-227b: butun-kayit atamasinin oge/alan bicimleri -> alan alan atama (dizi kopyasinin urettigi oge atamalari dahil)
     If SemNormalizeRecordElementCopies(ps, errText) = 0 Then Return 0

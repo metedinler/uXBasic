@@ -763,6 +763,35 @@ End Function
 Declare Function ParserTryParseFunctionType(ByRef ps As ParseState, ByRef nameOut As String) As Integer
 Private Function ParserTryParseFunctionType(ByRef ps As ParseState, ByRef nameOut As String) As Integer
     Dim tk As Token = CurToken(ps)
+    ' S-552: deger turu `TUPLE(I32, STRING)` -- sabit uzunluklu, heterojen; kanonik "TUPLE(I32,STRING)" (AS yok)
+    If (tk.kind = "KEYWORD" OrElse tk.kind = "IDENT") AndAlso UCase(tk.lexeme) = "TUPLE" AndAlso LookToken(ps, 1).kind = "OP" AndAlso LookToken(ps, 1).lexeme = "(" Then
+        AdvanceTok ps
+        AdvanceTok ps
+        Dim tparts As String = ""
+        Do
+            Dim tpart As String = ""
+            Dim tr As Integer = ParserTryParseFunctionType(ps, tpart)
+            If tr = -1 Then Return -1
+            If tr = 0 Then
+                Dim tpt As Token = CurToken(ps)
+                If ValidateTypeToken(ps, tpt) = 0 Then
+                    If ps.lastError = "" Then ps.lastError = "TUPLE type: element type expected"
+                    Return -1
+                End If
+                tpart = CanonicalTypeNameForParser(tpt.lexeme)
+                AdvanceTok ps
+            End If
+            If tparts <> "" Then tparts &= ","
+            tparts &= tpart
+            If MatchOp(ps, ",") = 0 Then Exit Do
+        Loop
+        If MatchOp(ps, ")") = 0 Then
+            ps.lastError = "TUPLE type: missing )"
+            Return -1
+        End If
+        nameOut = "TUPLE(" & tparts & ")"
+        Return 1
+    End If
     If tk.kind <> "KEYWORD" OrElse UCase(tk.lexeme) <> "FUNCTION" Then Return 0
     If LookToken(ps, 1).kind <> "OP" OrElse LookToken(ps, 1).lexeme <> "(" Then Return 0
     AdvanceTok ps
