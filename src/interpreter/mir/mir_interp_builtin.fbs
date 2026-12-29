@@ -11,6 +11,50 @@
 #include once "../../common/uxb_parse_family.fbs"
 #include once "../../common/uxb_program_env.fbs"   ' S-779 ENVIRON / ARGC / ARGV
 
+
+' S-362 (2026-12-29): DIR(pattern) / DIR() listing state. Every engine collects the plain files matching the
+' pattern (no directories), sorts them case-insensitively and hands them out one by one; "" ends the listing.
+Dim Shared MIRDirNames() As String
+' S-434: message of the last OPEN ("" = it worked), read by __UXB_OPEN_ERROR() right after the OPEN.
+Dim Shared gUxbMirOpenError As String
+Dim Shared MIRDirCount As Integer
+Dim Shared MIRDirPos As Integer
+
+Private Function MIRDirFirst(ByRef pattern As String) As String
+    MIRDirCount = 0
+    MIRDirPos = 0
+    Erase MIRDirNames
+    If pattern = "" Then Return ""
+    Dim found As String = Dir(pattern, &h21)
+    Do While found <> ""
+        If found <> "." AndAlso found <> ".." Then
+            ReDim Preserve MIRDirNames(0 To MIRDirCount)
+            MIRDirNames(MIRDirCount) = found
+            MIRDirCount += 1
+        End If
+        found = Dir()
+    Loop
+    Dim i As Integer, j As Integer
+    For i = 1 To MIRDirCount - 1
+        Dim cur As String = MIRDirNames(i)
+        j = i - 1
+        Do While j >= 0 AndAlso LCase(MIRDirNames(j)) > LCase(cur)
+            MIRDirNames(j + 1) = MIRDirNames(j)
+            j -= 1
+        Loop
+        MIRDirNames(j + 1) = cur
+    Next i
+    If MIRDirCount = 0 Then Return ""
+    MIRDirPos = 1
+    Return MIRDirNames(0)
+End Function
+
+Private Function MIRDirNext() As String
+    If MIRDirPos >= MIRDirCount Then Return ""
+    MIRDirPos += 1
+    Return MIRDirNames(MIRDirPos - 1)
+End Function
+
 Private Function UXBMIRBuiltinAsDouble(ByRef v As UXBInterpValue) As Double
     If v.kind = UXB_VAL_STRING Or v.kind = UXB_VAL_WSTRING Or v.kind = UXB_VAL_BIGF Or v.kind = UXB_VAL_BIGD Or v.kind = UXB_VAL_BALL Or v.kind = UXB_VAL_BIGINT Then Return Val(v.stringValue)
     ' The language numeric representation of TRUE is -1, also for floating casts.
@@ -95,6 +139,7 @@ Function UXBMIRInterpBuiltinOpcodeFromCall(ByRef ins As UXBMIRInstructionRecord)
     Case "ENVIRON": Return "MIR_ENVIRON"   ' S-779
     Case "ARGC": Return "MIR_ARGC"
     Case "ARGV": Return "MIR_ARGV"
+    Case "__UXB_KILL", "__UXB_MKDIR", "__UXB_RMDIR", "__UXB_NAME", "__UXB_DIR_FIRST", "__UXB_DIR_NEXT", "__UXB_OPEN_ERROR": Return "MIR_FS_" & Mid(nameText, 7)   ' S-362
     End Select
     Return ""
 End Function
@@ -102,6 +147,21 @@ End Function
 Private Function UXBMIRInterpArg(ByRef st As UXBMIRInterpState, ByRef ins As UXBMIRInstructionRecord, ByVal idx As Integer) As UXBInterpValue
     If idx >= 0 And idx < ins.operandCount Then Return UXBMIRInterpGetOperand(st, ins.operands(idx))
     Return UXBInterpValueVoid()
+End Function
+
+' S-857: UCASE/LCASE change only ASCII A-Z / a-z and leave every other byte as it is, like the native runtime.
+' FreeBASIC UCase/LCase map bytes >= 128 through the ANSI code page and broke UTF-8 text ("Dünya" -> "d\xFCnya").
+Function MIRAsciiCaseText(ByRef s As String, ByVal toUpper As Integer) As String
+    Dim r As String = s
+    Dim i As Integer
+    For i = 0 To Len(r) - 1
+        If toUpper <> 0 Then
+            If r[i] >= 97 AndAlso r[i] <= 122 Then r[i] -= 32
+        Else
+            If r[i] >= 65 AndAlso r[i] <= 90 Then r[i] += 32
+        End If
+    Next i
+    Return r
 End Function
 
 Function UXBMIRInterpExecBuiltin(ByRef ins As UXBMIRInstructionRecord, ByRef ctx As UXBInterpContext, ByRef st As UXBMIRInterpState) As UXBInterpValue
@@ -124,9 +184,14 @@ Function UXBMIRInterpExecBuiltin(ByRef ins As UXBMIRInstructionRecord, ByRef ctx
         ' at least one character and must reject an empty string instead of
         ' silently manufacturing code point 0.
         If Len(s) = 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "ASC empty string")
+        ' S-841: ilk kod noktasi (gecersiz UTF-8 ise ilk bayt; JS ile ayni).
+        Dim ascW As Integer, ascCp As LongInt
+        If UXBTextUtf8Decode(s, 1, ascW, ascCp) <> 0 Then Return UXBInterpValueInt(ascCp)
         Return UXBInterpValueInt(Asc(Left(s, 1)))
     Case "MIR_CHR"
-        Return UXBInterpValueString(Chr(CInt(UXBMIRBuiltinAsInt(a) And 255)))
+        Dim chrText As String
+        If UXBTextUtf8Encode(UXBMIRBuiltinAsInt(a), chrText) = 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "UXB_CHR_RANGE: CHR code point must be 0..&H10FFFF and not a surrogate (got " & UXBMIRBuiltinAsInt(a) & ")")
+        Return UXBInterpValueString(chrText)
     Case "MIR_VAL_STATUS"
         ' TIP-P2b: tipli parse cekirdegi durum kodu (uxb_parse_num.fbs).
         Dim pnStatusBits As ULongInt
@@ -282,12 +347,20 @@ Function UXBMIRInterpExecBuiltin(ByRef ins As UXBMIRInstructionRecord, ByRef ctx
         Dim cpcCount As Integer = UXBTextLenSelector("CODEPOINT", cpcText)
         If cpcCount < 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "CPLEN invalid UTF-8 text")
         Return UXBInterpValueInt(cpcCount)
-    Case "MIR_LCASE": Return UXBInterpValueString(LCase(UXBInterpValueToString(a)))
+    Case "MIR_LCASE": Return UXBInterpValueString(MIRAsciiCaseText(UXBInterpValueToString(a), 0))
     ' S-779 (common/uxb_program_env.fbs): same values as the AST interpreter and the native runtime.
     Case "MIR_ENVIRON": Return UXBInterpValueString(UXBProgramEnviron(UXBInterpValueToString(a)))
     Case "MIR_ARGC": Return UXBInterpValueInt(UXBProgramArgc())
+    ' S-362: 1 = done, 0 = failed (the parser turns 0 into THROW "UXB_FILE_...").
+    Case "MIR_FS_KILL": Return UXBInterpValueInt(IIf(Kill(UXBInterpValueToString(a)) = 0, 1, 0))
+    Case "MIR_FS_MKDIR": Return UXBInterpValueInt(IIf(MkDir(UXBInterpValueToString(a)) = 0, 1, 0))
+    Case "MIR_FS_RMDIR": Return UXBInterpValueInt(IIf(RmDir(UXBInterpValueToString(a)) = 0, 1, 0))
+    Case "MIR_FS_NAME": Return UXBInterpValueInt(IIf(Name(UXBInterpValueToString(a), UXBInterpValueToString(b)) = 0, 1, 0))
+    Case "MIR_FS_DIR_FIRST": Return UXBInterpValueString(MIRDirFirst(UXBInterpValueToString(a)))
+    Case "MIR_FS_DIR_NEXT": Return UXBInterpValueString(MIRDirNext())
+    Case "MIR_FS_OPEN_ERROR": Return UXBInterpValueString(gUxbMirOpenError)
     Case "MIR_ARGV": Return UXBInterpValueString(UXBProgramArgv(UXBMIRBuiltinAsInt(a)))
-    Case "MIR_UCASE": Return UXBInterpValueString(UCase(UXBInterpValueToString(a)))
+    Case "MIR_UCASE": Return UXBInterpValueString(MIRAsciiCaseText(UXBInterpValueToString(a), 1))
     Case "MIR_LTRIM": Return UXBInterpValueString(LTrim(UXBInterpValueToString(a)))
     Case "MIR_RTRIM": Return UXBInterpValueString(RTrim(UXBInterpValueToString(a)))
     Case "MIR_TRIM": Return UXBInterpValueString(Trim(UXBInterpValueToString(a)))

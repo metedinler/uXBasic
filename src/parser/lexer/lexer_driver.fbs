@@ -69,6 +69,52 @@ Private Sub LexSource(ByRef st As LexerState)
             Continue Do
         End If
 
+        ' S-327 (2026-12-29): blok yorum /' ... '/ ; satir sayaci AdvanceCh ile ilerler, kapanmayan yorum tanidir.
+        If ch = "/" AndAlso PeekChEx(st, 1) = "'" Then
+            Dim bcLn As Integer = st.lineNo
+            Dim bcCn As Integer = st.colNo
+            Dim bcCh As String
+            AdvanceCh st, bcCh
+            AdvanceCh st, bcCh
+            Dim bcClosed As Integer = 0
+            Do While Not AtEnd(st)
+                If PeekCh(st) = "'" AndAlso PeekChEx(st, 1) = "/" Then
+                    AdvanceCh st, bcCh
+                    AdvanceCh st, bcCh
+                    bcClosed = 1
+                    Exit Do
+                End If
+                AdvanceCh st, bcCh
+            Loop
+            If bcClosed = 0 Then LexerAddDiagnostic st, "UXB_BLOCK_COMMENT_UNTERMINATED", "block comment /' is not closed with '/", bcLn, bcCn
+            Continue Do
+        End If
+
+        ' S-328 (2026-12-29): deyim basinda ? = PRINT (satir basi ya da : ardindan).
+        If ch = "?" AndAlso PeekChEx(st, 1) <> "." AndAlso PeekChEx(st, 1) <> "?" Then
+            Dim qp As Integer = st.cursor - 1
+            Dim qAtStart As Integer = 1
+            Do While qp >= 1
+                Dim qc As String = Mid(st.sourceText, qp, 1)
+                If qc = Chr(10) Or qc = Chr(13) Or qc = ":" Then Exit Do
+                If qc <> " " And qc <> Chr(9) Then qAtStart = 0: Exit Do
+                qp -= 1
+            Loop
+            If qAtStart = 0 AndAlso st.tokens.count > 0 Then
+                Dim qPrev As String = UCase(TokenListAt(st.tokens, st.tokens.count - 1).lexeme)
+                If qPrev = "THEN" Or qPrev = "ELSE" Then qAtStart = 1
+            End If
+            If qAtStart <> 0 Then
+                Dim qLn As Integer = st.lineNo
+                Dim qCn As Integer = st.colNo
+                Dim qOff As Integer = st.cursor
+                Dim qCh As String
+                AdvanceCh st, qCh
+                PushTokRaw st, "KEYWORD", "PRINT", "PRINT", qLn, qCn, qOff
+                Continue Do
+            End If
+        End If
+
         If ch = Chr(34) Then
             ReadStringLiteral st
             Continue Do

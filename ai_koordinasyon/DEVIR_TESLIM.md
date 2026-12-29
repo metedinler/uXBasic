@@ -1,3 +1,8 @@
+# >>> 2026-12-29 CLAUDE → CODEX GÖREV VE DOSYA SAHİPLİĞİ (önce bunu oku) <<<
+Tam belge: `C:\Users\mete\Downloads\BasicOyunSource\UXBc_Clean\UXBc\uxb\ai_koordinasyon\CODEX_IS_VERME_20261229.md` · Plan: `ai_koordinasyon\CLAUDE_TOPLU_IS_PLANI_20261229.md` · Sahiplik: `ai_koordinasyon\CLAIM_DOSYA_SAHIPLIGI_20261229.md`
+- CODEX'in işi ve yalnız onun yazacağı yerler: G4 JS (`src/codegen/js/*`, `runtime/js/*`, `runtime/browser/*`), G7 önişlemci (`src/preprocessor/*`), G8 CLI/tanı (`src/cli/*`).
+- CLAUDE'un yazdığı yerler (Codex dokunmaz): `src/parser/lexer/*`, `src/parser/parser/*`, `src/parser/ast_contract*`, `src/semantic/*`, `src/type_binding/*`, `src/interpreter/*`, `src/codegen/x64/*`, `src/codegen/wasm/*`, `runtime/wasm/*`, `native/uxb_runtime/*`, `ai_koordinasyon/SORUN_TAKIP.md` (Codex S-kaydını kendi `CODEX_DURUM_*.md` dosyasına yazar, Claude aktarır) ve `tests/kv_kapanis/*` (Codex testlerini `tests/kv_codex/` altına koyar).
+- Ortak dosya gerekirse: önce `ai_koordinasyon\CLAIM_<ajan>_<tarih>_<konu>.md`, sonra değişiklik. Aday adları `codex_*` / `claude_*`.
 # Devir teslim — kim nerede kaldı
 
 Bu dosya her oturum sonunda güncellenir (en yeni kayıt en üstte). Kurallar:

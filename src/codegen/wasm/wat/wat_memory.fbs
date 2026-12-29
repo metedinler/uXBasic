@@ -16,11 +16,15 @@ Function UXBWatDefaultMemory() As String
     ' the other engines' bounded-VIRTUAL behavior. AUTO(0)/VIRTUAL(1) are
     ' bounds-checked; NATIVE(2) is rejected by every helper (wasm has no
     ' process memory). A violation traps (unreachable) instead of silently
-    ' reading/writing past the region.
+    ' reading/writing past the region. S-423: before trapping it asks the host (host_call4 id 68, always
+    ' imported) to raise the same "memory range out of bounds" runtime error JS gives, so WASM no longer stops
+    ' with a bare "RuntimeError: unreachable".
     s &= "  (global $uxb_mem_virtual_size (mut i32) (i32.const 1048576))" & Chr(10)
     s &= "  (func $uxb_mem_check (param $mode i32) (param $addr i32) (param $len i64)" & Chr(10)
     s &= "    (if (i32.ne (local.get $mode) (i32.const 2)) (then" & Chr(10)
-    s &= "      (if (i64.gt_u (i64.add (i64.extend_i32_u (local.get $addr)) (local.get $len)) (i64.extend_i32_u (global.get $uxb_mem_virtual_size))) (then unreachable))))" & Chr(10)
+    s &= "      (if (i64.gt_u (i64.add (i64.extend_i32_u (local.get $addr)) (local.get $len)) (i64.extend_i32_u (global.get $uxb_mem_virtual_size))) (then" & Chr(10)
+    s &= "        (drop (call $uxb_host_call4 (i32.const 68) (local.get $addr) (i32.wrap_i64 (local.get $len)) (global.get $uxb_mem_virtual_size) (i32.const 0)))" & Chr(10)
+    s &= "        unreachable))))" & Chr(10)
     s &= "  )" & Chr(10)
     s &= "  (func $uxb_mem_virtual_init (param $total i32) (result i32)" & Chr(10)
     s &= "    (memory.fill (i32.const 0) (i32.const 0) (i32.const 1048576))" & Chr(10)

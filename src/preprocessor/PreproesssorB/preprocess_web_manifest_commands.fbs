@@ -84,6 +84,54 @@ Function UXBPreHandleWebManifestDirective(ByRef head As String, ByRef restText A
         If UXBPreNormalizePath(restText, "files.dataJson", sourcePath, lineNo, result, d) = 0 Then Return -1
         UXBPreManifestSet result, "files.dataJson", d
 
+    Case "DATA_SCHEMA"
+        Dim schemaName406 As String, schemaPathRaw406 As String
+        If UXBPreFirstWord(restText, schemaName406, schemaPathRaw406) = 0 Then
+            PreprocessResultAddDiagnostic result, "%%DATA_SCHEMA syntax: %%DATA_SCHEMA name " & Chr(34) & "schema.json" & Chr(34)
+            Return -1
+        End If
+        Dim schemaPath406 As String
+        If UXBPreNormalizePath(UXBPreStripQuotes(schemaPathRaw406), "data.schema", sourcePath, lineNo, result, schemaPath406) = 0 Then Return -1
+        UXBPreManifestSet result, "data.schema." & UCase(schemaName406), schemaPath406
+        PreprocessResultAddAsset result, "DATA_SCHEMA", schemaPath406, schemaPath406, "DATA_SCHEMA", 1
+
+    Case "DATA_FORMAT"
+        Dim formatName406 As String, formatValue406 As String
+        If UXBPreFirstWord(restText, formatName406, formatValue406) = 0 Then
+            PreprocessResultAddDiagnostic result, "%%DATA_FORMAT syntax: %%DATA_FORMAT name JSON|CSV|TEXT"
+            Return -1
+        End If
+        formatValue406 = UCase(UXBPreStripQuotes(Trim(formatValue406)))
+        If formatValue406 <> "JSON" And formatValue406 <> "CSV" And formatValue406 <> "TEXT" And formatValue406 <> "CBOR" Then
+            PreprocessResultAddDiagnostic result, "%%DATA_FORMAT unsupported format: " & formatValue406
+            Return -1
+        End If
+        UXBPreManifestSet result, "data.format." & UCase(formatName406), formatValue406
+
+    Case "DATA_IMPORT", "DATA_EXPORT"
+        Dim dataIoName406 As String, dataIoTail406 As String
+        If UXBPreFirstWord(restText, dataIoName406, dataIoTail406) = 0 Then
+            PreprocessResultAddDiagnostic result, "%%" & UCase(head) & " syntax: name FROM/TO " & Chr(34) & "file" & Chr(34)
+            Return -1
+        End If
+        Dim dataIoWord406 As String = IIf(UCase(head) = "DATA_IMPORT", "FROM", "TO")
+        Dim dataIoSep406 As String = " " & dataIoWord406 & " "
+        Dim dataIoAt406 As Integer = InStr(UCase(dataIoTail406), dataIoSep406)
+        If dataIoAt406 <= 0 And UCase(Left(dataIoTail406, Len(dataIoWord406) + 1)) = dataIoWord406 & " " Then
+            dataIoAt406 = 1
+            dataIoTail406 = " " & dataIoTail406
+        End If
+        If dataIoAt406 <= 0 Then
+            PreprocessResultAddDiagnostic result, "%%" & UCase(head) & " syntax: name" & dataIoSep406 & Chr(34) & "file" & Chr(34)
+            Return -1
+        End If
+        Dim dataIoPathRaw406 As String = Trim(Mid(dataIoTail406, dataIoAt406 + Len(dataIoSep406)))
+        Dim dataIoPath406 As String
+        If UXBPreNormalizePath(UXBPreStripQuotes(dataIoPathRaw406), "data.io", sourcePath, lineNo, result, dataIoPath406) = 0 Then Return -1
+        Dim dataIoKey406 As String = IIf(UCase(head) = "DATA_IMPORT", "data.import.", "data.export.")
+        UXBPreManifestSet result, dataIoKey406 & UCase(dataIoName406), dataIoPath406
+        If UCase(head) = "DATA_IMPORT" Then PreprocessResultAddAsset result, "DATA_IMPORT", dataIoPath406, dataIoPath406, "DATA_IMPORT", 1
+
     Case "CSP"
         UXBPreManifestSet result, "security.csp", UXBPreStripQuotes(restText)
     Case "SECURITY_NOTE"

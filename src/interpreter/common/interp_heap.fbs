@@ -312,20 +312,26 @@ End Function
 
 Function UXBInterpHeapSetArrayBounds(ByRef h As UXBInterpHeap, ByVal id As Integer, ByVal lowerValue As Integer, ByVal upperValue As Integer) As Integer
     If id < 0 Or id >= h.slotCount Then Return 0
-    If upperValue < lowerValue Then Return 0
+    If upperValue < lowerValue - 1 Then Return 0
     Dim newCount As Integer
     newCount = upperValue - lowerValue + 1
     With h.slots(id)
         ' S-056: re-bounding replaces the backing store -- the old one goes stale.
         If .isNativeScalar <> 0 And .count > 0 Then UXBMemRefRelease CULngInt(@.rawData(0))
-        ReDim .values(newCount - 1)
-        ReDim .names(newCount - 1)
+        If newCount = 0 Then
+            ' S-385: empty array (REDIM a(-1) / ERASE a)
+            Erase .values
+            Erase .names
+        Else
+            ReDim .values(newCount - 1)
+            ReDim .names(newCount - 1)
+        End If
         .count = newCount
         .lowerBound = lowerValue
         .upperBound = upperValue
         .boundsDeclared = 1
         UXBInterpHeapInitTextElements h.slots(id), 0
-        If .isNativeScalar <> 0 Then
+        If .isNativeScalar <> 0 And newCount > 0 Then
             ReDim .rawData(newCount * .elemStride - 1)
             Dim rawZeroPos As Integer
             For rawZeroPos = 0 To newCount * .elemStride - 1
@@ -461,7 +467,8 @@ Function UXBInterpHeapRedimArrayReplace(ByRef h As UXBInterpHeap, ByVal id As In
     newIdOut = -1
     If id < 0 Or id >= h.slotCount Then Return 0
     If h.slots(id).slotKind <> "ARRAY" Or h.slots(id).active = 0 Then Return 0
-    If newUpper < newLower Then Return 0
+    ' S-385: REDIM a(-1) / ERASE a -> zero-length array (bounds lower..lower-1), the same state as an unallocated DIM a().
+    If newUpper < newLower - 1 Then Return 0
     Dim oldLower As Integer = h.slots(id).lowerBound
     Dim oldUpper As Integer = h.slots(id).upperBound
     Dim elemType As String = h.slots(id).typeName

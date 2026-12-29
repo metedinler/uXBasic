@@ -1,0 +1,1261 @@
+' KAREDE YOK - durdurunca kaybolan film (uXBasic, Windows x64 konsol)
+' Kural: her kare, onceki karenin hucrelerinin BIREBIR tasinmasi + taze rastgele hucre.
+' Sekil hicbir karede cizilmez; yalnizca iki kare ARASINDAKI hareket yonunde yasar.
+' Bellek: butun diziler sabit boyutlu ve globaldir. Kare dongusunde bellek ayrilmaz.
+'
+' Derle : uxb bld karede_yok.uxb -o karede_yok.exe    (konsol en az 118 x 30, UTF-8 yazi tipi)
+' Sina  : uxb js karede_yok.uxb -D SINAMA=1 -o sina.js  ve  node sina.js   (yorumlayicida dakikalar surer)
+' Tuslar: BOSLUK dondur | X rontgen | F film | S kendi sozun | ESC cik
+
+%%IFN SINAMA == 1
+CONST GW = 48
+CONST GH = 32
+%%ELSE
+CONST GW = 118
+CONST GH = 56
+%%ENDIF
+CONST HN = GW * GH
+CONST PI = 3.141592653589793
+CONST TAU = 6.283185307179586
+CONST DT = 0.03333333333333333
+CONST NOKTA = 1200          ' bir yuzeydeki en cok izgara noktasi
+CONST KU = 40               ' kalp izgarasi
+CONST KV = 26
+
+' --- gurultu alani: iki sayfa, kopyalama yerine sayfa takasi ---
+DIM hucre(0 TO HN * 2 - 1) AS I32
+DIM kimlik(0 TO HN * 2 - 1) AS I32
+DIM hizU(0 TO HN - 1) AS F64
+DIM hizV(0 TO HN - 1) AS F64
+DIM derin(0 TO HN - 1) AS F64
+DIM sahip(0 TO HN - 1) AS I32
+DIM sayfa AS I32
+DIM damga AS I32
+DIM fazX AS F64
+DIM fazY AS F64
+DIM tohum AS U32
+
+' --- 3B: z = 0 onceki kare, z = 1 simdiki kare ---
+DIM ekX(0 TO NOKTA * 2 - 1) AS F64
+DIM ekY(0 TO NOKTA * 2 - 1) AS F64
+DIM ekZ(0 TO NOKTA * 2 - 1) AS F64
+DIM kam(0 TO 25) AS F64     ' kamera: goz3 sag3 ust3 ileri3 olcek, iki an icin
+DIM om(0 TO 15, 0 TO 4) AS F64    ' omurga: x y z rx ry
+DIM omN AS I32
+DIM ek(0 TO 41, 0 TO 2) AS F64    ' eklemler, iki an icin 21'er
+DIM kalpR(0 TO 1106) AS F64
+DIM kalca(0 TO 9) AS F64
+DIM diz(0 TO 9) AS F64
+DIM bilek(0 TO 9) AS F64
+DIM cubuk(0 TO 6) AS F64
+DIM glif(0 TO 255) AS I64   ' 5x7 harf = 35 bit
+
+' --- film ve cikti ---
+DIM sahneSure(0 TO 7) AS F64
+DIM paletKoyu(0 TO 3) AS I32
+DIM paletAcik(0 TO 3) AS I32
+DIM tampon(0 TO 199999) AS U8
+DIM tn AS I32
+DIM yazilan(0 TO 1) AS I32
+DIM cikis AS I64
+DIM soz1 AS STRING
+DIM soz2 AS STRING
+
+' ===== yardimcilar =====
+FUNCTION Taban(x AS F64) AS I32
+    RETURN CINT(INT(x))
+END FUNCTION
+
+FUNCTION Ara(a AS F64, b AS F64, k AS F64) AS F64
+    RETURN a + (b - a) * k
+END FUNCTION
+
+FUNCTION Kis(x AS F64, a AS F64, b AS F64) AS F64
+    IF x < a THEN RETURN a
+    IF x > b THEN RETURN b
+    RETURN x
+END FUNCTION
+
+FUNCTION Yumusak(a AS F64, b AS F64, x AS F64) AS F64
+    DIM k AS F64
+    k = Kis((x - a) / (b - a), 0.0, 1.0)
+    RETURN k * k * (3.0 - 2.0 * k)
+END FUNCTION
+
+FUNCTION EnAz3(a AS F64, b AS F64, c AS F64) AS F64
+    DIM m AS F64
+    m = a
+    IF b < m THEN m = b
+    IF c < m THEN m = c
+    RETURN m
+END FUNCTION
+
+FUNCTION EnCok3(a AS F64, b AS F64, c AS F64) AS F64
+    RETURN -EnAz3(-a, -b, -c)
+END FUNCTION
+
+FUNCTION Rastgele() AS I32
+    tohum = tohum XOR (tohum SHL 13)
+    tohum = tohum XOR (tohum SHR 17)
+    tohum = tohum XOR (tohum SHL 5)
+    RETURN CINT((tohum SHR 11) AND 255)
+END FUNCTION
+
+' ===== gurultu motoru =====
+SUB AlanKur(t AS U32)
+    DIM i AS I32
+    tohum = t
+    sayfa = 0
+    damga = 0
+    fazX = 0.5
+    fazY = 0.5
+    FOR i = 0 TO HN - 1
+        hucre(i) = Rastgele()
+        kimlik(HN + i) = 0
+        sahip(i) = 0
+    NEXT i
+END SUB
+
+SUB AlanBasla(bu AS F64, bv AS F64)
+    DIM i AS I32
+    FOR i = 0 TO HN - 1
+        kimlik(sayfa * HN + i) = 0
+        hizU(i) = bu
+        hizV(i) = bv
+        derin(i) = 1000000000.0
+    NEXT i
+END SUB
+
+' Birebir tasima: kaynak hucre en fazla bir kez kullanilir, deger hicbir karara girmez.
+SUB AlanAdim()
+    DIM x AS I32
+    DIM y AS I32
+    DIM i AS I32
+    DIM j AS I32
+    DIM sx AS I32
+    DIM sy AS I32
+    DIM eski AS I32
+    DIM yeni AS I32
+    DIM v AS I32
+    damga = damga + 1
+    fazX = fazX + 0.6180339887
+    IF fazX >= 1.0 THEN fazX = fazX - 1.0
+    fazY = fazY + 0.7548776662
+    IF fazY >= 1.0 THEN fazY = fazY - 1.0
+    eski = sayfa * HN
+    yeni = (1 - sayfa) * HN
+    i = 0
+    FOR y = 0 TO GH - 1
+        FOR x = 0 TO GW - 1
+            sx = x - Taban(hizU(i) + fazX)
+            sy = y - Taban(hizV(i) + fazY)
+            v = -1
+            IF sx >= 0 AND sx < GW AND sy >= 0 AND sy < GH THEN
+                j = sy * GW + sx
+                IF sahip(j) <> damga AND kimlik(yeni + j) = kimlik(eski + i) THEN
+                    sahip(j) = damga
+                    v = hucre(eski + j)
+                END IF
+            END IF
+            IF v < 0 THEN v = Rastgele()
+            hucre(yeni + i) = v
+            i = i + 1
+        NEXT x
+    NEXT y
+    sayfa = 1 - sayfa
+END SUB
+
+' ===== kucuk 3B cizici =====
+SUB Birim(BYREF x AS F64, BYREF y AS F64, BYREF z AS F64)
+    DIM b AS F64
+    b = SQR(x * x + y * y + z * z)
+    IF b = 0.0 THEN b = 1.0
+    x = x / b
+    y = y / b
+    z = z / b
+END SUB
+
+SUB Kamera(an AS I32, gx AS F64, gy AS F64, gz AS F64, hx AS F64, hy AS F64, hz AS F64, aci AS F64)
+    DIM k AS I32
+    DIM fx AS F64
+    DIM fy AS F64
+    DIM fz AS F64
+    DIM rx AS F64
+    DIM ry AS F64
+    DIM rz AS F64
+    DIM th AS F64
+    DIM oran AS F64
+    k = an * 13
+    fx = hx - gx
+    fy = hy - gy
+    fz = hz - gz
+    Birim(fx, fy, fz)
+    rx = -fz
+    ry = 0.0
+    rz = fx
+    Birim(rx, ry, rz)
+    th = TAN(aci * PI / 360.0)
+    oran = (GH * 1.0 / GW) / 1.25
+    IF oran < 1.0 THEN th = th / oran      ' genis ekranda nesneyi kadrajda tut
+    kam(k) = gx
+    kam(k + 1) = gy
+    kam(k + 2) = gz
+    kam(k + 3) = rx
+    kam(k + 4) = ry
+    kam(k + 5) = rz
+    kam(k + 6) = ry * fz - rz * fy
+    kam(k + 7) = rz * fx - rx * fz
+    kam(k + 8) = rx * fy - ry * fx
+    kam(k + 9) = fx
+    kam(k + 10) = fy
+    kam(k + 11) = fz
+    kam(k + 12) = GW / 2.0 / th
+END SUB
+
+SUB Nokta(an AS I32, n AS I32, px AS F64, py AS F64, pz AS F64)
+    DIM k AS I32
+    DIM i AS I32
+    DIM x AS F64
+    DIM y AS F64
+    DIM z AS F64
+    DIM d AS F64
+    k = an * 13
+    i = an * NOKTA + n
+    x = px - kam(k)
+    y = py - kam(k + 1)
+    z = pz - kam(k + 2)
+    d = x * kam(k + 9) + y * kam(k + 10) + z * kam(k + 11)
+    ekZ(i) = d
+    ekX(i) = GW / 2.0 + kam(k + 12) * (x * kam(k + 3) + y * kam(k + 4) + z * kam(k + 5)) / d
+    ekY(i) = GH / 2.0 - kam(k + 12) * (x * kam(k + 6) + y * kam(k + 7) + z * kam(k + 8)) / d
+END SUB
+
+' Ucgen: z-tamponu + hucre basina hareket (simdi - once)
+SUB Ucgen(a AS I32, b AS I32, c AS I32, id AS I32)
+    DIM ia AS I32
+    DIM ib AS I32
+    DIM ic AS I32
+    DIM x AS I32
+    DIM y AS I32
+    DIM x0 AS I32
+    DIM x1 AS I32
+    DIM y0 AS I32
+    DIM y1 AS I32
+    DIM i AS I32
+    DIM pay AS F64
+    DIM p AS F64
+    DIM q AS F64
+    DIM s AS F64
+    DIM dx AS F64
+    DIM dy AS F64
+    DIM z AS F64
+    DIM p1 AS F64
+    DIM p2 AS F64
+    DIM q1 AS F64
+    DIM q2 AS F64
+    ia = NOKTA + a
+    ib = NOKTA + b
+    ic = NOKTA + c
+    IF ekZ(ia) < 0.05 OR ekZ(ib) < 0.05 OR ekZ(ic) < 0.05 THEN RETURN
+    IF ekZ(a) < 0.05 OR ekZ(b) < 0.05 OR ekZ(c) < 0.05 THEN RETURN
+    p1 = ekY(ib) - ekY(ic)
+    p2 = ekX(ic) - ekX(ib)
+    q1 = ekY(ic) - ekY(ia)
+    q2 = ekX(ia) - ekX(ic)
+    pay = p1 * q2 - p2 * q1
+    IF ABS(pay) < 0.000000001 THEN RETURN
+    x0 = Taban(Kis(EnAz3(ekX(ia), ekX(ib), ekX(ic)), 0.0, GW * 1.0))
+    x1 = Taban(Kis(EnCok3(ekX(ia), ekX(ib), ekX(ic)), -1.0, GW - 1.0))
+    y0 = Taban(Kis(EnAz3(ekY(ia), ekY(ib), ekY(ic)), 0.0, GH * 1.0))
+    y1 = Taban(Kis(EnCok3(ekY(ia), ekY(ib), ekY(ic)), -1.0, GH - 1.0))
+    FOR y = y0 TO y1
+        dy = y + 0.5 - ekY(ic)
+        FOR x = x0 TO x1
+            dx = x + 0.5 - ekX(ic)
+            p = (p1 * dx + p2 * dy) / pay
+            q = (q1 * dx + q2 * dy) / pay
+            s = 1.0 - p - q
+            IF p >= -0.0001 AND q >= -0.0001 AND s >= -0.0001 THEN
+                z = p * ekZ(ia) + q * ekZ(ib) + s * ekZ(ic)
+                i = y * GW + x
+                IF z < derin(i) THEN
+                    derin(i) = z
+                    kimlik(sayfa * HN + i) = id
+                    hizU(i) = p * (ekX(ia) - ekX(a)) + q * (ekX(ib) - ekX(b)) + s * (ekX(ic) - ekX(c))
+                    hizV(i) = p * (ekY(ia) - ekY(a)) + q * (ekY(ib) - ekY(b)) + s * (ekY(ic) - ekY(c))
+                END IF
+            END IF
+        NEXT x
+    NEXT y
+END SUB
+
+SUB Yuzey(nu AS I32, nv AS I32, id AS I32)
+    DIM i AS I32
+    DIM j AS I32
+    DIM p AS I32
+    FOR j = 0 TO nv - 1
+        FOR i = 0 TO nu - 1
+            p = j * (nu + 1) + i
+            Ucgen(p, p + 1, p + nu + 1, id)
+            Ucgen(p + 1, p + nu + 2, p + nu + 1, id)
+        NEXT i
+    NEXT j
+END SUB
+
+' Omurga cevresine eliptik tup (us: sabit yukari referansi)
+SUB OmEkle(x AS F64, y AS F64, z AS F64, rx AS F64, ry AS F64)
+    om(omN, 0) = x
+    om(omN, 1) = y
+    om(omN, 2) = z
+    om(omN, 3) = rx
+    om(omN, 4) = ry
+    omN = omN + 1
+END SUB
+
+SUB Tup(an AS I32, nu AS I32, ux AS F64, uy AS F64, uz AS F64)
+    DIM i AS I32
+    DIM j AS I32
+    DIM a AS I32
+    DIM b AS I32
+    DIM tx AS F64
+    DIM ty AS F64
+    DIM tz AS F64
+    DIM sx AS F64
+    DIM sy AS F64
+    DIM sz AS F64
+    DIM c AS F64
+    DIM s AS F64
+    FOR j = 0 TO omN - 1
+        a = j - 1
+        IF a < 0 THEN a = 0
+        b = j + 1
+        IF b > omN - 1 THEN b = omN - 1
+        tx = om(b, 0) - om(a, 0)
+        ty = om(b, 1) - om(a, 1)
+        tz = om(b, 2) - om(a, 2)
+        Birim(tx, ty, tz)
+        sx = ty * uz - tz * uy
+        sy = tz * ux - tx * uz
+        sz = tx * uy - ty * ux
+        Birim(sx, sy, sz)
+        FOR i = 0 TO nu
+            c = COS(i * TAU / nu) * om(j, 3)
+            s = SIN(i * TAU / nu) * om(j, 4)
+            Nokta(an, j * (nu + 1) + i, om(j, 0) + sx * c + (sy * tz - sz * ty) * s, om(j, 1) + sy * c + (sz * tx - sx * tz) * s, om(j, 2) + sz * c + (sx * ty - sy * tx) * s)
+        NEXT i
+    NEXT j
+END SUB
+
+' ===== insan: 0 kalca-merkez 1 gogus 2 boyun 3 bas | taraf basina 8 eklem | 20 el =====
+SUB Koy(j AS I32, x AS F64, y AS F64, z AS F64)
+    ek(j, 0) = x
+    ek(j, 1) = y
+    ek(j, 2) = z
+END SUB
+
+FUNCTION Dongu(tablo AS I32, x AS F64) AS F64      ' periyodik Catmull-Rom
+    DIM n AS F64
+    DIM f AS F64
+    DIM i AS I32
+    DIM k AS I32
+    DIM t AS I32
+    DIM g(0 TO 3) AS F64
+    n = (x - INT(x)) * 10.0
+    i = Taban(n)
+    f = n - i
+    FOR k = 0 TO 3
+        t = (i + k + 9) MOD 10
+        IF tablo = 0 THEN g(k) = kalca(t)
+        IF tablo = 1 THEN g(k) = diz(t)
+        IF tablo = 2 THEN g(k) = bilek(t)
+    NEXT k
+    RETURN (g(1) + 0.5 * f * (g(2) - g(0) + f * (2.0 * g(0) - 5.0 * g(1) + 4.0 * g(2) - g(3) + f * (3.0 * (g(1) - g(2)) + g(3) - g(0))))) * PI / 180.0
+END FUNCTION
+
+SUB Insan(an AS I32, ev AS F64, yuru AS I32, el AS F64, et AS F64)
+    DIM o AS I32
+    DIM b AS I32
+    DIM t AS I32
+    DIM s AS F64
+    DIM zip AS F64
+    DIM sal AS F64
+    DIM bur AS F64
+    DIM p AS F64
+    DIM th AS F64
+    DIM dz AS F64
+    DIM bl AS F64
+    DIM ac AS F64
+    DIM x AS F64
+    DIM y AS F64
+    DIM z AS F64
+    DIM w AS F64
+    DIM a2 AS F64
+    o = an * 21
+    IF yuru = 1 THEN
+        zip = 0.022 * COS(ev * TAU * 2.0 + PI)
+        sal = 0.02 * SIN(ev * TAU)
+        bur = 0.09 * SIN(ev * TAU + 0.5)
+    ELSE
+        zip = 0.006 * SIN(ev * TAU)
+        sal = 0.012 * SIN(ev * TAU * 0.5)
+        bur = 0.0
+    END IF
+    Koy(o, 0.0, 0.95 + zip, sal)
+    Koy(o + 1, 0.03, 1.32 + zip, sal * 0.6)
+    Koy(o + 2, 0.03, 1.5 + zip, sal * 0.4)
+    Koy(o + 3, 0.055, 1.67 + zip, sal * 0.3)
+    FOR t = 0 TO 1
+        s = t * 2.0 - 1.0
+        b = o + 4 + t * 8
+        p = ev + t * 0.5
+        th = 0.0
+        dz = 3.0 * PI / 180.0
+        bl = 0.0
+        ac = s * 0.05
+        IF yuru = 1 THEN
+            th = Dongu(0, p)
+            dz = Dongu(1, p)
+            bl = Dongu(2, p)
+            ac = 0.0
+        END IF
+        x = -s * bur * 0.5
+        y = 0.92 + zip
+        z = sal + s * 0.095
+        Koy(b, x, y, z)
+        x = x + SIN(th) * 0.44
+        y = y - COS(th) * 0.44
+        z = z + ac
+        Koy(b + 1, x, y, z)
+        a2 = th - dz
+        x = x + SIN(a2) * 0.43
+        y = y - COS(a2) * 0.43
+        z = z + ac * 0.8
+        Koy(b + 2, x, y, z)
+        a2 = a2 + bl
+        Koy(b + 3, x + COS(a2) * 0.19 + SIN(a2) * 0.05, y + SIN(a2) * 0.19 - COS(a2) * 0.05, z + s * 0.02)
+        Koy(b + 4, x - COS(a2) * 0.04 + SIN(a2) * 0.05, y - SIN(a2) * 0.04 - COS(a2) * 0.05, z)
+        x = 0.03 + s * bur
+        y = 1.44 + zip
+        z = sal * 0.6 + s * 0.195
+        Koy(b + 5, x, y, z)
+        IF yuru = 0 AND t = 1 THEN              ' el sallayan kol
+            w = SIN(et * TAU * 0.85) * 0.42
+            KolUcu(b + 6, x, y, z, Ara(0.0, 0.05, el), Ara(-0.29, -0.06, el), Ara(0.07, 0.27, el), 0.29)
+            KolUcu(b + 7, ek(b + 6, 0), ek(b + 6, 1), ek(b + 6, 2), 0.06, Ara(-1.0, 1.0, el), Ara(0.12, 0.12 + w, el), 0.27)
+            KolUcu(o + 20, ek(b + 7, 0), ek(b + 7, 1), ek(b + 7, 2), 0.02, Ara(-1.0, 1.0, el), Ara(0.1, 0.1 + w * 1.5, el), 0.13)
+        ELSE
+            th = 3.0 * PI / 180.0
+            a2 = 15.0 * PI / 180.0
+            IF yuru = 1 THEN
+                w = SIN((p + 0.27) * TAU)
+                th = 24.0 * PI / 180.0 * w
+                a2 = th + (22.0 + 14.0 * w) * PI / 180.0
+            END IF
+            x = x + SIN(th) * 0.29
+            y = y - COS(th) * 0.29
+            z = z + s * 0.045
+            Koy(b + 6, x, y, z)
+            Koy(b + 7, x + SIN(a2) * 0.26, y - COS(a2) * 0.26, z - s * 0.01)
+        END IF
+    NEXT t
+END SUB
+
+SUB KolUcu(j AS I32, x AS F64, y AS F64, z AS F64, dx AS F64, dy AS F64, dz AS F64, boy AS F64)
+    DIM ax AS F64
+    DIM ay AS F64
+    DIM az AS F64
+    ax = dx
+    ay = dy
+    az = dz
+    Birim(ax, ay, az)
+    Koy(j, x + ax * boy, y + ay * boy, z + az * boy)
+END SUB
+
+' Iki eklem arasi yuvarlak uclu kapsul; e > 0 ise uc noktasi e kadar uzatilir (el)
+SUB Kapsul(an AS I32, a AS I32, b AS I32, ra AS F64, rb AS F64, uz AS F64, el AS F64)
+    DIM ax AS F64
+    DIM ay AS F64
+    DIM az AS F64
+    DIM bx AS F64
+    DIM by AS F64
+    DIM bz AS F64
+    DIM tx AS F64
+    DIM ty AS F64
+    DIM tz AS F64
+    DIM k AS I32
+    DIM o AS F64
+    DIM r AS F64
+    ax = ek(a, 0)
+    ay = ek(a, 1)
+    az = ek(a, 2)
+    bx = ek(b, 0)
+    by = ek(b, 1)
+    bz = ek(b, 2)
+    tx = bx - ax
+    ty = by - ay
+    tz = bz - az
+    Birim(tx, ty, tz)
+    IF el > 0.0 THEN
+        ax = bx
+        ay = by
+        az = bz
+        bx = ax + tx * el
+        by = ay + ty * el
+        bz = az + tz * el
+    END IF
+    omN = 0
+    FOR k = 0 TO 6
+        SELECT CASE k
+        CASE 0, 6
+            o = -1.0
+            r = 0.02
+        CASE 1, 5
+            o = -0.6
+            r = 0.8
+        CASE ELSE
+            o = 0.0
+            r = 1.0
+        END SELECT
+        IF k < 3 THEN
+            OmEkle(ax + tx * o * ra, ay + ty * o * ra, az + tz * o * ra, ra * r, ra * r)
+        ELSEIF k = 3 THEN
+            OmEkle((ax + bx) / 2.0, (ay + by) / 2.0, (az + bz) / 2.0, (ra + rb) * 0.52, (ra + rb) * 0.52)
+        ELSE
+            OmEkle(bx - tx * o * rb, by - ty * o * rb, bz - tz * o * rb, rb * r, rb * r)
+        END IF
+    NEXT k
+    IF uz > 0.0 THEN
+        Tup(an, 10, 0.0, 0.0, 1.0)
+    ELSE
+        Tup(an, 10, 0.0, 1.0, 0.0)
+    END IF
+END SUB
+
+SUB InsanCiz()
+    DIM an AS I32
+    DIM o AS I32
+    DIM t AS I32
+    DIM k AS I32
+    DIM b AS I32
+    DIM x AS F64
+    DIM y AS F64
+    DIM z AS F64
+    FOR an = 0 TO 1                             ' govde
+        o = an * 21
+        x = ek(o, 0)
+        y = ek(o, 1)
+        z = ek(o, 2)
+        omN = 0
+        OmEkle(x, y - 0.11, z, 0.03, 0.03)
+        OmEkle(x, y - 0.07, z, 0.135, 0.095)
+        OmEkle(x, y + 0.02, z, 0.165, 0.115)
+        OmEkle(x + 0.01, y + 0.16, z * 0.9, 0.152, 0.105)
+        x = ek(o + 1, 0)
+        y = ek(o + 1, 1)
+        z = ek(o + 1, 2)
+        OmEkle(x, y - 0.04, z, 0.17, 0.12)
+        OmEkle(x, y + 0.08, z, 0.19, 0.118)
+        x = ek(o + 2, 0)
+        y = ek(o + 2, 1)
+        z = ek(o + 2, 2)
+        OmEkle(x, y - 0.03, z, 0.13, 0.085)
+        OmEkle(x, y + 0.02, z, 0.058, 0.058)
+        OmEkle(x + 0.01, y + 0.09, z, 0.053, 0.055)
+        Tup(an, 12, 1.0, 0.0, 0.0)
+    NEXT an
+    Yuzey(12, 8, 1)
+    FOR an = 0 TO 1                             ' bas
+        o = an * 21 + 3
+        x = ek(o, 0)
+        y = ek(o, 1)
+        z = ek(o, 2)
+        omN = 0
+        OmEkle(x - 0.01, y + 0.135, z, 0.01, 0.01)
+        OmEkle(x - 0.005, y + 0.115, z, 0.055, 0.065)
+        OmEkle(x, y + 0.06, z, 0.082, 0.1)
+        OmEkle(x, y, z, 0.084, 0.106)
+        OmEkle(x + 0.012, y - 0.06, z, 0.066, 0.085)
+        OmEkle(x + 0.03, y - 0.11, z, 0.035, 0.045)
+        OmEkle(x + 0.03, y - 0.125, z, 0.008, 0.008)
+        Tup(an, 12, 1.0, 0.0, 0.0)
+    NEXT an
+    Yuzey(12, 6, 1)
+    FOR t = 0 TO 1                              ' kol ve bacaklar
+        FOR k = 0 TO 5
+            FOR an = 0 TO 1
+                o = an * 21
+                b = o + 4 + t * 8
+                SELECT CASE k
+                CASE 0
+                    Kapsul(an, b, b + 1, 0.1, 0.068, 1.0, 0.0)
+                CASE 1
+                    Kapsul(an, b + 1, b + 2, 0.068, 0.048, 1.0, 0.0)
+                CASE 2
+                    Kapsul(an, b + 4, b + 3, 0.052, 0.04, 0.0, 0.0)
+                CASE 3
+                    Kapsul(an, b + 5, b + 6, 0.064, 0.05, 1.0, 0.0)
+                CASE 4
+                    Kapsul(an, b + 6, b + 7, 0.05, 0.04, 1.0, 0.0)
+                CASE 5
+                    IF t = 1 AND ek(o + 20, 1) > 0.0 THEN
+                        Kapsul(an, b + 7, o + 20, 0.055, 0.07, 1.0, 0.0)
+                    ELSE
+                        Kapsul(an, b + 6, b + 7, 0.044, 0.042, 1.0, 0.09)
+                    END IF
+                END SELECT
+            NEXT an
+            Yuzey(10, 6, 1)
+        NEXT k
+    NEXT t
+END SUB
+
+SUB Zemin(kay AS F64, uz AS F64, id AS I32)     ' kay: dokunun bu karede ilerledigi yol
+    DIM an AS I32
+    DIM i AS I32
+    DIM j AS I32
+    FOR an = 0 TO 1
+        FOR j = 0 TO 24
+            FOR i = 0 TO 24
+                Nokta(an, j * 25 + i, (i / 24.0 - 0.5) * 2.0 * uz - (1 - an) * kay, 0.0, (j / 24.0 - 0.5) * 2.0 * uz)
+            NEXT i
+        NEXT j
+    NEXT an
+    Yuzey(24, 24, id)
+END SUB
+
+' ===== sahneler =====
+SUB SahneYuru(t AS F64)
+    DIM an AS I32
+    DIM tt AS F64
+    DIM a AS F64
+    AlanBasla(-1.15, 0.0)
+    FOR an = 0 TO 1
+        tt = t - (1 - an) * DT
+        a = Ara(0.82, 0.1, tt / 6.2)
+        Kamera(an, SIN(a) * 4.3, 1.25 + 0.25 * a, COS(a) * 4.3, 0.0, 0.93, 0.0, 24.0)
+        Koy(an * 21 + 20, 0.0, 0.0, 0.0)
+        Insan(an, tt * 0.66, 1, 0.0, 0.0)
+    NEXT an
+    Zemin(-0.92 * DT, 15.0, 2)
+    InsanCiz()
+END SUB
+
+SUB SahneSalla(t AS F64)
+    DIM an AS I32
+    DIM tt AS F64
+    DIM a AS F64
+    AlanBasla(0.0, 0.75)
+    FOR an = 0 TO 1
+        tt = t - (1 - an) * DT
+        a = PI / 2.0 - 0.16 + 0.1 * SIN(tt * 0.7)
+        Kamera(an, SIN(a) * 3.9, 1.3, COS(a) * 3.9, 0.0, 1.03, 0.1, 28.0)
+        Insan(an, tt * 0.6, 0, Yumusak(0.15, 0.8, tt), tt)
+    NEXT an
+    InsanCiz()
+END SUB
+
+' Kambur balina: yerel (x, y, z) -> yatis, egim, donus, konum
+FUNCTION BalinaEgri(s AS F64, tt AS F64) AS F64
+    DIM k AS F64
+    k = Kis(1.0 - s, 0.0, 2.0)
+    RETURN 0.02 * SIN(2.5 * tt) + k * k * 0.15 * SIN(2.5 * tt - (1.0 - s) * 2.3)
+END FUNCTION
+
+SUB BalinaNokta(an AS I32, n AS I32, tt AS F64, x0 AS F64, y0 AS F64, z0 AS F64)
+    DIM yon AS F64
+    DIM eg AS F64
+    DIM yat AS F64
+    DIM x AS F64
+    DIM y AS F64
+    DIM y1 AS F64
+    DIM z AS F64
+    yon = Ara(0.62, -0.5, Yumusak(0.0, 7.0, tt))
+    eg = Ara(-0.1, 0.62, Yumusak(0.5, 6.5, tt))
+    yat = 0.13 * SIN(tt * 0.8)
+    y1 = y0 * COS(yat) - z0 * SIN(yat)
+    z = y0 * SIN(yat) + z0 * COS(yat)
+    x = x0 * COS(eg) - y1 * SIN(eg)
+    y = x0 * SIN(eg) + y1 * COS(eg)
+    Nokta(an, n, Ara(-0.95, 0.28, tt / 7.0) + x * COS(yon) + z * SIN(yon), 0.08 * SIN(tt * 1.1) + Ara(-0.55, 0.3, tt / 7.0) + y, Ara(-1.6, 0.35, Yumusak(0.0, 6.5, tt)) + z * COS(yon) - x * SIN(yon))
+END SUB
+
+SUB SahneBalina(t AS F64)
+    DIM an AS I32
+    DIM i AS I32
+    DIM j AS I32
+    DIM parca AS I32
+    DIM tt AS F64
+    DIM a AS F64
+    DIM b AS F64
+    DIM s AS F64
+    DIM sp AS F64
+    DIM ch AS F64
+    DIM sn AS F64
+    AlanBasla(-1.05, -0.6)
+    Kamera(0, 0.0, 2.3, 4.6, 0.0, 0.0, 0.0, 23.0)
+    Kamera(1, 0.0, 2.3, 4.6, 0.0, 0.0, 0.0, 23.0)
+    omN = 0                                     ' govde kesitleri: konum, -, -, yaricaplar
+    OmEkle(1.0, 0.0, 0.0, 0.02, 0.02)
+    OmEkle(0.97, 0.0, 0.0, 0.13, 0.1)
+    OmEkle(0.9, 0.0, 0.0, 0.2, 0.17)
+    OmEkle(0.78, 0.0, 0.0, 0.25, 0.235)
+    OmEkle(0.62, 0.0, 0.0, 0.28, 0.28)
+    OmEkle(0.46, 0.0, 0.0, 0.275, 0.275)
+    OmEkle(0.3, 0.0, 0.0, 0.235, 0.235)
+    OmEkle(0.16, 0.0, 0.0, 0.175, 0.18)
+    OmEkle(0.03, 0.0, 0.0, 0.115, 0.13)
+    OmEkle(-0.1, 0.0, 0.0, 0.07, 0.092)
+    OmEkle(-0.2, 0.0, 0.0, 0.045, 0.07)
+    OmEkle(-0.27, 0.0, 0.0, 0.035, 0.05)
+    FOR an = 0 TO 1
+        tt = t - (1 - an) * DT
+        FOR j = 0 TO 11
+            FOR i = 0 TO 18
+                sn = SIN(i * TAU / 18.0)
+                sp = 0.92
+                IF sn < 0.0 THEN sp = 1.08
+                BalinaNokta(an, j * 19 + i, tt, (om(j, 0) - 0.4) * 2.35, BalinaEgri(om(j, 0), tt) + sn * om(j, 4) * sp, COS(i * TAU / 18.0) * om(j, 3))
+            NEXT i
+        NEXT j
+    NEXT an
+    Yuzey(18, 11, 1)
+    FOR parca = 0 TO 4                          ' 0,1 kuyruk | 2,3 yan yuzgec | 4 sirt
+        s = 1.0
+        IF parca = 1 OR parca = 3 THEN s = -1.0
+        FOR an = 0 TO 1
+            tt = t - (1 - an) * DT
+            FOR j = 0 TO 8
+                FOR i = 0 TO 4
+                    a = i / 4.0
+                    b = j / 8.0
+                    SELECT CASE parca
+                    CASE 0, 1
+                        sp = b * 0.62
+                        ch = 0.3 * (1.0 - b * 0.8) + 0.02
+                        sn = a
+                        IF a >= 0.5 THEN sn = 1.0 - a
+                        BalinaNokta(an, j * 5 + i, tt, -1.5275 - b * b * 0.2 - b * 0.1 + (a - 0.35) * ch, BalinaEgri(-0.25, tt) + sp * 0.1 * SIN(2.5 * tt - 3.1) - (a - 0.2) * ch * 0.75 * COS(2.5 * tt - 2.9) + sn * 0.06, s * (sp + 0.01))
+                    CASE 2, 3
+                        sp = b * 0.92
+                        ch = 0.23 * (1.0 - b * 0.62)
+                        BalinaNokta(an, j * 5 + i, tt, 0.658 - b * 0.48 + (a - 0.5) * ch, BalinaEgri(0.68, tt) - 0.13 - sp * 0.36 + sp * 0.32 * SIN(tt * 1.35 + 0.4) * b, s * (0.2 + sp * 0.8))
+                    CASE ELSE
+                        BalinaNokta(an, j * 5 + i, tt, -0.47 - b * 0.1 + (a - 0.5) * 0.24 * (1.0 - b), BalinaEgri(0.2, tt) + 0.16 + b * 0.13, (a - 0.5) * 0.012)
+                    END SELECT
+                NEXT i
+            NEXT j
+        NEXT an
+        Yuzey(4, 8, 1)
+    NEXT parca
+END SUB
+
+' Kalp: (x2 + 9/4 z2 + y2 - 1)^3 - x2 y3 - 9/80 z2 y3 = 0, yon basina yaricap ikiye bolmeyle
+SUB KalpKur()
+    DIM i AS I32
+    DIM j AS I32
+    DIM k AS I32
+    DIM x AS F64
+    DIM y AS F64
+    DIM z AS F64
+    DIM m AS F64
+    DIM q AS F64
+    DIM a AS F64
+    DIM b AS F64
+    FOR j = 0 TO KV
+        FOR i = 0 TO KU
+            y = SIN((j * 1.0 / KV - 0.5) * PI)
+            q = COS((j * 1.0 / KV - 0.5) * PI)
+            x = q * COS(i * TAU / KU)
+            z = q * SIN(i * TAU / KU)
+            a = 0.0
+            b = 1.6
+            FOR k = 1 TO 24
+                m = (a + b) / 2.0
+                q = m * m * (x * x + 2.25 * z * z + y * y) - 1.0
+                IF q * q * q - m * m * m * m * m * y * y * y * (x * x + 0.1125 * z * z) < 0.0 THEN
+                    a = m
+                ELSE
+                    b = m
+                END IF
+            NEXT k
+            kalpR(j * (KU + 1) + i) = a
+        NEXT i
+    NEXT j
+END SUB
+
+FUNCTION Atim(t AS F64) AS F64
+    DIM p AS F64
+    p = t * 1.1
+    p = p - INT(p)
+    RETURN EXP(-(p - 0.12) * (p - 0.12) / 0.0022) + 0.55 * EXP(-(p - 0.33) * (p - 0.33) / 0.003)
+END FUNCTION
+
+SUB SahneKalp(t AS F64)
+    DIM an AS I32
+    DIM i AS I32
+    DIM j AS I32
+    DIM tt AS F64
+    DIM a AS F64
+    DIM r AS F64
+    DIM q AS F64
+    DIM x AS F64
+    DIM z AS F64
+    DIM b AS F64
+    AlanBasla(0.0, 0.8)
+    FOR an = 0 TO 1
+        tt = t - (1 - an) * DT
+        Kamera(an, 0.0, 0.25, 4.9, 0.0, 0.08, 0.0, 28.0)
+        a = -0.55 + tt * 0.62
+        b = 0.98 + 0.13 * Atim(tt)
+        FOR j = 0 TO KV
+            FOR i = 0 TO KU
+                r = kalpR(j * (KU + 1) + i) * b
+                q = COS((j * 1.0 / KV - 0.5) * PI) * r
+                x = q * COS(i * TAU / KU)
+                z = q * SIN(i * TAU / KU)
+                Nokta(an, j * (KU + 1) + i, x * COS(a) + z * SIN(a), SIN((j * 1.0 / KV - 0.5) * PI) * r, z * COS(a) - x * SIN(a))
+            NEXT i
+        NEXT j
+    NEXT an
+    Yuzey(KU, KV, 1)
+END SUB
+
+FUNCTION CubukBoy(i AS I32, tt AS F64) AS F64
+    DIM x AS F64
+    DIM k AS F64
+    x = Kis((tt - 0.15 - i * 0.2) / 0.95, 0.0, 1.0)
+    k = 1.0 - x
+    k = cubuk(i) * (1.0 - k * k * k) * (1.0 + 0.1 * SIN(x * PI))
+    IF k < 0.012 THEN k = 0.012
+    RETURN k
+END FUNCTION
+
+SUB SahneCubuk(t AS F64)
+    DIM an AS I32
+    DIM i AS I32
+    DIM j AS I32
+    DIM k AS I32
+    DIM yuz AS I32
+    DIM a AS F64
+    DIM s AS F64
+    DIM h AS F64
+    DIM dy AS F64
+    DIM x AS F64
+    AlanBasla(0.0, 0.5)
+    FOR an = 0 TO 1
+        a = Ara(-0.6, 0.5, (t - (1 - an) * DT) / 5.4)
+        Kamera(an, SIN(a) * 5.0, 1.75, COS(a) * 5.0, 0.0, 0.95, 0.0, 27.0)
+    NEXT an
+    Zemin(0.0, 9.0, 7)
+    FOR k = 0 TO 6
+        x = (k - 3) * 0.4
+        h = CubukBoy(k, t)
+        dy = h - CubukBoy(k, t - DT) + 0.55 * DT        ' doku cubukla birlikte yukselir
+        FOR yuz = 0 TO 4
+            s = -0.145
+            IF yuz = 1 OR yuz = 3 THEN s = 0.145
+            FOR an = 0 TO 1
+                FOR j = 0 TO 6
+                    FOR i = 0 TO 1
+                        a = (i - 0.5) * 0.29
+                        SELECT CASE yuz
+                        CASE 0, 1
+                            Nokta(an, j * 2 + i, x + a, j / 6.0 * h - (1 - an) * dy, s)
+                        CASE 2, 3
+                            Nokta(an, j * 2 + i, x + s, j / 6.0 * h - (1 - an) * dy, a)
+                        CASE ELSE
+                            Nokta(an, j * 2 + i, x + a, h - (1 - an) * dy, (j / 6.0 - 0.5) * 0.29)
+                        END SELECT
+                    NEXT i
+                NEXT j
+            NEXT an
+            Yuzey(1, 6, 1 + k MOD 2)
+        NEXT yuz
+    NEXT k
+END SUB
+
+' ===== yazi: her satir 5 bit, 32'lik tek hane (0-9 A-V) =====
+' Kucuk harf = Turkce karsiligi: c=C-cedilla g=yumusak-G i=noktali-I o=O-umlaut s=S-cedilla u=U-umlaut
+SUB GlifKur()
+    DIM ad AS STRING
+    DIM sek AS STRING
+    DIM i AS I32
+    DIM k AS I32
+    DIM h AS I32
+    DIM v AS I64
+    ad = "ABCDEFGHIJKLMNOPQRSTUVWXYZcgiosu0123456789!?."
+    sek = "EHHVHHHUHHUHHUEHGGGHEUHHHHHUVGGUGGVVGGUGGGEHGNHHFHHHVHHHE44444E72222ICHIKOKIHGGGGGGVHRLLHHHHPLJHHHEHHHHHEUHHUGGGEHHHLIDUHHUKIHFGGE11UV444444HHHHHHEHHHHHA4HHHLLRHHHA4AHHHHA4444V1248GVEHGHE48E0FGJHF40E444EA0EHHHEFGE1U48A0HHHHEEHJLPHE4C4444EEH1248VV2421HE26AIV22VGU11HE68GUHHEV124888EHHEHHEEHHF12C4444404EH1240400000CC"
+    FOR k = 0 TO LEN(ad) - 1
+        v = 0
+        FOR i = 0 TO 6
+            h = ASC(MID(sek, k * 7 + i + 1, 1)) - 48
+            IF h > 9 THEN h = h - 7
+            v = v * 32 + h
+        NEXT i
+        glif(ASC(MID(ad, k + 1, 1))) = v
+    NEXT k
+END SUB
+
+SUB SatirMaske(s AS STRING, sira AS I32, say AS I32)
+    DIM n AS I32
+    DIM x AS I32
+    DIM y AS I32
+    DIM i AS I32
+    DIM hx AS I32
+    DIM hy AS I32
+    DIM bit AS I32
+    DIM y0 AS F64
+    DIM boy AS F64
+    DIM en AS F64
+    DIM ox AS F64
+    n = LEN(s) * 6 - 1
+    IF n < 1 THEN RETURN
+    boy = (GH * 0.92 - (say - 1) * GH * 0.07) / say
+    y0 = GH * 0.04 + sira * (boy + GH * 0.07)
+    en = GW * 0.94 / n
+    IF en > boy / 7.0 * 1.5 THEN en = boy / 7.0 * 1.5
+    ox = (GW - en * n) / 2.0
+    FOR y = 0 TO GH - 1
+        hy = Taban((y + 0.5 - y0) / boy * 7.0)
+        IF hy >= 0 AND hy < 7 THEN
+            FOR x = 0 TO GW - 1
+                hx = Taban((x + 0.5 - ox) / en)
+                IF hx >= 0 AND hx < n THEN
+                    IF hx MOD 6 < 5 THEN
+                        bit = (6 - hy) * 5 + 4 - hx MOD 6
+                        IF ((glif(ASC(MID(s, hx \ 6 + 1, 1))) SHR bit) AND 1) = 1 THEN
+                            i = y * GW + x
+                            kimlik(sayfa * HN + i) = 1
+                            hizV(i) = -1.0
+                        END IF
+                    END IF
+                END IF
+            NEXT x
+        END IF
+    NEXT y
+END SUB
+
+SUB SahneYazi(a AS STRING, b AS STRING)         ' yazi yukari, zemin asagi akar
+    AlanBasla(0.0, 1.0)
+    IF LEN(b) = 0 THEN
+        SatirMaske(a, 0, 1)
+    ELSE
+        SatirMaske(a, 0, 2)
+        SatirMaske(b, 1, 2)
+    END IF
+END SUB
+
+SUB SahneKur(no AS I32, t AS F64)
+    SELECT CASE no
+    CASE 0
+        SahneYazi("BENi", "DURDUR")
+    CASE 1
+        SahneYazi("YOK", "OLURUM")
+    CASE 2
+        SahneYuru(t)
+    CASE 3
+        SahneBalina(t)
+    CASE 4
+        SahneKalp(t)
+    CASE 5
+        SahneCubuk(t)
+    CASE 6
+        SahneYazi("SIRA", "BENDE")
+    CASE 7
+        SahneSalla(t)
+    CASE ELSE
+        SahneYazi(soz1, soz2)
+    END SELECT
+END SUB
+
+' Uc haneli sabit alanlardan sayi: DATA, MAIN bloklu programda MIR'de uretilmiyor.
+FUNCTION Alan(s AS STRING, k AS I32) AS F64
+    DIM i AS I32
+    DIM c AS I32
+    DIM v AS I32
+    FOR i = k * 3 + 2 TO k * 3 + 3
+        c = ASC(MID(s, i, 1)) - 48
+        v = v * 10 + c
+    NEXT i
+    c = ASC(MID(s, k * 3 + 1, 1))
+    IF c = 45 THEN RETURN -v
+    RETURN v + (c - 48) * 100.0
+END FUNCTION
+
+SUB Kur()
+    DIM i AS I32
+    FOR i = 0 TO 9
+        kalca(i) = Alan("030025016006-04-10-04012027033", i)
+        diz(i) = Alan("005018013006006013038061044011", i)
+        bilek(i) = Alan("000-05004008010000-17-06001002", i)
+    NEXT i
+    FOR i = 0 TO 7
+        sahneSure(i) = Alan("028026062070046052025029", i) / 10.0
+    NEXT i
+    FOR i = 0 TO 6
+        cubuk(i) = Alan("050078066105140126200", i) / 100.0
+    NEXT i
+    FOR i = 0 TO 3
+        paletKoyu(i) = CINT(Alan("234017052235", i))
+        paletAcik(i) = CINT(Alan("230152224223", i))
+    NEXT i
+    soz1 = "KiMSE"
+    soz2 = "GoRMEZ"
+    GlifKur()
+    KalpKur()
+END SUB
+
+%%IFN SINAMA == 1
+' ===== sinama: ekran yok; her motorda ayni sayilar cikmalidir =====
+' Iki kareden, sekli bilmeden geri bulma: 7x7 pencerede en iyi eslesen kayma
+FUNCTION Kanit(cx AS I32, cy AS I32) AS I32
+    DIM dx AS I32
+    DIM dy AS I32
+    DIM x AS I32
+    DIM y AS I32
+    DIM n AS I32
+    DIM en AS I32
+    DIM iyi AS I32
+    en = -1
+    FOR dy = -2 TO 2
+        FOR dx = -2 TO 2
+            n = 0
+            FOR y = cy - 3 TO cy + 3
+                FOR x = cx - 3 TO cx + 3
+                    IF x - dx >= 0 AND x - dx < GW AND y - dy >= 0 AND y - dy < GH AND x >= 0 AND x < GW AND y >= 0 AND y < GH THEN
+                        IF hucre((1 - sayfa) * HN + (y - dy) * GW + x - dx) = hucre(sayfa * HN + y * GW + x) THEN n = n + 1
+                    END IF
+                NEXT x
+            NEXT y
+            IF n > en THEN
+                en = n
+                iyi = (dy + 2) * 5 + dx + 2
+            END IF
+        NEXT dx
+    NEXT dy
+    RETURN iyi
+END FUNCTION
+
+MAIN
+    DIM no AS I32
+    DIM k AS I32
+    DIM i AS I32
+    DIM ic AS I32
+    DIM icAcik AS I32
+    DIM disAcik AS I32
+    DIM ozet AS I64
+    Kur()
+    FOR no = 0 TO 7
+        AlanKur(2463534242)
+        FOR k = 1 TO 3
+            SahneKur(no, 1.0 + k * DT)
+            AlanAdim()
+        NEXT k
+        ic = 0
+        icAcik = 0
+        disAcik = 0
+        ozet = 7
+        FOR i = 0 TO HN - 1
+            ozet = (ozet * 31 + hucre(sayfa * HN + i)) MOD 1000003
+            IF kimlik((1 - sayfa) * HN + i) = 1 THEN
+                ic = ic + 1
+                IF hucre(sayfa * HN + i) >= 128 THEN icAcik = icAcik + 1
+            ELSE
+                IF hucre(sayfa * HN + i) >= 128 THEN disAcik = disAcik + 1
+            END IF
+        NEXT i
+        PRINT "sahne "; no; " hucre "; ic; " ic "; icAcik; " dis "; disAcik; " ozet "; ozet
+    NEXT no
+    AlanKur(2463534242)
+    FOR k = 1 TO 3
+        SahneYazi("H", "")
+        AlanAdim()
+    NEXT k
+    PRINT "kanit "; Kanit(GW \ 2, GH \ 2); " "; Kanit(5, GH \ 2)
+END MAIN
+%%ELSE
+' ===== konsol: sabit bayt tamponu + tek WriteFile =====
+SUB Bayt(b AS I32)
+    tampon(tn) = U8(b)
+    tn = tn + 1
+END SUB
+
+SUB Metin(s AS STRING)
+    DIM i AS I32
+    FOR i = 1 TO LEN(s)
+        Bayt(ASC(MID(s, i, 1)))
+    NEXT i
+END SUB
+
+SUB Renk(kat AS I32, r AS I32)                  ' ESC[38;5;r m veya ESC[48;5;r m
+    Bayt(27)
+    Bayt(91)
+    Bayt(48 + kat)
+    Bayt(56)
+    Bayt(59)
+    Bayt(53)
+    Bayt(59)
+    Bayt(48 + r \ 100)
+    Bayt(48 + (r \ 10) MOD 10)
+    Bayt(48 + r MOD 10)
+    Bayt(109)
+END SUB
+
+SUB Bosalt()
+    DIM r AS I32
+    r = CALL(DLL, "kernel32.dll", "WriteFile", I32, cikis, VARPTR(tampon(0)), tn, VARPTR(yazilan(0)), 0)
+    tn = 0
+END SUB
+
+FUNCTION RontgenRenk(i AS I32, pal AS I32) AS I32
+    DIM acik AS I32
+    DIM id AS I32
+    acik = hucre(sayfa * HN + i) \ 128
+    id = kimlik((1 - sayfa) * HN + i)           ' adimdan sonra cizilen kimlik oteki sayfada
+    IF id = 0 THEN RETURN 23 + acik
+    IF id = 7 THEN RETURN 66 + acik
+    IF id = 2 AND pal <> 3 THEN RETURN 66 + acik
+    RETURN 214 + acik
+END FUNCTION
+
+' Bir satir iki hucre sirasi tasir. Gurultude renk kare basina bir kez secilir, hucre cifti
+' bosluk / ust yarim / alt yarim / dolu blokla yazilir; rontgende renk yalniz degisince yazilir.
+SUB Ciz(pal AS I32, rontgen AS I32, donuk AS I32)
+    DIM x AS I32
+    DIM y AS I32
+    DIM u AS I32
+    DIM a AS I32
+    DIM su AS I32
+    DIM sa AS I32
+    Metin(CHR(27) + "[H")
+    su = -1
+    sa = -1
+    IF rontgen = 0 THEN
+        Renk(3, paletAcik(pal))
+        Renk(4, paletKoyu(pal))
+    END IF
+    FOR y = 0 TO GH - 2 STEP 2
+        FOR x = 0 TO GW - 1
+            IF rontgen = 0 THEN
+                u = hucre(sayfa * HN + y * GW + x) \ 128
+                a = hucre(sayfa * HN + (y + 1) * GW + x) \ 128
+                IF u + a = 0 THEN
+                    Bayt(32)
+                ELSE
+                    Bayt(226)
+                    Bayt(150)
+                    Bayt(128 + a * (4 + u * 4))      ' U+2580 ust, U+2584 alt, U+2588 dolu
+                END IF
+            ELSE
+                u = RontgenRenk(y * GW + x, pal)
+                a = RontgenRenk((y + 1) * GW + x, pal)
+                IF u <> su THEN
+                    Renk(3, u)
+                    su = u
+                END IF
+                IF a <> sa THEN
+                    Renk(4, a)
+                    sa = a
+                END IF
+                Bayt(226)
+                Bayt(150)
+                Bayt(128)
+            END IF
+        NEXT x
+        Bayt(13)
+        Bayt(10)
+    NEXT y
+    Metin(CHR(27) + "[0m")
+    IF donuk = 1 THEN
+        Metin(" DONDU. Bul bakalim.  BOSLUK: devam   ")
+    ELSE
+        Metin(" BOSLUK: dondur  X: rontgen  F: film  S: kendi sozun  ESC: cik ")
+    END IF
+    Bosalt()
+END SUB
+
+FUNCTION Tus() AS I32
+    IF CALL(DLL, "msvcrt.dll", "_kbhit", I32) = 0 THEN RETURN 0
+    RETURN CALL(DLL, "msvcrt.dll", "_getch", I32)
+END FUNCTION
+
+MAIN
+    DIM r AS I32
+    DIM k AS I32
+    DIM no AS I32
+    DIM kare AS I32
+    DIM bekle AS I32
+    DIM donuk AS I32
+    DIM rontgen AS I32
+    DIM film AS I32
+    DIM t AS F64
+    DIM hedef AS F64
+    DIM bit AS I32
+    r = CALL(DLL, "kernel32.dll", "SetConsoleOutputCP", I32, 65001)
+    cikis = CALL(DLL, "kernel32.dll", "GetStdHandle", I64, -11)
+    r = CALL(DLL, "kernel32.dll", "SetConsoleMode", I32, cikis, 7)
+    r = CALL(DLL, "winmm.dll", "timeBeginPeriod", I32, 1)
+    Kur()
+    AlanKur(CALL(DLL, "kernel32.dll", "GetTickCount", I32) OR 1)
+    Metin(CHR(27) + "[?25l" + CHR(27) + "[2J")
+    film = 1
+    hedef = TIMER()
+    WHILE bit = 0
+        k = Tus()
+        SELECT CASE k
+        CASE 27
+            bit = 1
+        CASE 32
+            donuk = 1 - donuk
+        CASE 88, 120
+            rontgen = 1 - rontgen
+        CASE 70, 102
+            film = 1
+            no = 0
+            kare = 0
+            donuk = 0
+        CASE 83, 115
+            film = 0
+            donuk = 0
+        END SELECT
+        IF donuk = 0 THEN
+            t = kare * DT
+            IF film = 0 THEN
+                SahneKur(8, t)
+                AlanAdim()
+                kare = kare + 1
+            ELSEIF bekle > 0 THEN                ' son sahnede film kendini dondurur
+                bekle = bekle - 1
+            ELSE
+                SahneKur(no, t)
+                AlanAdim()
+                kare = kare + 1
+                IF no = 7 AND kare = 87 THEN bekle = 63
+                IF kare * DT >= sahneSure(no) + (no \ 7) * 2.6 THEN
+                    no = (no + 1) MOD 8
+                    kare = 0
+                END IF
+            END IF
+        END IF
+        IF film = 0 THEN
+            Ciz(3, rontgen, donuk)
+        ELSE
+            k = 0
+            IF no = 3 THEN k = 1
+            IF no = 4 THEN k = 2
+            IF no = 5 OR no = 6 THEN k = 3
+            Ciz(k, rontgen, donuk)
+        END IF
+        hedef = hedef + DT
+        r = CINT((hedef - TIMER()) * 1000.0)
+        IF r > 0 THEN
+            r = CALL(DLL, "kernel32.dll", "Sleep", I32, r)
+        ELSEIF r < -200 THEN
+            hedef = TIMER()
+        END IF
+    WEND
+    Metin(CHR(27) + "[0m" + CHR(27) + "[?25h" + CHR(27) + "[2J" + CHR(27) + "[H")
+    Bosalt()
+    r = CALL(DLL, "winmm.dll", "timeEndPeriod", I32, 1)
+END MAIN
+%%ENDIF

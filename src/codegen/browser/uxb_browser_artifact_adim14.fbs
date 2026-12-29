@@ -245,6 +245,44 @@ Function UXBAdim14WriteBrowserHtmlShell(ByRef ctx As UXBBackendContext, ByRef er
     If Trim(ctx.jsRuntimeOutPath) <> "" Then
         h &= "<script src=" & Chr(34) & UXBAdim14BrowserRelativePath(ctx.htmlOutPath, ctx.jsRuntimeOutPath) & Chr(34) & "></script>" & Chr(10)
     End If
+    ' S-406: materialize the declared local/browser bridge in the standard
+    ' (non-hybrid) browser shell too.  The runtime is a classic script, so an
+    ' inline bootstrap is used instead of importing the module-only helper.
+    Dim bridgeName406 As String = ""
+    Dim bridgeHost406 As String = ""
+    Dim bridgePort406 As String = ""
+    Dim bridgeTransport406 As String = ""
+    Dim bridgeProtocol406 As String = ""
+    Dim bridgeKey406 As String
+    Dim bridgeState406 As String
+    Dim bridgeNameLen406 As Integer
+    Dim bridgeIdx406 As Integer
+    For bridgeIdx406 = 0 To pr.manifestCount - 1
+        bridgeKey406 = pr.manifest(bridgeIdx406).keyText
+        If Left(bridgeKey406, 7) = "bridge." And Right(bridgeKey406, 6) = ".state" Then
+            bridgeState406 = UCase(Trim(pr.manifest(bridgeIdx406).valueText))
+            If bridgeState406 = "READY" Then
+                bridgeNameLen406 = Len(bridgeKey406) - 13
+                If bridgeNameLen406 > 0 Then bridgeName406 = Mid(bridgeKey406, 8, bridgeNameLen406)
+                Exit For
+            End If
+        End If
+    Next bridgeIdx406
+    If bridgeName406 <> "" Then
+        UXBPkgManifestGet pr, "bridge." & bridgeName406 & ".host", bridgeHost406
+        UXBPkgManifestGet pr, "bridge." & bridgeName406 & ".port", bridgePort406
+        UXBPkgManifestGet pr, "bridge." & bridgeName406 & ".transport", bridgeTransport406
+        UXBPkgManifestGet pr, "bridge." & bridgeName406 & ".protocol", bridgeProtocol406
+        Dim bridgeEndpoint406 As String
+        bridgeEndpoint406 = "http://" & bridgeHost406 & ":" & bridgePort406
+        Dim bridgeBootstrap406 As String
+        bridgeBootstrap406 = "(function(g){const u=g.ux||(g.uxb&&g.uxb.compat);if(!u)return;"
+        bridgeBootstrap406 &= "g.uxLocalBridgeEndpoint=" & Chr(34) & UXBAdim14BrowserJsonEscape(bridgeEndpoint406) & Chr(34) & ";"
+        bridgeBootstrap406 &= "const b={endpoint:g.uxLocalBridgeEndpoint,transport:" & Chr(34) & UXBAdim14BrowserJsonEscape(bridgeTransport406) & Chr(34) & ",protocol:" & Chr(34) & UXBAdim14BrowserJsonEscape(bridgeProtocol406) & Chr(34) & ",enabled:true,"
+        bridgeBootstrap406 &= "async call(path,payload={}){const h={'Content-Type':'application/json'};if(g.uxLocalBridgeToken)h['X-UXB-Token']=g.uxLocalBridgeToken;const r=await fetch(this.endpoint+path,{method:'POST',headers:h,body:JSON.stringify(payload)});const d=await r.json();if(!d.ok)throw new Error(d.error||'bridge call failed');return d;}};"
+        bridgeBootstrap406 &= "u.bridge=b;u.callFfi=async(dll,fn,args=[])=>{return(await b.call('/api/ffi/call-dll',{dll,function:fn,args})).result;};if(g.uxb){g.uxb.bridge=b;g.uxb.callFfi=u.callFfi;}})(globalThis);"
+        h &= "<script>" & bridgeBootstrap406 & "</script>" & Chr(10)
+    End If
     If Trim(ctx.jsOutPath) <> "" Then
         h &= "<script src=" & Chr(34) & UXBAdim14BrowserRelativePath(ctx.htmlOutPath, ctx.jsOutPath) & Chr(34) & "></script>" & Chr(10)
     End If
@@ -319,6 +357,156 @@ Function UXBAdim14WriteGeneratedBlocks(ByRef ctx As UXBBackendContext, ByRef err
     Return 1
 End Function
 
+' S-406: controlled PATCH_BLOCK materialization.  Patch commands are parsed
+' from the captured block instead of being executed by the shell.  Every
+' target stays below the browser package root and all edits are staged in
+' memory until the block has parsed successfully.
+Private Function UXBAdim14PatchTakeArg406(ByRef textIn As String, ByRef argOut As String, ByRef restOut As String) As Integer
+    Dim t As String = LTrim(textIn)
+    argOut = "": restOut = ""
+    If t = "" Then Return 0
+    If Left(t, 1) = Chr(34) Then
+        Dim closePos As Integer = InStr(2, t, Chr(34))
+        If closePos <= 0 Then Return 0
+        argOut = Mid(t, 2, closePos - 2)
+        restOut = LTrim(Mid(t, closePos + 1))
+    Else
+        Dim i As Integer
+        For i = 1 To Len(t)
+            If Mid(t, i, 1) = " " Or Mid(t, i, 1) = Chr(9) Then Exit For
+        Next i
+        If i > Len(t) Then argOut = t Else argOut = Left(t, i - 1): restOut = LTrim(Mid(t, i))
+    End If
+    Return IIf(argOut <> "", 1, 0)
+End Function
+
+Private Function UXBAdim14PatchSafeTarget406(ByRef targetText As String) As Integer
+    Dim p As String = Trim(targetText)
+    If p = "" Then Return 0
+    If Left(p, 1) = "/" Or Left(p, 1) = "\" Then Return 0
+    If InStr(p, ":") > 0 Or InStr(p, "..") > 0 Then Return 0
+    Return 1
+End Function
+
+Private Function UXBAdim14PatchReplaceAll406(ByRef sourceText As String, ByRef oldText As String, ByRef newText As String) As String
+    If oldText = "" Then Return sourceText
+    Dim outText As String = ""
+    Dim cursor As Integer = 1
+    Do
+        Dim hit As Integer = InStr(cursor, sourceText, oldText)
+        If hit <= 0 Then
+            outText &= Mid(sourceText, cursor)
+            Exit Do
+        End If
+        outText &= Mid(sourceText, cursor, hit - cursor) & newText
+        cursor = hit + Len(oldText)
+    Loop
+    Return outText
+End Function
+
+Private Function UXBAdim14ApplyPatchBlocks(ByRef ctx As UXBBackendContext, ByRef errText As String) As Integer
+    errText = ""
+    Dim pr As PreprocessResult
+    LexerPreprocessGetLastResult pr
+    Dim packageRoot As String = UXBPkgPackageRoot(ctx.htmlOutPath)
+    Dim bi As Integer
+    For bi = 0 To pr.blockCount - 1
+        If UCase(Trim(pr.blocks(bi).target)) <> "PATCH" Then Continue For
+        Dim targetPaths(0 To 127) As String
+        Dim targetTexts(0 To 127) As String
+        Dim targetCount As Integer = 0
+        Dim currentTarget As String = Trim(pr.blocks(bi).outFile)
+        If UXBAdim14PatchSafeTarget406(currentTarget) = 0 Then
+            errText = "PREPROCESSOR_PATCH_TARGET_UNSAFE: " & currentTarget
+            Return 0
+        End If
+
+        Dim payload As String = pr.blocks(bi).content
+        Dim cursor As Integer = 1
+        Do While cursor <= Len(payload)
+            Dim lf As Integer = InStr(cursor, payload, Chr(10))
+            Dim lineText As String
+            If lf = 0 Then
+                lineText = Mid(payload, cursor): cursor = Len(payload) + 1
+            Else
+                lineText = Mid(payload, cursor, lf - cursor): cursor = lf + 1
+            End If
+            If Right(lineText, 1) = Chr(13) Then lineText = Left(lineText, Len(lineText) - 1)
+            Dim trimmedLine As String = Trim(lineText)
+            If trimmedLine = "" Then Continue Do
+            If Left(trimmedLine, 2) <> "%%" Then
+                errText = "PREPROCESSOR_PATCH_UNKNOWN_LINE: " & trimmedLine
+                Return 0
+            End If
+            Dim directive As String = Trim(Mid(trimmedLine, 3))
+            Dim sp As Integer = InStr(directive, " ")
+            Dim head As String
+            Dim restText As String
+            If sp <= 0 Then head = UCase(directive): restText = "" Else head = UCase(Left(directive, sp - 1)): restText = Trim(Mid(directive, sp + 1))
+
+            Dim arg1 As String, tail1 As String, arg2 As String, tail2 As String
+            Select Case head
+            Case "PATCH_FILE"
+                If UXBAdim14PatchTakeArg406(restText, arg1, tail1) = 0 Or tail1 <> "" Then
+                    errText = "PREPROCESSOR_PATCH_FILE_SYNTAX"
+                    Return 0
+                End If
+                currentTarget = arg1
+                If UXBAdim14PatchSafeTarget406(currentTarget) = 0 Then
+                    errText = "PREPROCESSOR_PATCH_TARGET_UNSAFE: " & currentTarget
+                    Return 0
+                End If
+            Case "PATCH_REPLACE"
+                If UXBAdim14PatchTakeArg406(restText, arg1, tail1) = 0 Or UXBAdim14PatchTakeArg406(tail1, arg2, tail2) = 0 Or tail2 <> "" Then
+                    errText = "PREPROCESSOR_PATCH_REPLACE_SYNTAX"
+                    Return 0
+                End If
+            Case "PATCH_PREPEND", "PATCH_APPEND"
+                If UXBAdim14PatchTakeArg406(restText, arg1, tail1) = 0 Or tail1 <> "" Then
+                    errText = "PREPROCESSOR_PATCH_TEXT_SYNTAX"
+                    Return 0
+                End If
+            Case Else
+                errText = "PREPROCESSOR_PATCH_UNKNOWN_DIRECTIVE: %%" & head
+                Return 0
+            End Select
+
+            Dim targetIndex As Integer = -1
+            Dim ti As Integer
+            For ti = 0 To targetCount - 1
+                If targetPaths(ti) = currentTarget Then targetIndex = ti: Exit For
+            Next ti
+            If targetIndex < 0 Then
+                If targetCount > UBound(targetPaths) Then
+                    errText = "PREPROCESSOR_PATCH_TARGET_LIMIT"
+                    Return 0
+                End If
+                targetIndex = targetCount
+                targetPaths(targetIndex) = currentTarget
+                If UXBReadSourceTextFile(UXBPkgJoin(packageRoot, currentTarget), targetTexts(targetIndex)) = 0 Then
+                    errText = "PREPROCESSOR_PATCH_TARGET_MISSING: " & currentTarget
+                    Return 0
+                End If
+                targetCount += 1
+            End If
+            Select Case head
+            Case "PATCH_REPLACE"
+                targetTexts(targetIndex) = UXBAdim14PatchReplaceAll406(targetTexts(targetIndex), arg1, arg2)
+            Case "PATCH_PREPEND"
+                targetTexts(targetIndex) = arg1 & targetTexts(targetIndex)
+            Case "PATCH_APPEND"
+                targetTexts(targetIndex) &= arg1
+            End Select
+        Loop
+
+        Dim wi As Integer
+        For wi = 0 To targetCount - 1
+            If UXBAdim14BrowserWriteFile(UXBPkgJoin(packageRoot, targetPaths(wi)), targetTexts(wi), errText) = 0 Then Return 0
+        Next wi
+    Next bi
+    Return 1
+End Function
+
 Function UXBAdim14BrowserBackendEmit(ByRef moduleValue As MIRModule, ByRef ctx As UXBBackendContext, ByRef result As UXBBackendResult) As Integer
     Dim errText As String
 
@@ -359,6 +547,11 @@ Function UXBAdim14BrowserBackendEmit(ByRef moduleValue As MIRModule, ByRef ctx A
     End If
 
     If UXBAdim14WriteGeneratedBlocks(ctx, errText) = 0 Then
+        UXBBackendResultFail result, UXB_BACKEND_E_EMIT, errText
+        Return 0
+    End If
+
+    If UXBAdim14ApplyPatchBlocks(ctx, errText) = 0 Then
         UXBBackendResultFail result, UXB_BACKEND_E_EMIT, errText
         Return 0
     End If

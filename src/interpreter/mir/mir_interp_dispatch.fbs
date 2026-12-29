@@ -359,6 +359,12 @@ End Function
 ' PERF-1: UXBMIRInterpSetVar(st, ins.resultName, v) ile ayni anlam; hucre (mevcut kapsam + takma ad cozumu) nesil
 ' boyunca onbellekte tutulur.
 Sub UXBMIRInterpSetResultAt(ByRef st As UXBMIRInterpState, ByRef ins As UXBMIRInstructionRecord, ByRef v As UXBInterpValue, ByVal d As Integer)
+    ' Arithmetic results may be normalized to the PTR carrier by the
+    ' canonical bridge. Restore the exact PTR TO T declaration before the
+    ' temporary is stored into a user variable, otherwise typed-pointer
+    ' provenance disappears between ADD and the following SUB.
+    Dim resultDeclaredType As String = UCase(Trim(ins.declaredResultType))
+    If UXBStep3TypeIsTypedPointer(resultDeclaredType) <> 0 Then v.typeName = resultDeclaredType
     If d < 0 Then
         UXBMIRInterpSetVar st, ins.resultName, v
         Exit Sub
@@ -685,6 +691,13 @@ Function UXBMIRInterpExecStorage(ByRef ins As UXBMIRInstructionRecord, ByRef ctx
                 Dim tv As UXBMIRInterpVar Ptr = st.vars(ti)
                 If tv->pinned <> 0 Then UXBMIRInterpPinLoad *tv
                 Dim declaredType As String = tv->value.typeName
+                ' A DIM PTR TO T cell initially has the normalized PTR carrier.
+                ' Preserve the exact incoming declaration from the canonical
+                ' STORE record, otherwise a typed pointer assignment silently
+                ' downgrades the cell and later q-p arithmetic becomes byte
+                ' based in MIR while x64 remains element-strided.
+                Dim incomingDeclaredType As String = UCase(Trim(ins.declaredResultType))
+                If UXBStep3TypeIsTypedPointer(incomingDeclaredType) <> 0 Then declaredType = incomingDeclaredType
                 If tv->nameKey = "__MIR_EXC_VALUE" Then declaredType = ""
                 If declaredType <> "" And declaredType <> "VOID" Then
                     If UXBInterpApplyDeclaredNumericFast(tv->value, v, declaredType) = 0 Then tv->value = UXBInterpApplyDeclaredType(v, declaredType)

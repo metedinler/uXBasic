@@ -1089,7 +1089,7 @@ LIST/DICT/SET snapshot sahipliği, parametre/dinamik dizi, THROW/EXIT cleanup ve
 genel iterator provider parity tamamlanmadığından S-135 kapanmamıştır.
 
 ## S-253 — WASM HEX/OCT/BIN radix dönüşümleri
-**6 Aralık 2026 Codex doğrulaması · Durum: `KISMEN` · Tür: WASM/RUNTIME**
+**6 Aralık 2026 Codex doğrulaması · Durum: `YAPILDI` (2026-12-29, Claude G3, aday a19y) · Tür: WASM/RUNTIME**
 
 I32 string-op dönüşümüne ek olarak I64/U64 operandları için `str_radix_i64`
 host importu ve signed/unsigned taşıyıcı seçimi uygulandı. Aday
@@ -1100,6 +1100,7 @@ Genel S-253, negatif/taşma sınırları ile tüm R2/V2 numeric yüzeyi ayrıca
 ölçülene kadar tamamen kapatılmadı.
 **Toplu yeniden ölçüm (2026-12-17, Claude, `bin\uxb_claude_a15n.exe`, altı yol, betik `scratchpad/olc/toplu/olc.py`):** `tests/r2_numeric_surface_20261206` altı yolda aynı (`FF`, `377`, `1010`). Negatif/taşma sınırı ölçülmedi; durum `KISMEN` kalır.
 
+**G3 kapanış (2026-12-29, Claude):** Kalan fark ölçüldü: WASM `HEX(I64 -1)` → `-1` (MIR, x64, JS: `FFFFFFFFFFFFFFFF`). Kök neden: köprüdeki `strRadixI64` (`wasm_runtime_bridge.fbs`) 64 bit ikiye tümleyen biçimine yalnız U64'te geçiyordu. Düzeltme: işaretli değer de `BigInt.asUintN(64, …)` ile yazılır. Test: `tests/kv_kapanis/s253_wasm_radix_i64` (4/4).
 
 ## S-492-R2-MIGRATION — Public header rolü ve referans göçü
 **Bulundu:** 2026-12-06 Codex · **Durum:** `KISMEN` · **Tür:** DERLEYICI/DOSYA-ROLÜ
@@ -4136,7 +4137,7 @@ parity'si halen ayri kapsamdir.
 **Güncelleme (2026-10-13, Claude, `bin\uxb_kilavuz_20261013.exe` ile dört motorda yeniden ölçüm; düzeltmenin hangi değişiklikle geldiği araştırılmadı):** `DIM t AS TASK OF I32 = SPAWN Is(21)` ardından `n = t.JOIN()` (`n` I32) açık dönüşüm olmadan AST, MIR ve x64'te `42` veriyor (JS'te görev yoktur, kılavuzda G-GOREV-6).
 
 ## S-150 — WASM F32/F64: geçmiş ret kapısı ve 19 Ekim gerçek tipli yürütme kabulü; geniş tip kapsamı açık
-**Bulundu:** 2026-09-24 (S-142b WASM sınaması) · **Durum:** `KISMEN` — 19 Ekim temel F32/F64 gerçek yürütme kabulü var; geniş tip/metin köşeleri açık · **Uygulama:** ilk ret Claude 1; gerçek tipli imalat Codex
+**Bulundu:** 2026-09-24 (S-142b WASM sınaması) · **Durum:** `YAPILDI` (2026-12-29, G3 ölçümü, aday a20e) · **Uygulama:** ilk ret Claude 1; gerçek tipli imalat Codex
 
 **Tarihsel başlangıç (24 Eylül):** `DIM a AS F64 : a = 0.1 : PRINT a` → `uxb wat` "undefined local variable $0_1" (wat2wasm hatası); ondalık sabit dışarıda kalsa bile her WAT değeri `i32` olduğundan F64 değişkenler tamsayı gibi hesaplanırdı (sessiz yanlış). **Yapılan:** `UXBWasmFloatRefusal` (`wasm_emitter.fbs`): F32/F64/F80 tipli global/yerel/parametre/dönüş veya ondalık sabit görülürse yayma daha başlamadan net hata: `WASM backend does not support floating-point values (F32/F64): <neden>; every WAT value is an i32 today ...`. Test `tests/wasm_model/neg_float_refused` (AST `0.5`, WASM net red, JS `0.5`). **Açık:** gerçek destek = tipli `f32/f64` yerel/global/parametre/sonuç, `f64.const`, aritmetik/karşılaştırma, tamsayı↔ondalık dönüşümler, `print_f64` (köprüde `fmtNum` hazır), `STR(F64)`. Geniş iş: WASM arka ucu bugün "her şey i32" varsayımıyla yazılmış (`UXBWasmType` tablosu var ama kullanılmıyor).
 
@@ -4152,6 +4153,7 @@ Kaynak: wasm_value_types.fbs, wasm_typed_instructions.fbs, wasm_emitter.fbs,
 runtime/wasm/ux_value_runtime.js. Son kabul/remaining: SONUC.md.
 **Toplu yeniden ölçüm (2026-12-17, Claude, `bin\uxb_claude_a15n.exe`, altı yol, betik `scratchpad/olc/toplu/olc.py`):** `tests/wasm_model/neg_float_refused` altı yolda aynı `0.5`. Kayıttaki kalan (tam I64/U64 dönüşüm modeli) bu ölçümün kapsamı dışında; durum `KISMEN` kalır.
 
+**G3 kapanış (2026-12-29, Claude):** Açık kalan "geniş tip/metin köşeleri" a20e'de yoklandı: TYPE içinde F64/STRING/I8, I8 ve U16 taşması, F32 yazımı, F64 dizisi, BOOLEAN, U8 toplama, tamsayı bölme/MOD, F80/F128, BIGF/BIGD/BALL. Dört motor aynı değeri veriyor. Bu turda bulunup düzeltilen kusurlar: S-422 (BIGF kırpma), S-855 (STR metin), S-856 (BIGINIT türü), S-253 (I64 radix). Testler: `tests/kv_kapanis/s150_wasm_genis_tipler`, `s424_f80_f128_aritmetik`, `s422_wasm_bigf_kirpma` (4/4). F64 ötesi duyarlık S-854'te açık.
 
 ## S-151 — native x64 `OBJECT_NEW`: `malloc` kullanıyordu — nesne alanları SIFIRLANMIYOR; okunmamış alan çöp veriyordu (`PRINT b.N` 1570229858)
 **Bulundu:** 2026-09-24 (birleşik koşucu: çalışma zamanı DLL'i yeniden derlenince heap geçmişi değişti; `oop_parity` x64/`dim_then_new` ve `x64/two_objects` kırmızı, Claude 1) · **Durum:** `YAPILDI-DOGRULANDI` (2026-09-24).
@@ -4293,6 +4295,8 @@ Plan: tek bir belirlenimci üreteç (ör. SplitMix64 → xoshiro256**), üç mot
 `COLOR 2, 0 : PRINT 1` → AST `1`, MIR `runtime library service has no bound implementation: RT_LIBRARY_CALL`. `DIM s AS STRING : INPUT s : PRINT "[" + s + "]"` (stdin'e `abc` verilerek) → AST boş çıktı, MIR aynı RT_LIBRARY_CALL hatası. S-146 adım 2 bu yüzden görevde COLOR/INPUT'u AST ve native'de sınayabiliyor; MIR yorumlayıcısında konsol girdisi ve renk servisleri bağlanınca `neg_iso_console_color` / `neg_iso_input` testleri olumluya döndürülecek (şimdilik `build/claude1_pending_s164_*`).
 
 ## S-166 — FUNCTION/THREAD'in bildirilen dönüş tipi RETURN'de denetlenmiyor ve uygulanmıyor (native'de çöp değer)
+**G1 2026-12-29 (Claude, aday a19b):** **Durum:** `YAPILDI` — RETURN değeri bildirilen tipe uymazsa dört motorda derleme hatası. Test `tests/kv_kapanis/s166_return_tip_hata` (4/4).
+
 **2026-10-07 Codex güncellemesi:** D02 yönü Mete tarafından kabul edildi; sayısal/metin dönüş denetimi ve uygulaması düzeltildi. Dört motorlu tip kabulü 32/32. Görev örneği açık I32 dönüşümüne taşındı; ABS'nin F64 türü MIR'a da bağlandı. Son geniş görev regresyonu uygulama raporunda izlenir; bütün aggregate/LIBTYPE dönüş kapsamı kapanmış sayılmaz.
 **Bulundu:** 2026-09-26 (Claude 1, S-146 adım 2 testinde) · **Durum:** `KISMEN-YAPILDI-DOGRULANDI` (Mete) · f2c/f2b'de de aynı, önceden var.
 `FUNCTION G(x AS I32) AS I32 : DIM d AS F64 = 2.7 : RETURN x + d : END FUNCTION : PRINT G(1)` → AST ve MIR `3.7` (I32 fonksiyon ondalık döndürüyor, dönüşüm yok), native `-1717986918` (double'ın bitleri tamsayı sanılıyor). Aynı değerin atamasında (`i = 1 + d`) semantik kapı "assignment requires explicit cast TYPE_F64 to TYPE_I32" diyor; I64→I32 bile açık dönüşüm istiyor. RETURN bu denetimden kaçıyor (`semantic_step3_gate.fbs` RETURN_STMT yalnız tip çıkarımı yapıyor).
@@ -4339,27 +4343,41 @@ Karar sorusu: (a) RETURN atama kuralına tabi olsun (ondalık→tamsayı ve dara
 Kaynak: kopya kağıdı örnekleri `docs/kitaplar/_ortak/ornekler/<grup>/<ad>.uxb`, doğrulayıcı `python tools/kitap/ornek_dogrula.py` (AST, MIR, native x64; `bin/uxb_openclaw_S087.exe`), sonuç `docs/kitaplar/_ortak/ornek_sonuclari.json`. Her örnekte beklenen çıktı `'=` satırlarında. 98 örnekten 77'si üç motorda geçti; kalanların hepsi aşağıda. Hepsi `ACIK`.
 
 ## S-171 — AST: döngü gövdesindeki `DIM x AS I32 = i` ikinci turda "DIM: duplicate variable X" (MIR/native doğru)
+**G0 yeniden ölçüm 2026-12-29 (Claude):** **Durum:** `YAPILDI` — a18s/s849 ile MIR, x64, JS, WASM dördü de doğru (`1 2`); kanıt `tests/kv_kapanis/s171_g0_yeniden_olcum` (4/4).
+
 Örnek `01_akis/dim_dongu_icinde.uxb` → AST `1` + hata, MIR/x64 `1 2`. Döngü içindeki DIM her turda yeniden başlatma olarak ele alınmalı.
 
 ## S-172 — `SELECT CASE` aralığı (`CASE 4 TO 6`) hiçbir motorda eşleşmiyor
+**G0 yeniden ölçüm 2026-12-29 (Claude):** **Durum:** `YAPILDI` — a18s/s849 ile MIR, x64, JS, WASM dördü de doğru (`aralik`); kanıt `tests/kv_kapanis/s172_g0_yeniden_olcum` (4/4).
+
 Örnek `01_akis/select_case_to.uxb`: n=5 → üç motor da `CASE ELSE`'e düşüyor; `CASE 1 TO 9` bile eşleşmiyor. Tek değer, virgüllü liste, `CASE IS > n` doğru çalışıyor.
 
 ## S-173 — AST: `SELECT CASE` metinde eşleşmeyen değer ilk CASE'e giriyor
 Örnek `01_akis/select_case_metin.uxb`: `ad="pirasa"` → AST `CASE "elma"` dalı; MIR/x64 doğru (`CASE ELSE`). Metin karşılaştırması sayısal (VAL) yapılıyor olabilir (0=0).
 
 ## S-174 — `CONTINUE` / `CONTINUE FOR` yok
+**G0 yeniden ölçüm 2026-12-29 (Claude):** **Durum:** `YAPILDI` — a18s/s849 ile MIR, x64, JS, WASM dördü de doğru (`1 3 4`); kanıt `tests/kv_kapanis/s174_g0_yeniden_olcum` (4/4).
+
 Örnek `05_dongu/continue.uxb`: `CONTINUE` → "unknown symbol: continue"; `CONTINUE FOR` → parser "FOR variable expected". Ad yüzey tablolarında (`CONTINUE`) var, deyim yok. Karar: eklenecek mi (öneri: evet, EXIT ile simetrik `CONTINUE FOR|DO|WHILE`).
 
 ## S-175 — F64 yazdırmada son basamak motorlara göre farklı
+**G0 yeniden ölçüm 2026-12-29 (Claude):** **Durum:** `YAPILDI` — a18s/s849 ile MIR, x64, JS, WASM dördü de doğru (`0.3`); kanıt `tests/kv_kapanis/s175_g0_yeniden_olcum` (4/4).
+
 Örnek `13_operator/bolme_yuvarlama.uxb`: `PRINT 10 / 3` → AST/MIR `3.333333333333334`, native `3.333333333333333`; `1/7` → `…429` / `…428`. Biri 16 anlamlı basamağa yuvarlıyor, diğeri kesiyor; tek biçimlendirme kuralı gerek.
 
 ## S-176 — Dar tamsayı tipleri (I8/U8/I16/U16) sabitle doğrudan başlatılamıyor (gerileme); `I32(2.7)` motorlarda farklı
+**G0 yeniden ölçüm 2026-12-29 (Claude):** **Durum:** `YAPILDI` — a18s/s849 ile MIR, x64, JS, WASM dördü de doğru (`5 300 2`); kanıt `tests/kv_kapanis/s176_g0_yeniden_olcum` (4/4).
+
 Örnek `15_tipler/dar_tamsayi.uxb`: `DIM a AS I8 = 1` → "assignment requires explicit cast TYPE_I32 to TYPE_I8" (üç motor). `tests/basicCodeTests/13_uxb_commands_operators_types_ilk.bas` aynı satırı kullanıyor → S-132 daraltma kuralından sonra bozulmuş. **Düzeltme (Mete, 2026-09-28):** dilde açık dönüşüm VAR ve tasarımı tip adıyla fonksiyon biçimidir: `I8(x)`, `U8(x)`, `I16(x)`, `U16(x)`, `I32(x)`, `F32(x)` … — yoklama `00_yoklama/donusum_fonksiyonlari.uxb` üç motorda çalışıyor (`DIM a AS I8 = I8(1)`). (İlk yazdığım "dönüşüm ifadesi yok" yanlıştı; `CAST(I8, x)` biçimi dilin parçası değil.) Açık kalan iki nokta: (1) hedef aralığa sığan sabit literal (`DIM a AS I8 = 1`) örtük kabul edilmeli mi — eski test bunu kullanıyor, geriye uyum için öneri: evet; (2) `I32(2.7)` AST/MIR `3` (yuvarlama), native `2` (kesme) — ondalıktan tamsayıya dönüşüm kuralı tek olmalı (karar gerekli; FIX/INT/CINT ayrımıyla birlikte).
 
 ## S-177 — `$` ekli yerleşik adlar (`LEFT$`, `STR$`, `CHR$` …) lexer hatası veriyor
+**G0 yeniden ölçüm 2026-12-29 (Claude):** **Durum:** `YAPILDI` (tasarım gereği ret: tip eki `$#%!` yasak). Ret iletisi bozuk (`unknown symbol: leftabc`) → S-850.
+
 Örnek yoklama: `PRINT CHR$(65)` → "Lexer diagnostic bridge hata buldu". Yüzey/runtime tablolarında `LEFT$`, `MID$`, `STR$`, `HEX$`… adları var (ölü dallar). **Karar (Mete, 2026-09-28):** uXBasic'te tip son eki (`$ # % !`) ve `LONG/INTEGER/DOUBLE` gibi tip adları YOKTUR; tipler `I8 U8 I16 U16 I32 U32 I64 U64 F32 F64 F80 F128 …` adlarıyla yazılır. Lexer'ın reddetmesi doğru davranış; yapılacak iş katman tablolarındaki `$`'lı ölü adları temizlemek ve tanı iletisini anlaşılır yapmak ("tip son eki desteklenmez: CHR$ → CHR").
 
 ## S-178 — `&B101` ve `&O17` sayı sabitleri tanınmıyor (yalnız `&H` çalışıyor)
+**G0 yeniden ölçüm 2026-12-29 (Claude):** **Durum:** `YAPILDI` — a18s/s849 ile MIR, x64, JS, WASM dördü de doğru (`5 15 255`); kanıt `tests/kv_kapanis/s178_g0_yeniden_olcum` (4/4).
+
 Örnek `13_operator/sayi_tabanlari.uxb` → parser "statement parse failed near OP('&')" (üç motor).
 
 ## S-179 — Native: `VAL(metin)` anlamsız sayı döndürüyor
@@ -4381,15 +4399,23 @@ Kaynak: kopya kağıdı örnekleri `docs/kitaplar/_ortak/ornekler/<grup>/<ad>.ux
 Örnekler `11_io/eof_lof.uxb`, `11_io/lof.uxb`: native `EOF(1)` dosya sonunda `1` → `NOT 1 = -2` doğru kalıyor → `DO WHILE NOT EOF(1)` sonsuz (zaman aşımı). MIR: EOF ve LOF "RT_LIBRARY_CALL" bağlı değil. AST doğru.
 
 ## S-182 — `MID(s, 2, 2) = "XY"` deyimi sessizce hiçbir şey yapmıyor (üç motor)
+**G0 yeniden ölçüm 2026-12-29 (Claude):** **Durum:** `YAPILDI` — a18s/s849 ile MIR, x64, JS, WASM dördü de doğru (`aXYd`); kanıt `tests/kv_kapanis/s182_g0_yeniden_olcum` (4/4).
+
 Örnek `17_metin/mid_atama.uxb` → `abcdef` (beklenen `aXYdef`), hata da yok. Ya uygula ya açık tanı ver.
 
 ## S-183 — Native: `INSTR(baslangic, s, aranan)` üç argümanlı biçim boş çıktı veriyor
+**G0 yeniden ölçüm 2026-12-29 (Claude):** **Durum:** `YAPILDI` — a18s/s849 ile MIR, x64, JS, WASM dördü de doğru (`5`); kanıt `tests/kv_kapanis/s183_g0_yeniden_olcum` (4/4).
+
 Örnek `17_metin/instr_baslangic.uxb`: AST/MIR `4`, native hiçbir şey yazmıyor.
 
 ## S-184 — `STRING(n, karakter)` MIR ve native'de yok
+**G0 yeniden ölçüm 2026-12-29 (Claude):** **Durum:** `YAPILDI` — a18s/s849 ile MIR, x64, JS, WASM dördü de doğru (`zzz`); kanıt `tests/kv_kapanis/s184_g0_yeniden_olcum` (4/4).
+
 Örnek `17_metin/string_tekrar.uxb`: AST `aaa`/`AAA`; MIR "RT_LIBRARY_CALL"; native `-1` basıp "MIR host call is not bound: STRING".
 
 ## S-185 — `IFF(kosul, a, b)` hiçbir motorda çalışmıyor
+**G0 yeniden ölçüm 2026-12-29 (Claude):** **Durum:** `YAPILDI` — a18s/s849 ile MIR, x64, JS, WASM dördü de doğru (`10`); kanıt `tests/kv_kapanis/s185_g0_yeniden_olcum` (4/4).
+
 **2026-10-07 Codex güncel durum:** `YAPILDI-DOGRULANDI` — küçük tamsayı/yan etki/tembellik altı motor; metin ve karışık float dört motor; TR/EN argüman sayısı tanısı. Kütüphane tipi/aggregate dal sahipliği genel kabulü ayrıca açık. İlk bulgu aşağıda korunuyor.
 Örnek `18_matematik/iff.uxb`: AST "unsupported call IFF", MIR "RT_LIBRARY_CALL", native `-1` + "MIR host call is not bound: IFF". Lexer'da anahtar sözcük (mantık operatörleri grubunda) — operatör mü fonksiyon mu, karar gerekli.
 
@@ -4397,13 +4423,19 @@ Kaynak: kopya kağıdı örnekleri `docs/kitaplar/_ortak/ornekler/<grup>/<ad>.ux
 Örnekler `06_rutin/static_yerel.uxb` (`STATIC n AS I32` + `n = n + 1`), `07_yapi/property.uxb` (`PROPERTY Deger AS I32 GET SET` + `k.Deger = 3`) → "assignment requires explicit cast TYPE_I32 to TYPE_OBJECT" (üç motor). Tip bağlayıcı bu bildirimlerin tipini kaydetmiyor.
 
 ## S-187 — `DECLARE FUNCTION` ileri bildirimi + aynı fonksiyonun tanımı → "duplicate overload signature"
+**G0 yeniden ölçüm 2026-12-29 (Claude):** **Durum:** `YAPILDI` — a18s/s849 ile MIR, x64, JS, WASM dördü de doğru (`6`); kanıt `tests/kv_kapanis/s187_g0_yeniden_olcum` (4/4).
+
 Örnek `06_rutin/declare_ileri.uxb` (üç motor). DECLARE ile aynı imzalı tanım aynı aşırı yükleme sayılmalı.
 **Güncelleme (2026-10-28, Claude; `build\compilers\codex21\uxb.exe`):** Durum alanı boş (K-TRACK-01). Ölçüm (A3): `DECLARE FUNCTION` + aynı imzalı tanım namespace içinde altı yolda "duplicate overload signature" vermeden çalışır; Codex'in `tests/submitted_20261028/declare` paketi de bunu kapsıyor. Kayıt S-544 ile kapsanmış görünüyor. ÖNERİ: durum `YAPILDI-DOGRULANDI` yazılsın (Codex veya Mete onayıyla).
 
 ## S-188 — `DEFINT A-Z` harf aralığı çalışmıyor ("unknown symbol: z")
+**G0 yeniden ölçüm 2026-12-29 (Claude):** **Durum:** `YAPILDI` — a18s/s849 ile MIR, x64, JS, WASM dördü de doğru (`1`); kanıt `tests/kv_kapanis/s188_g0_yeniden_olcum` (4/4).
+
 Örnek `10_deftype/defint_aralik.uxb`. Tek harf ve virgüllü liste (`DEFINT A, B`) çalışıyor.
 
 ## S-189 — ENUM tip olarak kullanılamıyor (`DIM r AS Renk`)
+**G0 yeniden ölçüm 2026-12-29 (Claude):** **Durum:** `YAPILDI` — a18s/s849 ile MIR, x64, JS, WASM dördü de doğru (`1`); kanıt `tests/kv_kapanis/s189_g0_yeniden_olcum` (4/4).
+
 Örnek `07_yapi/enum_tip.uxb` → "unknown type: RENK". Üyeler (`Renk.YESIL`) çalışıyor.
 
 ## S-190 — AST: `OCT` ve `BIN` de yok (S-087'nin AST `HEX` eksiğine ek)
@@ -4740,7 +4772,7 @@ Genel compiler ve S-194 tamamlanmış sayılmaz. acceptance_final.md kanıt turl
 ayırır; ilk düşen U raporu ve bütün eski kayıtlar korunur.
 
 ## S-203 — x64: programda ASSERT/TRY/THROW varken, bir çağrıdan sonra gelen `DIM dizi(n)` "array not declared" ile derlenmez (AST/MIR doğru)
-**Bulundu:** 2026-10-11 (Claude, Kılavuz V2 örnek doğrulaması: `docs/kitaplar/_ortak/ornekler/66_kv_ic_ice/kutuphane_dil_zinciri.uxb`) · **Durum:** `ACIK` · `bin\uxb_kilavuz_20261007.exe`; eski exe'lerde denenmedi.
+**Bulundu:** 2026-10-11 (Claude, Kılavuz V2 örnek doğrulaması: `docs/kitaplar/_ortak/ornekler/66_kv_ic_ice/kutuphane_dil_zinciri.uxb`) · **Durum:** `YAPILDI` (2026-12-29, G5, aday a20g) · `bin\uxb_kilavuz_20261007.exe`; eski exe'lerde denenmedi.
 En küçük yeniden üretim (kullanıcı işlevi + `ASSERT` + çağrıdan sonra `DIM` + döngüde kullanım):
 ```
 FUNCTION Iki(x AS I32) AS I32
@@ -4764,6 +4796,8 @@ AST `bos 0..3`, MIR `bos 0..3`, x64 derlenmez (çıkış 14): `MIR x64 arrays: S
 Koşul tablosu (hepsi üç motorda denendi): ASSERT yok → geçer; ASSERT var ama araya çağrı girmeyen yapı → geçer; ASSERT yerine `TRY/CATCH/THROW` → aynı düşme; `ASSERT` yalnız MAIN'de, `DIM` başka bir `FUNCTION`'da çağrıdan sonra → yine düşer (etki program geneli); `DIM`'i yordamın başına, ilk çağrıdan önce almak → dört motor geçer.
 **Kök neden:** `--mir-full-json-out` dökümünde istisna denetimi geçişi her CALL'dan sonra bloğu böler ve kuyruk bloğunu fonksiyonun blok listesinin SONUNA ekler (örnekte `DIM kullanilmis` blok 94, onu okuyan döngü blok 27). x64 blokları dizin sırasıyla yazar ve diziyi `DIM` komutuna gelince kaydeder (`mir_x64_codegen.fbs` "DIM" → `MIRX64EmitDimArray` → `MIRX64EnsureArraySlot`, `mir_x64_arrays.fbs:226/405`); kullanan blok daha önce yazıldığından `MIRX64FindArrayIndex` boş döner (`mir_x64_arrays.fbs:587`, `:661`).
 **Düzeltme:** öneri (uygulanmadı): yordam yazılmadan önce o yordamın bütün `DIM dizi` komutlarını bir ön geçişle kaydetmek (ya da kuyruk bloklarını kontrol akışı sırasıyla yazmak). Kılavuz V2'de geçici çözüm ve kayıt: G-DIL-10 (dizileri yordamın başında bildirin).
+
+**G5 düzeltme (2026-12-29, Claude):** a20e'de x64 `STORE_INDEXED array not declared: d` (rc 14) veriyordu; statik `DIM d(5)` de aynı durumdaydı. **Kök neden:** istisna geçişi (`mir_exc_pass.fbs`) her kullanıcı çağrısından sonra bloğu böler, kalan blok listenin sonuna gider. x64 blokları fiziksel sırayla üretir ve dizileri DIM'i gördüğünde kaydeder; önceden kaydetme yalnız `LIVE_DESCRIPTOR` DIM'lerini kapsıyordu. **Düzeltme:** `mir_x64_arrays.fbs` `MIRX64PredeclareDimArray` her DIM'i `MIRX64EmitDimArray` ile aynı yuva seçimiyle önceden kaydeder. Statik ayırma DIM'in çalıştığı yerde `allocPending` ile yapılır (`mir_x64_context.fbs`, `mir_x64_codegen.fbs`). Testler: `tests/kv_kapanis/s203_x64_dim_cagri_sonrasi`, `s203_x64_dim_statik_cagri_sonrasi`.
 
 ## S-204 — Kılavuz V2 sınır kataloğu: 169 kusur ayrı kayıt olarak sıraya alındı (S-205 … S-373)
 **Bulundu:** 2026-10-11 (Claude, Kılavuz V2 hazırlığı) · **Durum:** `ACIK` · Kaynak: `tools/kitap/kilavuz_v2/veri/sinirlar.txt` (Ek G)
@@ -4845,6 +4879,8 @@ Aynı değişkeni iki kez `DIM` etmek yalnız AST'de "duplicate variable" hatas�
 **Güncelleme (2026-10-27, Claude; `bin\uxb_k1022zp.exe`):** CANLIYA İNDİ (9 dosya, hash doğrulamalı; canlı `src` test edilen kopyayla SHA256 aynı). Tam model regresyonu `k1022zp`: 70/70 paket, 4335/4371 kontrol — `k1022zk` ile 69 paket birebir aynı (aynı beş bilinen düşüş), `kv_kapanis` 412→438/438 (+6 yeni test), `timer_tanimi` 48/48. Kilit: `s212_yinelenen_dim` (ret, altı yol) ve `s212_ayni_ad_serbest` (olumlu yön). Etki taraması: 2056 kaynakta yeni ret yok.
 
 ## S-213 — [G-DIL-8] `5 + "a"` ve `"a" + 5` hata vermez, `5a` / `a5` üretir (üç motor)
+**G1 2026-12-29 (Claude, aday a19b):** **Durum:** `YAPILDI` — dört motor `UXB_MIXED_STRING_NUMERIC` derleme hatası verir (önceki bir düzeltmeyle kapanmış, kanıtsızdı). Test `tests/kv_kapanis/s213_sayi_arti_metin_hata` (4/4).
+
 **Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** üç motor · **Kılavuz kaydı:** G-DIL-8 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 `5 + "a"` ve `"a" + 5` hata vermez, `5a` / `a5` üretir
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Sayıyı `STR(...)` ile metne çevirip birleştirin
@@ -4854,6 +4890,8 @@ Aynı değişkeni iki kez `DIM` etmek yalnız AST'de "duplicate variable" hatas�
 **Güncelleme (Claude, 2026-10-12, Kılavuz V2 anlatım taraması):** etki alanı genişledi. Tamsayı + metin yalnız AST, MIR ve JS'te `5a` üretir; **x64'te aynı programlar erişim ihlaliyle çöker** (0xC0000005, bkz. G-DIL-13) ve ondalık + metin motorlara göre farklı sonuç verir (MIR metni yutar, x64 çöp sayı yazar, bkz. G-DIL-14). `-` ve `*` her motorda `numeric operands required` ile reddedilir; yani `+`'nın metne karışması bir tür kuralı değil, eksik bir semantik denetimdir. Doğrulanmış geçici çözüm: `STR(n) + "a"`, `STR(n) = "5"`, `n = VAL("5")` (dört motorda aynı sonuç). Hedef: `+` ile sayı/metin karışımı derleme zamanında açık hata verir (İlke 3: her dönüşüm açık).
 
 ## S-214 — [G-TIP-1] `DIM g AS BIGINT = 1` ile başlatılan değişken `I64` gibi davranır (25! → 7034535277573963776) (AST, MIR, x64 (BIGINT))
+**G1 2026-12-29 (Claude, aday a19b):** **Durum:** `YAPILDI` — tip adı S-808 ile `BIGI` oldu (`BIGINT` açık retle karşılanır); 25! dört motorda doğru. Test `tests/kv_kapanis/s214_bigi_faktoriyel` (4/4).
+
 **Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** AST, MIR, x64 (BIGINT) · **Kılavuz kaydı:** G-TIP-1 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 `DIM g AS BIGINT = 1` ile başlatılan değişken `I64` gibi davranır (25! → 7034535277573963776). `BIGINIT` ile başlatınca AST doğru çalışır, ama BIGINT × I32 "external-number arithmetic requires matching kinds" der; MIR hep 0 yazar; x64 derlenmez
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** BIGINT'i yalnız AST'de, `BIGINIT` ile ve aynı tiple kullanın
@@ -4872,13 +4910,15 @@ Aynı değişkeni iki kez `DIM` etmek yalnız AST'de "duplicate variable" hatas�
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
 
 ## S-216 — [G-TIP-3] `U32` alt taşması işaretli yazdırılır (0 - 1 → -1; beklenen 4294967295) (WASM)
-**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-TIP-3 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` (2026-12-29, G3 ölçümü, aday a19x) · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-TIP-3 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 **İlgili eski kayıtlar:** S-077, S-088 (aynı davranış ailesi; durumları ayrı doğrulanmalı, kopya sayılıp kapatılmamalı)
 `U32` alt taşması işaretli yazdırılır (0 - 1 → -1; beklenen 4294967295)
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** `U32` yerine `I64` kullanın
 **Hedef:** Hata sessiz geçmez (İlke 2): ya doğru sonuç ya da anlaşılır açık ret.
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
+
+**G3 kapanış (2026-12-29, Claude):** Kayıttaki belirti a19x adayında yeniden üretilemedi; dört motor (MIR, x64, JS, WASM) aynı ve doğru değeri veriyor. Önceki WASM işleriyle (S-085, S-150, S-344 hattı) düzelmiş, kayıt açık kalmıştı. Kalıcı test: `tests/kv_kapanis/s216_wasm_g3` (4/4).
 
 ## S-217 — [G-TIP-5] `CINT(3.5)` 3, `INT(-3.1)` -3 verir (yerel motorlar 4 ve -4): yuvarlama ve taban yerine kesme yapılır (JS)
 **Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI-DOGRULANDI` · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** JS · **Kılavuz kaydı:** G-TIP-5 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
@@ -4892,6 +4932,8 @@ Aynı değişkeni iki kez `DIM` etmek yalnız AST'de "duplicate variable" hatas�
 **Güncelleme (2026-10-27, Claude; `bin\uxb_k1022zk.exe`):** CANLIYA İNDİ (19 dosya, hash doğrulamalı; canlı `src` test edilen kopyayla SHA256 aynı). Tam model regresyonu `k1022zk`: 70/70 paket, 4309/4345 kontrol — `k1022z` tabanıyla 68 paket birebir aynı (aynı beş bilinen düşüş: dosya_tutamaci 85/86, turkce_ad 139/140, task_model 166/192, task_sync 105/112, exceptions_cross 19/20), `kv_kapanis` 303→412/412 ve `cli_flags` 41→59/59 (yeni testler), `timer_tanimi` 48/48. Artık üretilmiyordu; kilit test `s217_cint_yuvarlama` canlıda.
 
 ## S-218 — [G-TIP-6] Eski tip adları kabul edilir (LONG, INTEGER → I32; SHORT → I16; BYTE → I8; UBYTE → U8; UINT, ULONG → U32; LONGINT → … (üç motor)
+**G1 2026-12-29 (Claude, aday a19b):** **Durum:** `YAPILDI` — tip konumunda (AS ardından) LONG, INTEGER, DOUBLE, SINGLE, SHORT, BYTE, UBYTE, USHORT, ULONG, UINTEGER, LONGINT, ULONGINT → `UXB_OLD_TYPE_NAME: LONG eski tip adi; I32 kullanin (S-218)` (`src/parser/parser/parser_stmt_dispatch.fbs`, S-808 ile aynı belirteç taraması). Değişken adı olarak serbest. Testler `s218_eski_tip_long_hata`, `s218_eski_tip_double_param_hata`, `s218_eski_ad_degisken_adi_serbest` (4/4). Etkilenen 7 test dosyası kanonik adlara çevrildi; `game/prismquest/prism_quest.uxb` (1 satır `AS INTEGER`) game/ kuralı gereği Mete'ye bırakıldı; xtestx/ arşivleri dokunulmadı.
+
 **Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** üç motor · **Kılavuz kaydı:** G-TIP-6 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 **İlgili eski kayıtlar:** S-005, S-010, S-018 (aynı davranış ailesi; durumları ayrı doğrulanmalı, kopya sayılıp kapatılmamalı)
 Eski tip adları kabul edilir (LONG, INTEGER → I32; SHORT → I16; BYTE → I8; UBYTE → U8; UINT, ULONG → U32; LONGINT → I64; DOUBLE → F64; SINGLE → F32). BOOL, CHAR, ZSTRING, WSTRING, VARIANT, ANY, VOID, STRPTR reddedilir
@@ -4972,6 +5014,8 @@ Aşırı yükleme (aynı ad, farklı parametre sayısı): AST "duplicate routine
 **Güncelleme (2026-10-17, Claude, OOP düzeltme turu; `bin\uxb_oop1024.exe`):** Bu kaydın ailesi (`RETURN`'süz biten `FUNCTION`) genişletildi ve **düzeltildi**: ayrı kayıt S-599 (G-YORDAM-12). Ölçüm ikilisinde native x64 çöp sayı, JS `undefined`, WASM açıklamasız WAT hatası, eski AST-x64 son hesaplanan değeri döndürüyordu; ayrıca eski AST-x64'te `F = değer` ardından başka deyim varsa atanan değer de kayboluyordu. Şimdi sonuç değişkeni girişte türün sıfırıyla başlar; altı yolda aynı (test `tests/oop_parity/function_result_zero`).
 
 ## S-225 — [G-YORDAM-3] `I32` parametreye metin vermek (`P("a")`) hata değildir: AST ve MIR `0`, x64 çöp sayı kullanır (AST, MIR, x64)
+**G1 2026-12-29 (Claude, aday a19b):** **Durum:** `YAPILDI` — kök neden: kullanıcı yordamı argümanları hiç tip denetiminden geçmiyordu (yalnız INTERFACE parametresi denetleniyordu); x64 çöp, JS NaN/BigInt hatası, WASM çöp. **Düzeltme:** `src/semantic/semantic_step3_gate.fbs` `Step3ValidateInterfaceArguments` skaler parametrelerde (I8…U64, F32…F128, STRING, BOOLEAN; dizi `T[]` hariç) DIM/RETURN ile aynı örtük atama kuralını uygular → `UXB_ARG_TYPE: argument N of P (X AS I32): ...`. S-802 (aynı adlı SUB/değişken) için `SYM_*` çıkarımı atlanır. Testler `g1_arg_tip_metin_hata`, `g1_arg_tip_ondalik_hata`, `g1_arg_tip_sayi_metne_hata`, `g1_arg_tip_izinli` (4/4); `tests/wasm_types/s005_long_width` aralık dışı sabit yerine açık `I32(...)` daraltmasına çevrildi.
+
 **Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** AST, MIR, x64 · **Kılavuz kaydı:** G-YORDAM-3 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 **İlgili eski kayıtlar:** S-001 (aynı davranış ailesi; durumları ayrı doğrulanmalı, kopya sayılıp kapatılmamalı)
 `I32` parametreye metin vermek (`P("a")`) hata değildir: AST ve MIR `0`, x64 çöp sayı kullanır
@@ -4982,6 +5026,8 @@ Aşırı yükleme (aynı ad, farklı parametre sayısı): AST "duplicate routine
 **Güncelleme (2026-10-28, Claude; `build\compilers\codex21\uxb.exe`):** Ölçüm (F1–F3): `FUNCTION F(a AS I8) AS I8 : RETURN a` ve `PRINT F("abc")` → AST, MIR, WASM `0`; MIR-x64 `80`; eski AST-x64 `-9`; JS `NaN … BigInt` çalışma anı hatası. `I32` parametreyle MIR-x64 `1647560592`, eski AST-x64 `-469943305`, WASM `1310720`. Nitelikli çağrı `S.F("abc")` aynı. Durum 7–8 Ekim ölçümüne göre değişmedi. S-705 için ön koşul: tip duyarlı aday seçimi ve yerleşik/kullanıcı ayrımı bu hata kapanmadan güvenle kurulamaz.
 
 ## S-226 — [G-YORDAM-4] `I32` parametreye `2.5` vermek: AST ve MIR sessizce keser (2), x64 `0` kullanır; oysa atamada açık dönüşüm şarttır (AST, MIR, x64)
+**G1 2026-12-29 (Claude, aday a19b):** **Durum:** `YAPILDI` — `P(2.5)` (I32 parametre) dört motorda `UXB_ARG_TYPE ... requires explicit cast`; açık `I32(2.5)` / `FIX(3.9)` çalışır. Kök neden ve düzeltme S-225. Testler `g1_arg_tip_ondalik_hata`, `g1_arg_tip_izinli` (4/4).
+
 **Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** AST, MIR, x64 · **Kılavuz kaydı:** G-YORDAM-4 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 **İlgili eski kayıtlar:** S-001 (aynı davranış ailesi; durumları ayrı doğrulanmalı, kopya sayılıp kapatılmamalı)
 `I32` parametreye `2.5` vermek: AST ve MIR sessizce keser (2), x64 `0` kullanır; oysa atamada açık dönüşüm şarttır
@@ -5235,12 +5281,14 @@ Sınıf alanındaki `DICT` (kurucuda `DICT_NEW()` ile üretilmiş): iki `DICTSET
 **20 Ekim son kabul — compiler19/runtime4:** 1596/1596 tekilleştirilmiş kontrol; geniş OOP 780/780 ve 13 model paketi 501/501. Kanıt `reports/nul_redim_print_20261019/acceptance.json` ve `reports/nul_redim_print_20261019/SONUC.md`. Compiler SHA256 `7308c7a4235ec9d54c6022787dc90979b3624d706e28b83c0027eb3c47417bda`, DLL `4a934e99650c2cc4bd17a53dbbc0d45b2a0ac5071c204bb092a289ce68a96c52`. Retler özellik desteği diye sayılmaz. WASM PRINT ham stdout 4/4, toplam 24/24. PRINT_SEP_COMMA/SPACE gerçek host 1001/1002 ve kalıcı kolon durumuna bağlandı; sona virgül hizalamayı yazıp satırı açık bırakır. Boşluk/satır sonu kırpılmadı; sözleşme V2 13.1.
 
 ## S-252 — [G-WASM-3] `DICT` ve `SET` boş satırlar ve `0` yazar (WASM)
-**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-WASM-3 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` (2026-12-29, G3 ölçümü, aday a19x) · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-WASM-3 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 `DICT` ve `SET` boş satırlar ve `0` yazar
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Koleksiyonları yerel motorda çalıştırın
 **Hedef:** Hata sessiz geçmez (İlke 2): ya doğru sonuç ya da anlaşılır açık ret.
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
+
+**G3 kapanış (2026-12-29, Claude):** Kayıttaki belirti a19x adayında yeniden üretilemedi; dört motor (MIR, x64, JS, WASM) aynı ve doğru değeri veriyor. Önceki WASM işleriyle (S-085, S-150, S-344 hattı) düzelmiş, kayıt açık kalmıştı. Kalıcı test: `tests/kv_kapanis/s252_wasm_dict_set` (4/4).
 
 ## S-253 — [G-WASM-4] `HEX`/`OCT`/`BIN` metin işlevleri boş ya da `0` üretir (WASM)
 **Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `KISMEN` (2026-12-06 Codex R2; I32 alt kapsamı doğrulandı) · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-WASM-4 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
@@ -5253,15 +5301,17 @@ Sınıf alanındaki `DICT` (kurucuda `DICT_NEW()` ile üretilmiş): iki `DICTSET
 
 
 ## S-254 — [G-WASM-5] `ATOMIC` işlemleri boş ya da `0` üretir (WASM)
-**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-WASM-5 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` (2026-12-29, G3 ölçümü, aday a19x) · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-WASM-5 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 `ATOMIC` işlemleri boş ya da `0` üretir
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Görevleri yerel motorda çalıştırın
 **Hedef:** Hata sessiz geçmez (İlke 2): ya doğru sonuç ya da anlaşılır açık ret.
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
 
+**G3 kapanış (2026-12-29, Claude):** Kayıttaki belirti a19x adayında yeniden üretilemedi; dört motor (MIR, x64, JS, WASM) aynı ve doğru değeri veriyor. Önceki WASM işleriyle (S-085, S-150, S-344 hattı) düzelmiş, kayıt açık kalmıştı. Kalıcı test: `tests/kv_kapanis/s254_wasm_g3` (4/4).
+
 ## S-255 — [G-WASM-6] `MAGIC` ile tanımlı `+` işleci `0` döndürür (beklenen 4) (WASM)
-**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-WASM-6 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` (2026-12-29, G3 ölçümü, aday a19x) · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-WASM-6 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 **İlgili eski kayıtlar:** S-198 (aynı davranış ailesi; durumları ayrı doğrulanmalı, kopya sayılıp kapatılmamalı)
 `MAGIC` ile tanımlı `+` işleci `0` döndürür (beklenen 4)
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Nesne işleçlerini yerel motorda çalıştırın
@@ -5269,6 +5319,8 @@ Sınıf alanındaki `DICT` (kurucuda `DICT_NEW()` ile üretilmiş): iki `DICTSET
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
 **Güncelleme (2026-10-14, Claude, `bin\uxb_kilavuz_20261014_0253.exe` ile `bin\uxb_kilavuz_20261007.exe`; külliyatın tamamı WASM motorunda):** kusur `+` ile sınırlı değil: `MAGIC AND`, `OR`, `XOR` de WASM'da `0` verir (`c = a AND b` → `0`, beklenen `4`; MIR-x64 ve JS `4`). Külliyatta 3 vaka (`magic_ve_alan_islec` 02–04) `20261007`'de `ADIM25/26/27 close gate failed … FAIL_EXPECTED_OPCODE_NOT_FOUND` ile açıkça reddediliyordu; S-443 kapı gevşemesinden sonra derlenir ve `0` yazar (açık ret → sessiz yanlış, K.4 ortak örüntü 1).
+
+**G3 kapanış (2026-12-29, Claude):** Kayıttaki belirti a19x adayında yeniden üretilemedi; dört motor (MIR, x64, JS, WASM) aynı ve doğru değeri veriyor. Önceki WASM işleriyle (S-085, S-150, S-344 hattı) düzelmiş, kayıt açık kalmıştı. Kalıcı test: `tests/compiler_consolidation/magic_dispatch_values` (`+`/`-` doğru; `STR(nesne)` kusuru S-855'te düzeltildi) ve `tests/kv_kapanis/s855_wasm_str_metin_tostring` (4/4).
 
 ## S-256 — [G-KUT-1] `uxpath` işlevlerinden `FileName`, `DirectoryName`, `Stem`, `IsInside` ayırıcılı yollarda yanlış sonuç verir … (AST, MIR, x64)
 **Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** AST, MIR, x64 · **Kılavuz kaydı:** G-KUT-1 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
@@ -5643,13 +5695,14 @@ Yerleşik işlevle aynı adı taşıyan kullanıcı işlevi (`FUNCTION Left`) AS
 **Güncelleme (2026-10-27, Claude; `bin\uxb_k1022zk.exe`):** CANLIYA İNDİ (19 dosya, hash doğrulamalı; canlı `src` test edilen kopyayla SHA256 aynı). Tam model regresyonu `k1022zk`: 70/70 paket, 4309/4345 kontrol — `k1022z` tabanıyla 68 paket birebir aynı (aynı beş bilinen düşüş: dosya_tutamaci 85/86, turkce_ad 139/140, task_model 166/192, task_sync 105/112, exceptions_cross 19/20), `kv_kapanis` 303→412/412 ve `cli_flags` 41→59/59 (yeni testler), `timer_tanimi` 48/48. Kilit: `s294_ondalikli_for`.
 
 ## S-295 — [G-AKIS-2] `FOR i = 1 TO n` gövdesinde `n` değişirse AST bitişi bir kez hesaplar (BASIC anlamı); MIR ve x64 her turda yeniden … (AST ↔ MIR, x64)
-**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** FARK (öncelik 3/6) · **Etkilenen:** AST ↔ MIR, x64 · **Kılavuz kaydı:** G-AKIS-2 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` (karar 2026-12-29) · **Tür:** FARK (öncelik 3/6) · **Etkilenen:** AST ↔ MIR, x64 · **Kılavuz kaydı:** G-AKIS-2 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 `FOR i = 1 TO n` gövdesinde `n` değişirse AST bitişi bir kez hesaplar (BASIC anlamı); MIR ve x64 her turda yeniden okur
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Bitiş değişkenini döngü içinde değiştirmeyin
 **Hedef:** Motorlar aynı gözlenebilir sonucu verir (İlke 1); doğru davranış, kayıttaki doğru motorun (ya da tasarım belgesinin) gösterdiğidir.
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
 **Güncelleme (2026-10-27, Claude; `bin\uxb_k1022zh.exe`):** Ölçüm (k1022zh): `FOR i = 1 TO n` gövdesinde `n = 1` — AST ve eski AST-x64 bitişi bir kez hesaplar (`1 2 3`, FreeBASIC/BASIC anlamı); MIR, MIR-x64, JS ve WASM her turda yeniden okur (`1`). ÖNERİ: BASIC anlamı (bitiş ve adım döngü girişinde bir kez); MIR indirgemesi bitiş/adımı geçici değişkene alır. Hesaplanan bitişe sahip her FOR'u etkileyen davranış değişikliği olduğundan Mete onayı beklenir.
+**KARAR (Mete 2026-12-29): BASIC anlamı, bitiş bir kez.** **YAPILDI (aday `uxb_claude_a18r`):** dört motor da bitişi her turda yeniden okuyordu (`FOR i = 1 TO n` gövdesi `n = 10` → 10 tur); `mir_lower_stmt.fbs` FOR indirgemesi bitiş ve artım düz değişkense döngü başında anlık kopya alır (`LOAD_VAR`). Test `s295_for_bitis_bir_kez` (3 ve 6, dört motor).
 
 ## S-296 — [G-YORDAM-5] Özyineleme derinliği: AST 100'den az ("call stack limit exceeded"), MIR 50'den az (FreeBASIC "stack overflow"), x64 … (AST, MIR, x64)
 **Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** FARK (öncelik 3/6) · **Etkilenen:** AST, MIR, x64 · **Kılavuz kaydı:** G-YORDAM-5 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
@@ -5708,7 +5761,7 @@ Yalnız okunur `PROPERTY … GET`: AST yazmayı "property SET accessor denied" i
 **Güncelleme (2026-10-27, Claude; `bin\uxb_k1022zp.exe`):** EXIT kısmı da indi: CANLIYA İNDİ (9 dosya, hash doğrulamalı; canlı `src` test edilen kopyayla SHA256 aynı). Tam model regresyonu `k1022zp`: 70/70 paket, 4335/4371 kontrol — `k1022zk` ile 69 paket birebir aynı (aynı beş bilinen düşüş), `kv_kapanis` 412→438/438 (+6 yeni test), `timer_tanimi` 48/48. Kilit: `s300_exit_finally`. FINALLY içinde etiket RETURN/CONTINUE/EXIT için açık ret (MIR ve eski AST-x64).
 
 ## S-301 — [G-HATA-2] Çalışma anı hataları (dizi sınırı, sıfıra bölme, boş nesne) `TRY` ile yalnız AST'de yakalanır; MIR ve x64'te program … (MIR, x64)
-**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** FARK (öncelik 3/6) · **Etkilenen:** MIR, x64 · **Kılavuz kaydı:** G-HATA-2 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` · **Tür:** FARK (öncelik 3/6) · **Etkilenen:** MIR, x64 · **Kılavuz kaydı:** G-HATA-2 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 **İlgili eski kayıtlar:** S-160, S-097 (aynı davranış ailesi; durumları ayrı doğrulanmalı, kopya sayılıp kapatılmamalı)
 Çalışma anı hataları (dizi sınırı, sıfıra bölme, boş nesne) `TRY` ile yalnız AST'de yakalanır; MIR ve x64'te program durur
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Hatayı önceden `IF` ile denetleyin
@@ -5717,6 +5770,12 @@ Yalnız okunur `PROPERTY … GET`: AST yazmayı "property SET accessor denied" i
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
 **Güncelleme (2026-10-27, Claude; `bin\uxb_k1022zn.exe`):** Ölçüm (k1022zl): `TRY` yalnız AST'de çalışma anı hatalarını (dizi sınırı, tamsayı sıfıra bölme, boş nesne) yakalar. MIR, MIR-x64, JS, WASM açık hata verip durur (S-097/S-160 çizgisi: sessiz değil); sessiz olanlar: (1) JS tamsayı `\` ve `MOD` sıfıra `Infinity/NaN` ile sürüyordu — DÜZELTİLDİ (aday `ak3`: `js_stmt_emit.fbs` `UXBJsDivisorGuard`, "division by zero"/"modulo by zero", kilit testler `s301_js_tamsayi_sifira_bolme`, `s301_js_mod_sifir`); (2) eski AST-x64 dizi sınırı dışı erişimde HİÇ denetim yapmıyor (`a(5) = 1` sessizce sürer; MIR-x64 "array index out of bounds A" der) — AÇIK, S-097 alanı. Asıl kayıt (hataların `TRY` ile yakalanması) tasarım gerektirir: öneri, çalışma anı hatalarını istisna bayrağına (`__mir_exc_active`) çevirmek; MIR yorumlayıcıda hata noktalarında bayrak + en yakın TRY hedefine atlama, native'de denetimli kod yolları. Büyük iş; Mete onayıyla ayrı bir tur.
 **Güncelleme (2026-10-27, Claude; `bin\uxb_k1022zp.exe`):** JS kısmı indi (tamsayı `\` ve `MOD` sıfıra bölme JS'te açık hata): CANLIYA İNDİ (9 dosya, hash doğrulamalı; canlı `src` test edilen kopyayla SHA256 aynı). Tam model regresyonu `k1022zp`: 70/70 paket, 4335/4371 kontrol — `k1022zk` ile 69 paket birebir aynı (aynı beş bilinen düşüş), `kv_kapanis` 412→438/438 (+6 yeni test), `timer_tanimi` 48/48. Kilit: `s301_js_tamsayi_sifira_bolme`, `s301_js_mod_sifir`. Kayıt AÇIK: çalışma anı hatalarının `TRY` ile yakalanması (tasarım) ve eski AST-x64 dizi sınırı (S-097).
+**Düzeltme (2026-12-29, Claude, aday `uxb_claude_a20n`, çalışma zamanı `build/runtime/claude_s301`):** Ortak tasarım şöyle. TRY kullanan programda `mir_exc_pass.fbs` (`MIRExcProgramUsesTry`, `MIRExcIsFallible`, `MIRExcMarkRuntimeTrap`), MAIN girişine `__mir_rt_trap = 1` yazar. Hata verebilen her komuttan sonra da (dizi oku/yaz, `\`/MOD, alan oku/yaz, REDIM, CALL) kullanıcı çağrısındaki istisna denetimini koyar. Motorlar hatayı ortak istisna durumuna çevirir (`Kind=RUNTIME`, `Code=1099` (`UXB_EXC_CODE_RUNTIME`, AST ile aynı), `Message`=asıl metin, satır/sütun) ve sonraki komuttan sürer; denetim CATCH/FINALLY'ye ya da çağırana gider. Yakalanmayan hata TRY yokmuş gibi biter (aynı ileti, MIR 13, ötekiler 1). Motor başına:
+- MIR: `UXBMIRInterpTrapRuntimeError` (mir_interp.fbs, iki döngü), durum en dış kapsamda tutulur.
+- JS: komut `try/catch` ile sarılır, `__uxbRtTrap` (js_emitter.fbs). Ayrıca `__mir_exc_info_*` artık program geneli (`UXBJsIsSharedExceptionVar`): önceden rutinde atılan istisnanın Code/Message alanları çağıranın CATCH'inde kayboluyordu.
+- WASM: köprü sarmalayıcısı host hatasını bekleyen hataya yazar (op 69…72), `$uxb_rt_trap_check` bunu alanlara kopyalar; tamsayı bölme payda denetimi yapar.
+- x64: `__uxb_rt_rt_trap_on/arm/raise` (uxb_runtime_task_v2.cpp); `__uxb_rt_runtime_error_exit` kurulu tuzakta geri döner, kod `rt_trap_resume` etiketine atlar (`MIRX64EmitTrapResume`, 6 hata çıkışı); yakalanmayan hata `__uxb_rt_exc_uncaught`'ta eski metinle stderr + rc 1.
+Testler: `tests/kv_kapanis/s301_try_calisma_hatasi` (dizi/bölme/MOD/NOTHING nesne, 4/4) ve `s301_try_hata_alanlari` (Code/Kind/Message, rutinden çağırana, iç FINALLY, TRY dışı hata rc; 4/4).
 
 ## S-302 — [G-HATA-3] `CATCH` içinden yeniden `THROW` edilirse aynı `TRY`'ın `FINALLY` bloğu MIR ve x64'te atlanır (MIR, x64)
 **Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI-DOGRULANDI` · **Tür:** FARK (öncelik 3/6) · **Etkilenen:** MIR, x64 · **Kılavuz kaydı:** G-HATA-3 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
@@ -5730,7 +5789,7 @@ Yalnız okunur `PROPERTY … GET`: AST yazmayı "property SET accessor denied" i
 **Güncelleme (2026-10-27, Claude; `bin\uxb_k1022zk.exe`):** CANLIYA İNDİ (19 dosya, hash doğrulamalı; canlı `src` test edilen kopyayla SHA256 aynı). Tam model regresyonu `k1022zk`: 70/70 paket, 4309/4345 kontrol — `k1022z` tabanıyla 68 paket birebir aynı (aynı beş bilinen düşüş: dosya_tutamaci 85/86, turkce_ad 139/140, task_model 166/192, task_sync 105/112, exceptions_cross 19/20), `kv_kapanis` 303→412/412 ve `cli_flags` 41→59/59 (yeni testler), `timer_tanimi` 48/48. Kilit: `s302_catch_yeniden_throw`.
 
 ## S-303 — [G-DOSYA-1] `INPUT #n, sayiDegiskeni`: AST yalnız tamsayı okur, x64'te sayı değişkenine okuma bozuktur (AST, x64)
-**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** FARK (öncelik 3/6) · **Etkilenen:** AST, x64 · **Kılavuz kaydı:** G-DOSYA-1 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` (2026-12-29, G2, aday a19u) · **Tür:** FARK (öncelik 3/6) · **Etkilenen:** AST, x64 · **Kılavuz kaydı:** G-DOSYA-1 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 **İlgili eski kayıtlar:** S-165 (aynı davranış ailesi; durumları ayrı doğrulanmalı, kopya sayılıp kapatılmamalı)
 `INPUT #n, sayiDegiskeni`: AST yalnız tamsayı okur, x64'te sayı değişkenine okuma bozuktur
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Metin okuyup `VAL` ile çevirin
@@ -5785,29 +5844,33 @@ Kanalsız `CLOSE`: AST kabul eder, MIR "CLOSE channel required" der, x64 derleme
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
 
 ## S-308 — [G-GOREV-8] Görev hatası `JOIN`'de MIR ve x64'te ölümcüldür (program durur); AST'de `TRY` ile yakalanır (MIR, x64)
-**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** FARK (öncelik 3/6) · **Etkilenen:** MIR, x64 · **Kılavuz kaydı:** G-GOREV-8 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` · **Tür:** FARK (öncelik 3/6) · **Etkilenen:** MIR, x64 · **Kılavuz kaydı:** G-GOREV-8 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 **İlgili eski kayıtlar:** S-030 (aynı davranış ailesi; durumları ayrı doğrulanmalı, kopya sayılıp kapatılmamalı)
 Görev hatası `JOIN`'de MIR ve x64'te ölümcüldür (program durur); AST'de `TRY` ile yakalanır
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Görev içinde hata atmayın; `ERRORTEXT` için `WAIT` kullanın
 **Hedef:** Motorlar aynı gözlenebilir sonucu verir (İlke 1); doğru davranış, kayıttaki doğru motorun (ya da tasarım belgesinin) gösterdiğidir.
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
+**Düzeltme (2026-12-29, Claude, S-301 düzeneğiyle):** JOIN/RESULT/TASKGROUP.JOIN bir CALL olduğu için TRY içinde istisna denetimi alır. MIR, JS ve WASM'da bu ek kodsuz çalıştı. x64'te `join_or_result` ve `__uxb_rt_task_group_join` `runtime_fatal` yerine önce `__uxb_rt_rt_trap_raise` deniyor (uxb_runtime_task_v2.cpp). `e.Message` = `gorev hatasi (AD): <metin>`. Test: `tests/kv_kapanis/s308_join_gorev_hatasi_try` (4/4).
 
 ## S-309 — [G-GOREV-9] `ERRORTEXT` metninin tam biçimi motora göre değişir (AST satır ve rutin bilgisi ekler) (AST, MIR, x64)
-**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** FARK (öncelik 3/6) · **Etkilenen:** AST, MIR, x64 · **Kılavuz kaydı:** G-GOREV-9 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` · **Tür:** FARK (öncelik 3/6) · **Etkilenen:** AST, MIR, x64 · **Kılavuz kaydı:** G-GOREV-9 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 `ERRORTEXT` metninin tam biçimi motora göre değişir (AST satır ve rutin bilgisi ekler)
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** İçerik arayın (`INSTR`), tam eşitlik beklemeyin
 **Hedef:** Motorlar aynı gözlenebilir sonucu verir (İlke 1); doğru davranış, kayıttaki doğru motorun (ya da tasarım belgesinin) gösterdiğidir.
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
+**Düzeltme (2026-12-29, Claude):** Görev hata metni (ERRORTEXT, JOIN iletisi, okunmamış görev hatası) dört motorda atılan metnin kendisi; JS/WASM zaten böyleydi. MIR `mir_interp_task.fbs` `MIR: uncaught THROW/ASSERT ` önekini, x64 `uxb_runtime_task_v2.cpp` `native: uncaught THROW ` önekini bırakmıyor. Dondurulmuş AST kendi biçimini (`exec: THROW(1001) …`) korur. Beklentiler: `tests/task_model/expected/task_error_result_raises`, `task_group_join_error` ve `task_unread_error` (`ALL=` + yeni `.rc.txt`, bkz. S-858).
 
 ## S-310 — [G-WASM-11] `ux_wasm_runtime.js` sayıyı yazdırırken `process` tanımlıysa (node) doğrudan standart çıktıya yazar ve … (WASM (node ve tarayıcı))
-**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** FARK (öncelik 3/6) · **Etkilenen:** WASM (node ve tarayıcı) · **Kılavuz kaydı:** G-WASM-11 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` (2026-12-29, G3, aday a20b) · **Tür:** FARK (öncelik 3/6) · **Etkilenen:** WASM (node ve tarayıcı) · **Kılavuz kaydı:** G-WASM-11 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 `ux_wasm_runtime.js` sayıyı yazdırırken `process` tanımlıysa (node) doğrudan standart çıktıya yazar ve `globalThis.ux.print`/`println` yönlendirmesini yok sayar; `process` yoksa (tarayıcı) yönlendirmeyi kullanır. Aynı `.wasm` iki ortamda çıktısını farklı yere verir
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Node'da çıktıyı standart çıktıdan okuyun; tarayıcıda `globalThis.ux = { print, println }` tanımlayın
 **Hedef:** Motorlar aynı gözlenebilir sonucu verir (İlke 1); doğru davranış, kayıttaki doğru motorun (ya da tasarım belgesinin) gösterdiğidir.
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
+
+**G3 düzeltme (2026-12-29, Claude):** Sayı yazımı zaten ortak `write` yolundan geçiyordu (`wasm_runtime_bridge.fbs`); `write`, `CLS` (case 8) ve `LOCATE` (case 9) önce `process.stdout`'a bakıyordu. Artık `globalThis.ux.print` / `cls` / `locate` tanımlıysa onlar kullanılır, tanımlı değilse node standart çıktısı. Böylece aynı `.wasm` iki ortamda çıktısını aynı yere verir. Sınama: `tests/wasm_yonlendirme/s310_yon.js` (kullanımı dosyanın başında) → `YONLENDIRILDI:["a","5","\r\n","2.5","\r\n"]`; yönlendirme yokken eski çıktı değişmedi (regresyon a20b).
 
 ## S-311 — [G-KUT-4] Üçüncü taraf DLL'lere bağımlı kütüphaneler (DuckDB için `duckdb.dll`, SDL3, raylib, curl …) x64 `.exe` içinde ancak … (x64)
 **Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** FARK (öncelik 3/6) · **Etkilenen:** x64 · **Kılavuz kaydı:** G-KUT-4 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
@@ -5972,7 +6035,7 @@ Yanıt dosyası "Desteklenmeyen kaynak dosya uzantisi: .uxcli" ile reddedilir (k
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
 
 ## S-326 — [G-DIL-1] `DIM dizi(SABIT_AD - 1)`: x64 yalnız sayısal sabit sınır kabul eder ("DIM array bounds must be compile-time integer … (x64)
-**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** AÇIK (öncelik 4/6) · **Etkilenen:** x64 · **Kılavuz kaydı:** G-DIL-1 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` (2026-12-29 ölçüm, a19t: dört motorda çalışıyor; kanıt testi eklendi) · **Tür:** AÇIK (öncelik 4/6) · **Etkilenen:** x64 · **Kılavuz kaydı:** G-DIL-1 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 `DIM dizi(SABIT_AD - 1)`: x64 yalnız sayısal sabit sınır kabul eder ("DIM array bounds must be compile-time integer literals"); AST, MIR ve JS kabul eder (sabit ifade katlama yok)
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Sınırı sayısal sabit olarak yazın
 **Hedef:** Özellik tasarıma uygun çalışır; çalışması öngörülmüyorsa nedenini doğru söyleyen bir ret iletisi verilir.
@@ -5981,7 +6044,7 @@ Yanıt dosyası "Desteklenmeyen kaynak dosya uzantisi: .uxcli" ile reddedilir (k
 **Güncelleme (2026-10-15 akşam, Claude, Mete'nin karar mesajı üzerine):** **Genişleyen ölçüm:** MIR-x64'ün sınırı yalnız ifadeyle değildir: `CONST N = 6`, `DIM a(N) AS I32` (düz ad) da derlenmez (`DIM array bounds must be compile-time integer literals … upper='__t3'`); `20261007`, `20261013_1341`, `20261013_2333` ve `20261014_0253` derlemelerinde aynıdır (gerileme değil, süregelen sınır). Eski AST-x64 düz adı kabul eder, ifadeyi etmez. WASM'da aynı dizinin `UBOUND`'u sessizce `0` verir: S-565. Dizi sabitleri (S-551) taşınabilir olsun diye bu sınır ön koşuldur.
 
 ## S-327 — [G-DIL-2] Blok yorum `/' … '/` yok ("statement parse failed near OP('/')") (üç motor)
-**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** AÇIK (öncelik 4/6) · **Etkilenen:** üç motor · **Kılavuz kaydı:** G-DIL-2 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` (2026-12-29, G2) · **Tür:** AÇIK (öncelik 4/6) · **Etkilenen:** üç motor · **Kılavuz kaydı:** G-DIL-2 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 Blok yorum `/' … '/` yok ("statement parse failed near OP('/')")
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Her satırı `'` ile başlatın
 **Hedef:** Özellik tasarıma uygun çalışır; çalışması öngörülmüyorsa nedenini doğru söyleyen bir ret iletisi verilir.
@@ -5989,7 +6052,7 @@ Blok yorum `/' … '/` yok ("statement parse failed near OP('/')")
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
 
 ## S-328 — [G-DIL-3] `? ifade` kısayolu yüzey kaydında vardır ama çözümleyici reddeder ("statement parse failed near OP('?')") (üç motor)
-**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** AÇIK (öncelik 4/6) · **Etkilenen:** üç motor · **Kılavuz kaydı:** G-DIL-3 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` (2026-12-29, G2) · **Tür:** AÇIK (öncelik 4/6) · **Etkilenen:** üç motor · **Kılavuz kaydı:** G-DIL-3 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 `? ifade` kısayolu yüzey kaydında vardır ama çözümleyici reddeder ("statement parse failed near OP('?')")
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** `PRINT` yazın
 **Hedef:** Özellik tasarıma uygun çalışır; çalışması öngörülmüyorsa nedenini doğru söyleyen bir ret iletisi verilir.
@@ -6154,7 +6217,7 @@ Yerel bellek yüzeyi (`VARPTR`, `PTR` bayt aritmetiği) "NATIVE_ONLY_UNSUPPORTED
 **Güncelleme / düzeltme (2026-10-12, Claude/Kılavuz V2):** İlk metin `VARPTR` ve `PTR` bayt aritmetiğinin derlemede reddedildiğini söylüyordu; bu yanlıştı. Gerçek davranış: `NATIVE` sınıflı `PEEK`/`POKE`/`MEMFILL`/`MEMCOPY` (ön ek ya da `AUTO` ile `PTR` kaynaklı) derlemede `NATIVE_ONLY_UNSUPPORTED_ON_JS` ile reddedilir; `VARPTR(x)` ve `SADD(s)` çağrısı ise derlemede reddedilmez, yürütme anında `UXB host binding missing: VARPTR` / `SADD` ile durur; `PTR(sayı) + n` yalnız sayı olarak çalışır. Hedef: dört ret de derlemede ve aynı ortak tanı koduyla verilmelidir (S-409 kararı, S-410).
 
 ## S-344 — [G-WASM-7] WASM ondalık tip modeli: temel F32/F64 kabul edildi; F80/F128 açık
-**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `KISMEN` · **Tür:** AÇIK (öncelik 4/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-WASM-7 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` (2026-12-29, G3, aday a20d) · **Tür:** AÇIK (öncelik 4/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-WASM-7 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 **İlgili eski kayıtlar:** S-150 (aynı davranış ailesi; durumları ayrı doğrulanmalı, kopya sayılıp kapatılmamalı)
 Ondalıklı değer (F32, F64, F80) yoktur; derlemede açıkça reddedilir ("WASM backend does not support floating-point values", S-150)
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Tamsayı kullanın ya da yerel motoru seçin
@@ -6170,9 +6233,10 @@ uygulaması. Ret yerine gerçek pozitif test; F80/F128 ve bütün geniş tip
 sözleşmeleri açık. Bölüm 21.13 ve reports/wasm_types_20261019/SONUC.md son
 ikili ve çalıştırma kapsamını verir. Eski ölçüm ikilisi tarihçedir.
 
+**G3 kapanış (2026-12-29, Claude):** WASM ondalık tip modelinin açık kalan kısmı F80/F128 idi. İkisi f64 taşıyıcıyla çalışır; S-422 düzeltmesinden sonra ikili işlem geniş türü taşıyıcıdan seçer, F80/F128/BIGF/BIGD/BALL karışık işlemlerde kırpılmaz. Testler: `tests/kv_kapanis/s424_f80_f128_aritmetik`, `s422_wasm_bigf_kirpma` (4/4). F64 ötesi duyarlık S-854'te izlenir.
 
 ## S-345 — [G-WASM-8] WASM STRING linear-memory descriptor imalatı kabul edildi; tam metin/ownership yüzeyi açık
-**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `KISMEN` · **Tür:** AÇIK (öncelik 4/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-WASM-8 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` (2026-12-29, G3 ölçümü, aday a20e) · **Tür:** AÇIK (öncelik 4/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-WASM-8 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 Metin (`STRING`) için doğrusal bellek yoktur; derlemede açıkça reddedilir ("WAT string linear-memory lowering is not implemented")
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Metin yazdıran programlar için JS ya da yerel motor
 **Hedef:** Özellik tasarıma uygun çalışır; çalışması öngörülmüyorsa nedenini doğru söyleyen bir ret iletisi verilir.
@@ -6193,6 +6257,7 @@ programı da çalıştı. Tüm metin işlevleri, Unicode code point ortaklığı
 Kaynak runtime/wasm/ux_string_runtime.wat ve ux_value_runtime.js; generated
 FBS'ler uxb_wasm_value_runtime.py --check ile kaynak eşliği zorunludur.
 
+**G3 kapanış (2026-12-29, Claude):** "Tam metin/sahiplik yüzeyi" yoklandı: LEN, UCASE/LCASE, MID/LEFT/RIGHT (sınır dışı dahil), INSTR (başlangıçlı, boş arama), STRING, SPACE, LTRIM/RTRIM, STR, VALI32, karşılaştırma, metin dizisi + REDIM PRESERVE, TYPE dizisi ve CLASS metin alanı, metin döndüren işlev/metot, döngüde 2000 kez büyüyen metin (4000 bayt). Dört motor aynı. Bulunan kusurlar düzeltildi: S-855 (`STR(metin)` adres yazıyordu), S-857 (UCASE/LCASE). Testler: `tests/kv_kapanis/s345_wasm_metin_yuzeyi_1`, `s345_wasm_metin_yuzeyi_2`, `s857_ucase_lcase_ascii` (4/4).
 
 ## S-346 — [G-WASM-9] Geçersiz WAT üreten durumlar (hata derleyicide değil, dış araçta `wat2wasm`'da görünür): `U64` sabiti (`invalid …` (WASM)
 
@@ -6201,7 +6266,7 @@ FBS'ler uxb_wasm_value_runtime.py --check ile kaynak eşliği zorunludur.
 web_baseline/summary.json ve web4/summary.json. Bu kayıt AÇIK kalır;
 reddedilen WAT ya da yanlış sayı çalışan destek sayılmaz.
 
-**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** AÇIK (öncelik 4/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-WASM-9 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` (2026-12-29, G3 ölçümü, aday a20a) · **Tür:** AÇIK (öncelik 4/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-WASM-9 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 **İlgili eski kayıtlar:** S-150, S-085 (aynı davranış ailesi; durumları ayrı doğrulanmalı, kopya sayılıp kapatılmamalı)
 Geçersiz WAT üreten durumlar (hata derleyicide değil, dış araçta `wat2wasm`'da görünür): `U64` sabiti (`invalid literal "18446744073709551615"`), `&B` sabiti (`local.get $_B101`), 32 bite sığmayan `I64` sabiti (`DIM a AS I64 = 3000000000` bile `i32.const 5000000000` yazar) ve `CODEPTR(Fonksiyon)` (`local.get $KARE`)
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** 32 bite sığan tamsayı sabitleri kullanın; WASM için işaretçi ve 64 bit değer kullanmayın
@@ -6209,13 +6274,17 @@ Geçersiz WAT üreten durumlar (hata derleyicide değil, dış araçta `wat2wasm
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
 
+**G3 kapanış (2026-12-29, Claude):** a20a'da `DIM a AS I64 = 5000000000`, U64 en büyük sabiti, `u = u - 1` (U64 0'dan) ve `a * 2` dört motorda aynı ve doğru; WAT geçerli (`wat2wasm` hatasız). Test: `tests/kv_kapanis/s346_wasm_i64_u64_sabit` (4/4). `&B101`, `&HFF`, `&O17` ve 32 bite sığmayan I64 toplama/çarpma da doğru. Son kalem `CODEPTR(KARE)`: WASM `UXB_WASM_CALL_TARGET_UNBOUND` veriyordu, JS çalışma zamanında `pointer values are not available` diyordu. Artık ikisi de derlemede ortak `NATIVE_ONLY_UNSUPPORTED_ON_<hedef>` iletisini verir (`backend_native_surface_scan.fbs`, SADD ile aynı yol; aday a20c). MIR çalışma zamanı reddi (`requires native x64`) değişmedi. Test: `tests/kv_kapanis/s346_codeptr_web_ret` (JS, WASM).
+
 ## S-347 — [G-WASM-10] uXBasic'in ürettiği her WASM modülü, kullanılmasalar bile dört `ux` içe aktarması taşır (`host_call4`, `host_call16`, … (WASM)
-**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** AÇIK (öncelik 4/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-WASM-10 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `KISMEN` (2026-12-29, G3, aday a20d) · **Tür:** AÇIK (öncelik 4/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-WASM-10 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 uXBasic'in ürettiği her WASM modülü, kullanılmasalar bile dört `ux` içe aktarması taşır (`host_call4`, `host_call16`, `print_i32`, `print_f64`). `uxwasmrt` (wasmtime, yalnız çekirdek i32 modülleri) içe aktarması olan modülü `Unsupported WASM import: ux.host_call16` iletisiyle reddeder; yani uXBasic → WASM → `uxwasmrt` dönüşü bugün çalışmaz
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** İçe aktarması olmayan, elle yazılmış WAT modüllerini `uxwasmrt` ile çalıştırın; uXBasic'in WASM çıktısını üretilen `run_wasm.js` ile çalıştırın
 **Hedef:** Özellik tasarıma uygun çalışır; çalışması öngörülmüyorsa nedenini doğru söyleyen bir ret iletisi verilir.
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
+
+**G3 düzeltme (2026-12-29, Claude, KISMEN):** `wasm_emitter.fbs` `UXBWasmPruneUnusedHostImports`, modülün başka bir yerinde adıyla anılmayan her `ux` içe aktarmasını çıkarır. `PRINT "a"; 5 : PRINT 2.5` modülü 22 yerine 4 içe aktarma taşır (`host_call4`, `print_f64`, `string_op`, `print_string`) ve aynı çıktıyı verir. **Kalan:** her modülde bulunan yardımcılar (`$uxb_mem_check` → `host_call4`, metin çalışma zamanı) kendi içe aktarmalarını tutar. Bu yüzden `uxwasmrt` (içe aktarmasız çekirdek modül) uXBasic modüllerini hâlâ reddeder. Tam çözüm iki yoldan biridir: (a) kullanılmayan yardımcı işlevleri de ayıklamak, (b) `uxwasmrt`'ye `ux` sunucu içe aktarmalarını sağlamak (yerel DLL işi). Doğrulama: a20d geniş regresyonu.
 
 ## S-348 — [G-KUT-2] `uxlogic.dll` içinde `uxlogic_prolog_query_ex` dışa aktarılmamıştır, ama sarmalayıcı bu işlevi anar (x64)
 **Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** AÇIK (öncelik 4/6) · **Etkilenen:** x64 · **Kılavuz kaydı:** G-KUT-2 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
@@ -6338,7 +6407,7 @@ Kütüphane tiplerinin sağlayıcısı (RATIONAL, TEXT_VALUE, TEXT_REF …) yaln
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
 
 ## S-362 — [G-DOSYA-4] `LINE INPUT`, `FREEFILE`, `KILL`, `MKDIR`, `NAME`, `DIR`, `WRITE #` yoktur (üç motor)
-**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** EKSİK (öncelik 5/6) · **Etkilenen:** üç motor · **Kılavuz kaydı:** G-DOSYA-4 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` (2026-12-29, G2: KILL/MKDIR/RMDIR/NAME, WRITE [#], LINE INPUT [#], DIR; FREEFILE S-548'de) · **Tür:** EKSİK (öncelik 5/6) · **Etkilenen:** üç motor · **Kılavuz kaydı:** G-DOSYA-4 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 `LINE INPUT`, `FREEFILE`, `KILL`, `MKDIR`, `NAME`, `DIR`, `WRITE #` yoktur
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** `OPEN`, `INPUT #`, `PRINT #`, `CLOSE`, `EOF`, `LOF` ile yetinin
 **Hedef:** Tasarım belgelerindeki özellik uygulanır (kılavuzda ◇ HEDEF olarak anılır); uygulanana dek açık ret.
@@ -6548,7 +6617,7 @@ Aynı sınıfın iki metodunda aynı adlı ama farklı tipli parametre geçerli 
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
 
 ## S-385 — [G-DIL-11] `ERASE dizi` deyimi yoktur ("unknown symbol: erase"); tasarım belgeleri `REDIM`/`ERASE` sonrası eski işaretçinin … (üç motor + JS)
-**Bulundu:** 2026-10-11 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** EKSİK (öncelik 5/6) · **Etkilenen:** üç motor + JS · **Kılavuz kaydı:** G-DIL-11 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-11 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` (2026-12-29, G2; aday a19p: `ERASE a, b` ve var olan `ERASE(a)` tek indirgemede, çok boyutlu dizi açık `UXB_ERASE_TARGET` ile reddedilir) · **Tür:** EKSİK (öncelik 5/6) · **Etkilenen:** üç motor + JS · **Kılavuz kaydı:** G-DIL-11 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 **İlgili eski kayıtlar:** S-094 (aynı davranış ailesi; durumları ayrı doğrulanmalı, kopya sayılıp kapatılmamalı)
 `ERASE dizi` deyimi yoktur ("unknown symbol: erase"); tasarım belgeleri `REDIM`/`ERASE` sonrası eski işaretçinin MemoryRef kaydıyla yakalanmasını öngörür
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Diziyi `REDIM` ile küçültün ya da kapsamdan çıkarın
@@ -6866,6 +6935,8 @@ Bir `METHOD` içinde sınıf alanına yazmak (çıplak ad ya da `THIS.`) JS'te a
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
 
 ## S-415 — [G-TIP-10] `F128` değişkenine ondalık değer atamak MIR ve x64'te kesir kısmını sessizce atar: `a = 1.5: PRINT a` → AST ve JS … (MIR, x64)
+**G1 2026-12-29 (Claude, aday a19b):** **Durum:** `YAPILDI` — `F128 = 1.5` dört motorda `1.5`, `f * 2` = `3`. Test `tests/kv_kapanis/s415_f128_ondalik` (4/4).
+
 **Bulundu:** 2026-10-12 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** MIR, x64 · **Kılavuz kaydı:** G-TIP-10 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 `F128` değişkenine ondalık değer atamak MIR ve x64'te kesir kısmını sessizce atar: `a = 1.5: PRINT a` → AST ve JS `1.5`, MIR ve x64 `1`; `a * 2` → `3` yerine `2`; `a = 2.5` iken `a > 2` MIR ve x64'te yanlış (`kucuk`); `a = 0.1: PRINT a + 0.2` → `0.3` yerine `0.2`. Tamsayı değerlerle sonuç doğrudur. Çıkış kodu 0
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Ondalık hesap için `F64` kullanın; `F128`'i yalnız AST ya da JS'te kullanın
@@ -6875,6 +6946,8 @@ Bir `METHOD` içinde sınıf alanına yazmak (çıplak ad ya da `THIS.`) JS'te a
 **Test bağı (2026-12-17):** tests/anahtar_kapsam/ak_f128_01…10 (a15o MIR: `DIM x AS F128 = 100.5` + `0.5` → `100`; kesirler yuvarlanıyor; AST doğru `101` — hâlâ açık, 2026-12-17)
 
 ## S-416 — [G-TIP-11] `BIGF`, `BIGD` ve `BALL` değişkenleri sıradan sayı atamasıyla kullanılınca: MIR'de çıplak `PRINT a` hiçbir şey yazmaz … (MIR, x64)
+**G1 2026-12-29 (Claude, aday a19b):** **Durum:** `YAPILDI` (MIR, x64, JS) — kök neden iki katmanlı: `src/interpreter/common/interp_extnum_runtime.fbs` `UXBInterpExtNumApplyDeclared` yalnız BIGI'yi genişletiyordu (BIGF/BIGD/BALL'a yazılan sayı yanlış etiketle kalıp boş basılıyordu); `interp_value.fbs` varsayılan değer BIGF/BIGD/BALL için boş METİN'di. İkisi de düzeltildi. Test `tests/kv_kapanis/s416_bigf_bigd_baslatma` (MIR x64 JS). WASM'da `BIGF = 2.5` → `2` (kırpma) — S-422'ye işlendi, G3.
+
 **Bulundu:** 2026-10-12 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** MIR, x64 · **Kılavuz kaydı:** G-TIP-11 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 `BIGF`, `BIGD` ve `BALL` değişkenleri sıradan sayı atamasıyla kullanılınca: MIR'de çıplak `PRINT a` hiçbir şey yazmaz (tamsayı atansa bile; `PRINT a + b` yazar); ondalık atamada MIR değeri yuvarlar (`1.5` → `2`, `a * 2` → `4`), x64 keser (`1`, `a * 2` → `2`). AST ve JS doğru (`1.5`, `3`). Çıkış kodu 0
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Geniş sayıyı `BIGINIT` ile başlatıp AST'de çalıştırın; ondalık hesapta `F64` kullanın
@@ -6892,39 +6965,49 @@ Bir karşılaştırmanın sonucunun tekli eksisi (`-(z = 0)`, `z` değişken) x6
 **Bağımsız doğrulama (2026-10-14, Claude, `bin\uxb_kilavuz_20261014_0253.exe` ile altı yol; `20261007` ile karşılaştırıldı):** `DIM z AS I32 = 0`, `PRINT -(z = 0)` ve `DIM x AS F64 = 2.5`, `PRINT -(x > 1)` AST, MIR, MIR-x64, eski AST-x64 ve JS'te `1` verir (`20261007`: MIR-x64 `-1`, MIR yorumlayıcı ondalıkta `-1`). S-505'in MIR-x64 düzeltmesi (`20261013_2209`, kanonik `I64`) bu kaydı da kapatır; sabit işlenenli biçim (`-(7 > 2)`) zaten dört motorda `1` idi.
 
 ## S-418 — [G-WASM-16] Tamsayı **değişkenlerle** `/` ve `**`: `PRINT a / b` (7 / 2) ve `PRINT a ** b` (7 ** 2) boş satır ve `0` yazar (çıkış … (WASM)
-**Bulundu:** 2026-10-12 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-WASM-16 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-12 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` (2026-12-29, G3 ölçümü, aday a19x) · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-WASM-16 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 Tamsayı **değişkenlerle** `/` ve `**`: `PRINT a / b` (7 / 2) ve `PRINT a ** b` (7 ** 2) boş satır ve `0` yazar (çıkış kodu 0; beklenen `3.5` ve `49`); `I32(a / b)`, `INT(a / b)`, `FIX(a / b)`, `CINT(a / b)` ve `a / b / 2` de boş ya da `0` verir. Sabit işlenenli `7 / 2` ondalık sabit olduğundan derlemede reddedilir (kapalı başarısızlık); değişkenle yazılınca ret yoktur
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Tamsayı bölme için `\` ve `MOD` kullanın; WASM'da ondalıklı bölmeden kaçının
 **Hedef:** Hata sessiz geçmez (İlke 2): ya doğru sonuç ya da anlaşılır açık ret.
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
 
+**G3 kapanış (2026-12-29, Claude):** Kayıttaki belirti a19x adayında yeniden üretilemedi; dört motor (MIR, x64, JS, WASM) aynı ve doğru değeri veriyor. Önceki WASM işleriyle (S-085, S-150, S-344 hattı) düzelmiş, kayıt açık kalmıştı. Kalıcı test: `tests/kv_kapanis/s418_wasm_g3` (4/4).
+
 ## S-419 — [G-WASM-17] `NOT x` ve `~x` bit tersi değil mantıksal değil gibi çalışır: `NOT 0` → `1` (beklenen `-1`), `NOT 7` → `0` (beklenen … (WASM)
-**Bulundu:** 2026-10-12 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-WASM-17 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-12 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` (2026-12-29, G3 ölçümü, aday a19x) · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-WASM-17 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 `NOT x` ve `~x` bit tersi değil mantıksal değil gibi çalışır: `NOT 0` → `1` (beklenen `-1`), `NOT 7` → `0` (beklenen `-8`), `~2` → `0` (beklenen `-3`). `IF NOT x THEN` koşulu doğru kalır, ama değer yazdırılır ya da bit işleminde kullanılırsa yanlıştır
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Bit tersi için `x XOR -1` yazın; WASM'da `NOT`'u yalnız koşulda kullanın
 **Hedef:** Hata sessiz geçmez (İlke 2): ya doğru sonuç ya da anlaşılır açık ret.
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
 
+**G3 kapanış (2026-12-29, Claude):** Kayıttaki belirti a19x adayında yeniden üretilemedi; dört motor (MIR, x64, JS, WASM) aynı ve doğru değeri veriyor. Önceki WASM işleriyle (S-085, S-150, S-344 hattı) düzelmiş, kayıt açık kalmıştı. Kalıcı test: `tests/kv_kapanis/s419_wasm_g3` (4/4).
+
 ## S-420 — [G-WASM-18] Karşılaştırma, `&&` ve `ANDALSO` sonucu doğruysa `1` verir (öbür dört motor `-1`): `PRINT a > b` → `1`; `(a > b) + 5` … (WASM)
-**Bulundu:** 2026-10-12 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-WASM-18 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-12 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` (2026-12-29, G3 ölçümü, aday a19x) · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-WASM-18 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 Karşılaştırma, `&&` ve `ANDALSO` sonucu doğruysa `1` verir (öbür dört motor `-1`): `PRINT a > b` → `1`; `(a > b) + 5` → `6` (beklenen `4`); `PRINT a && b` → `1`. Yanlış sonuç `0` olduğu için `IF` koşullarında fark görünmez
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Karşılaştırma sonucunu yazdırmayın ya da hesapta kullanmayın; `IFF(koşul, 1, 0)` ile açık bir değer üretin
 **Hedef:** Hata sessiz geçmez (İlke 2): ya doğru sonuç ya da anlaşılır açık ret.
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
 
+**G3 kapanış (2026-12-29, Claude):** Kayıttaki belirti a19x adayında yeniden üretilemedi; dört motor (MIR, x64, JS, WASM) aynı ve doğru değeri veriyor. Önceki WASM işleriyle (S-085, S-150, S-344 hattı) düzelmiş, kayıt açık kalmıştı. Kalıcı test: `tests/kv_kapanis/s420_wasm_g3` (4/4).
+
 ## S-421 — [G-WASM-19] `SGN(x)` boş satır ve `0` yazar (beklenen `-1`, `0`, `1`); tanımsız ya da gerçeklenmemiş bir işlev çağrısı (örneğin … (WASM)
-**Bulundu:** 2026-10-12 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-WASM-19 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-12 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` (2026-12-29, G3 ölçümü, aday a19x) · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-WASM-19 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 `SGN(x)` boş satır ve `0` yazar (beklenen `-1`, `0`, `1`); tanımsız ya da gerçeklenmemiş bir işlev çağrısı (örneğin `NOTA(a)`) AST, MIR, x64 ve JS'te açık hatayla durur, WASM'da hata vermeden boş satır ve `0` üretir
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** `SGN` yerine `IFF(x > 0, 1, IFF(x < 0, -1, 0))` yazın; WASM'da yerleşik işlevleri tek tek sınayın
 **Hedef:** Hata sessiz geçmez (İlke 2): ya doğru sonuç ya da anlaşılır açık ret.
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
 
+**G3 kapanış (2026-12-29, Claude):** Kayıttaki belirti a19x adayında yeniden üretilemedi; dört motor (MIR, x64, JS, WASM) aynı ve doğru değeri veriyor. Önceki WASM işleriyle (S-085, S-150, S-344 hattı) düzelmiş, kayıt açık kalmıştı. Kalıcı test: `tests/kv_kapanis/s421_wasm_g3` (4/4).
+
 ## S-422 — [G-WASM-20] `F128`, `BIGINT`, `BIGF`, `BIGD` ve `BALL` değişkenleri WASM'da reddedilmez, `i32` gibi işlenir: `+`, `-`, `*` … (WASM)
-**Bulundu:** 2026-10-12 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-WASM-20 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**G1 notu 2026-12-29 (Claude):** WASM `DIM d AS BIGF = 2.5 : PRINT d` → `2` (sessiz kırpma, MIR/x64/JS `2.5`); `tests/kv_kapanis/s416_bigf_bigd_baslatma` WASM'ı bu yüzden dışarıda bırakır. G3'te ilk iş.
+
+**Bulundu:** 2026-10-12 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` (2026-12-29, G3, aday a19w; tam duyarlık S-854) · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-WASM-20 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 `F128`, `BIGINT`, `BIGF`, `BIGD` ve `BALL` değişkenleri WASM'da reddedilmez, `i32` gibi işlenir: `+`, `-`, `*` tamsayılarda doğru çıkar, `a / b` boş satır ve `0` yazar (beklenen `3.5`); ondalık sabit atanırsa derlemede reddedilir. Ret yalnız `F32`/`F64`/`F80` değişkenleri için vardır; tip köprüsü `F80`, `F128`, `BIGF`, `BIGD` ve `BALL`'ı `F64` ile aynı kümede tutar, oysa tasarım bunları doğrusal bellek nesnesi + tutamaç olarak ister
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Bu tipleri WASM'da kullanmayın
 **Hedef:** Hata sessiz geçmez (İlke 2): ya doğru sonuç ya da anlaşılır açık ret.
@@ -6932,22 +7015,28 @@ Karşılaştırma, `&&` ve `ANDALSO` sonucu doğruysa `1` verir (öbür dört mo
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
 
 ## S-423 — [G-WASM-13] Sanal bellek sınırının (1 MiB) dışına yazmak ya da okumak: AST (çıkış kodu 5), MIR (13), x64 (1) ve JS (1) ayrı da … (WASM)
-**Bulundu:** 2026-10-12 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** FARK (öncelik 3/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-WASM-13 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-12 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` (2026-12-29, G3, aday a19y) · **Tür:** FARK (öncelik 3/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-WASM-13 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 Sanal bellek sınırının (1 MiB) dışına yazmak ya da okumak: AST (çıkış kodu 5), MIR (13), x64 (1) ve JS (1) ayrı da olsa anlamlı bir ileti yazar; WASM ileti vermeden ham `RuntimeError: unreachable` tuzağıyla durur
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Sınırı programda kendiniz denetleyin
 **Hedef:** Motorlar aynı gözlenebilir sonucu verir (İlke 1); doğru davranış, kayıttaki doğru motorun (ya da tasarım belgesinin) gösterdiğidir.
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
 
+**G3 düzeltme (2026-12-29, Claude):** `wat_memory.fbs` `$uxb_mem_check` sınır dışı erişimde, tuzaktan önce her modülde zaten içe aktarılan `host_call4`'ü id 68 ile çağırır. Köprü (`wasm_runtime_bridge.fbs`) bunu JS ile aynı metinle bildirir (`memory range out of bounds: 2000000+1`); çalıştırıcı (`uxb_wasm_backend_strict_adim14.fbs`) `uXBasic runtime error: …` yazar, çıkış kodu 1. Test: `tests/kv_kapanis/s423_wasm_bellek_sinir_hata` (olumsuz, 4/4). MIR/x64 iletileri farklı kalır (MIR `memory store failed`, x64 iki dilli ileti); iletilerin birleştirilmesi ayrı bir iştir.
+
 ## S-424 — [G-TIP-12] `F80` aritmetiği (`+`, `*`, `/` …) yalnız AST'de çalışır; MIR, x64, JS ve WASM'da derlemede "mir: F80 arithmetic not … (MIR, x64, JS, WASM)
-**Bulundu:** 2026-10-12 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** AÇIK (öncelik 4/6) · **Etkilenen:** MIR, x64, JS, WASM · **Kılavuz kaydı:** G-TIP-12 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-12 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` (2026-12-29, G3 ölçümü, aday a20d) · **Tür:** AÇIK (öncelik 4/6) · **Etkilenen:** MIR, x64, JS, WASM · **Kılavuz kaydı:** G-TIP-12 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 `F80` aritmetiği (`+`, `*`, `/` …) yalnız AST'de çalışır; MIR, x64, JS ve WASM'da derlemede "mir: F80 arithmetic not supported" ile reddedilir. Yalnız atama ve yazdırma (`a = 1.5: PRINT a`) AST, MIR, x64 ve JS'te çalışır; WASM her `F80` değişkenini reddeder
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Genişletilmiş duyarlık gerekiyorsa hesabı AST'de çalıştırın; öbür motorlarda `F64` kullanın
 **Hedef:** Özellik tasarıma uygun çalışır; çalışması öngörülmüyorsa nedenini doğru söyleyen bir ret iletisi verilir.
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
 
+**G3 kapanış (2026-12-29, Claude):** a20d'de F80 `+ - * /`, karşılaştırma ve F128 çarpma/bölme MIR, x64, JS ve WASM'da derlenir ve aynı değeri verir (`3.75 3.375 1.5 0.75 2 0`, `1/3 = 0.3333333333333333`). Kayıttaki "mir: F80 arithmetic not …" reddi artık yok. Test: `tests/kv_kapanis/s424_f80_f128_aritmetik` (4/4). F80/F128'in F64'ün ötesindeki duyarlığı ayrı konudur (bkz. S-854).
+
 ## S-425 — [G-ISLEC-3] Tekli `+x` ve `!x` bir **değişken** işlenenle x64, JS ve WASM'da derlenmez ("ADIM25 AST->MIR coverage failed: UNARY: … (x64, JS, WASM)
+**G1 2026-12-29 (Claude, aday a19b):** **Durum:** `YAPILDI` — `+x` ve `!b` değişkenle dört motorda doğru (`3`, `0`). Test `tests/kv_kapanis/s425_tekli_arti_degil` (4/4).
+
 **Bulundu:** 2026-10-12 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** AÇIK (öncelik 4/6) · **Etkilenen:** x64, JS, WASM · **Kılavuz kaydı:** G-ISLEC-3 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 Tekli `+x` ve `!x` bir **değişken** işlenenle x64, JS ve WASM'da derlenmez ("ADIM25 AST->MIR coverage failed: UNARY: FAIL_EXPECTED_OPCODE_NOT_FOUND"); AST ve MIR doğru çalışır (`!a` → `0`, `+a` → `5`). Sabit işlenenle (`!5`, `+5`) ifade derleme zamanında katlandığı için dört motorda da çalışır
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** `!x` yerine mantıksal bağlamda `NOT x` ya da `x = 0` karşılaştırması yazın; `+x` yerine yalnız `x` yazın
@@ -6956,6 +7045,8 @@ Tekli `+x` ve `!x` bir **değişken** işlenenle x64, JS ve WASM'da derlenmez ("
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
 
 ## S-426 — [G-ISLEC-4] Bir karşılaştırmanın sonucunu doğrudan `-`, `*`, `/` ya da `**` işlecinin işleneni yapmak (`(z = 0) * 3`, `3 - (a > …` (tüm motorlar)
+**G1 2026-12-29 (Claude, aday a19b):** **Durum:** `YAPILDI` (tasarım: BOOLEAN sayı değildir) — `(1 < 2) * 3` dört motorda `numeric operands required`; `I32(1 < 2) * 3` = `-3`. Testler `s426_karsilastirma_aritmetik_hata`, `s425_tekli_arti_degil` (4/4).
+
 **Bulundu:** 2026-10-12 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** AÇIK (öncelik 4/6) · **Etkilenen:** tüm motorlar · **Kılavuz kaydı:** G-ISLEC-4 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 Bir karşılaştırmanın sonucunu doğrudan `-`, `*`, `/` ya da `**` işlecinin işleneni yapmak (`(z = 0) * 3`, `3 - (a > b)`) her motorda "semantic-step3: type: numeric operands required" ile reddedilir; oysa `+`, `\`, `MOD`, `AND`, `OR`, `XOR` aynı işleneni kabul eder (`(z = 0) + 3` → `2`). Sonucu önce `I32` değişkene atamak sorunu giderir
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Karşılaştırma sonucunu bir `I32` değişkene atayıp kullanın ya da `IFF(koşul, 1, 0)` yazın
@@ -6964,28 +7055,34 @@ Bir karşılaştırmanın sonucunu doğrudan `-`, `*`, `/` ya da `**` işlecinin
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
 
 ## S-427 — [G-WASM-12] Skaler `BYREF` parametre derlemede reddedilir ("WASM backend does not support BYREF parameter X of ARTIR (WAT … (WASM)
-**Bulundu:** 2026-10-12 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** AÇIK (öncelik 4/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-WASM-12 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-12 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` (2026-12-29, G3 ölçümü, aday a19x) · **Tür:** AÇIK (öncelik 4/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-WASM-12 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 Skaler `BYREF` parametre derlemede reddedilir ("WASM backend does not support BYREF parameter X of ARTIR (WAT parameters are i32 by value)"); tasarım `BYREF`'i doğrusal bellek adresi olarak uygular
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Değeri `FUNCTION` ile döndürün ya da yerel motoru seçin
 **Hedef:** Özellik tasarıma uygun çalışır; çalışması öngörülmüyorsa nedenini doğru söyleyen bir ret iletisi verilir.
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
 
+**G3 kapanış (2026-12-29, Claude):** Kayıttaki belirti a19x adayında yeniden üretilemedi; dört motor (MIR, x64, JS, WASM) aynı ve doğru değeri veriyor. Önceki WASM işleriyle (S-085, S-150, S-344 hattı) düzelmiş, kayıt açık kalmıştı. Kalıcı test: `tests/kv_kapanis/s427_wasm_g3` (4/4).
+
 ## S-428 — [G-WASM-14] 8 baytlık (`Q`) bellek erişimi (`PEEKQ`/`POKEQ`) derlemede reddedilir ("WASM MEMORY_STORE: 8-byte (Q) access is not … (WASM)
-**Bulundu:** 2026-10-12 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** AÇIK (öncelik 4/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-WASM-14 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-12 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` (2026-12-29, G3 ölçümü, aday a19x) · **Tür:** AÇIK (öncelik 4/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-WASM-14 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 8 baytlık (`Q`) bellek erişimi (`PEEKQ`/`POKEQ`) derlemede reddedilir ("WASM MEMORY_STORE: 8-byte (Q) access is not supported (linear-memory helpers are i32-only)"); WASM 64 bit yükleme ve saklama yapabildiğinden eklenebilir
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** 32 bitlik (`D`) erişim kullanın
 **Hedef:** Özellik tasarıma uygun çalışır; çalışması öngörülmüyorsa nedenini doğru söyleyen bir ret iletisi verilir.
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
 
+**G3 kapanış (2026-12-29, Claude):** Kayıttaki belirti a19x adayında yeniden üretilemedi; dört motor (MIR, x64, JS, WASM) aynı ve doğru değeri veriyor. Önceki WASM işleriyle (S-085, S-150, S-344 hattı) düzelmiş, kayıt açık kalmıştı. Kalıcı test: `tests/kv_kapanis/s428_wasm_g3` (4/4).
+
 ## S-429 — [G-WASM-15] `PTR` tipine dönüşüm (`PTR(100)`) "WASM CAST target type is not supported by the i32 model: PTR" ile; `I64(x)`, … (WASM)
-**Bulundu:** 2026-10-12 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** AÇIK (öncelik 4/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-WASM-15 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-12 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` (2026-12-29, G3 ölçümü, aday a19x) · **Tür:** AÇIK (öncelik 4/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-WASM-15 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 `PTR` tipine dönüşüm (`PTR(100)`) "WASM CAST target type is not supported by the i32 model: PTR" ile; `I64(x)`, `U64(x)`, `F32(x)` ve `F64(x)` dönüşümleri de aynı iletiyle derlemede reddedilir. `VARPTR(x)` ise derlenmez ve yanıltıcı biçimde "WAT string linear-memory lowering is not implemented" der (değişken adı metin sanılır)
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Adres ve geniş tip gerektiren işi yerel motorda yapın
 **Hedef:** Özellik tasarıma uygun çalışır; çalışması öngörülmüyorsa nedenini doğru söyleyen bir ret iletisi verilir.
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
+
+**G3 kapanış (2026-12-29, Claude):** Kayıttaki belirti a19x adayında yeniden üretilemedi; dört motor (MIR, x64, JS, WASM) aynı ve doğru değeri veriyor. Önceki WASM işleriyle (S-085, S-150, S-344 hattı) düzelmiş, kayıt açık kalmıştı. Kalıcı test: `tests/kv_kapanis/s429_wasm_g3` (4/4).
 
 ## S-430 — [G-HEDEF-21] Tasarım (20.09 JS/WASM kütüphane tipi arka uçları belgesi, 47 modül taraması): bir modülün hedefe göre farklı … (x64, JS, WASM)
 **Bulundu:** 2026-10-12 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** EKSİK (öncelik 5/6) · **Etkilenen:** x64, JS, WASM · **Kılavuz kaydı:** G-HEDEF-21 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
@@ -7023,7 +7120,7 @@ Tamsayı sıfıra bölme JS'te hata vermez: `5 \ 0` → `inf`, `5 MOD 0` → `na
 **Güncelleme (2026-10-27, Claude; `bin\uxb_k1022zp.exe`):** CANLIYA İNDİ (9 dosya, hash doğrulamalı; canlı `src` test edilen kopyayla SHA256 aynı). Tam model regresyonu `k1022zp`: 70/70 paket, 4335/4371 kontrol — `k1022zk` ile 69 paket birebir aynı (aynı beş bilinen düşüş), `kv_kapanis` 412→438/438 (+6 yeni test), `timer_tanimi` 48/48. `5 \ 0` JS'te `division by zero`, `5 MOD 0` `modulo by zero` ile çıkış 1; kilit testler `s301_js_*` (S-301 ile birlikte).
 
 ## S-434 — [G-DOSYA-5] Olmayan dosyayı `OPEN … FOR INPUT` ile açmak ve olmayan bir klasöre `OPEN … FOR OUTPUT` ile yazmak x64'te hata … (x64 (FARK: AST, MIR))
-**Bulundu:** 2026-10-12 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** x64 (FARK: AST, MIR) · **Kılavuz kaydı:** G-DOSYA-5 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-12 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` (2026-12-29, G2, aday a19t) · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** x64 (FARK: AST, MIR) · **Kılavuz kaydı:** G-DOSYA-5 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 Olmayan dosyayı `OPEN … FOR INPUT` ile açmak ve olmayan bir klasöre `OPEN … FOR OUTPUT` ile yazmak x64'te hata vermez; program devam eder (`EOF(1)` `-1` döner, hiçbir şey yazılmaz). AST FreeBASIC'in ham iletisiyle durur ("Aborting due to runtime error 2 (file not found) at line 262 of …\src\runtime\file_io.fbs", çıkış kodu 2: derleyicinin iç yolunu gösterir), MIR "file open failed: … err=2" ile (13)
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Açtığınız dosyanın varlığını önceden denetleyin; `OPEN` sonrası hata kontrolü için tek güvenilir yol dosyanın varlığını `OPEN`'dan önce sınamaktır
 **Hedef:** Hata sessiz geçmez (İlke 2): ya doğru sonuç ya da anlaşılır açık ret.
@@ -7059,20 +7156,27 @@ Ondalık alan hataları: `f / 0` (F64), `SQR(-1)` ve `LOG(0)` AST ve MIR'de çal
 **Kapanış (2026-12-17, Claude, aday `uxb_claude_a14p`):** kalan parça (`SQR(-1)`, `LOG(0)` AST ve MIR'de çalışma anı hatası; x64/eski AST-x64/JS/WASM IEEE değeri) Mete'nin S-691 IEEE kararı bu işlevlere de uygulanarak kapandı (varsayılan; davranış değişikliği: AST ve MIR'de eskiden duran program artık sürer). Sonuç altı motorda: `SQR(-1)` → `NAN`, `LOG(0)` → `-INF`, `LOG(-1)` → NaN, `EXP(1000)` → `INF`. Kod: koruma satırları kaldırıldı — `runtime/memory_exec.fbs` (AST, `SQR`/`LOG`), `interpreter/mir/mir_interp_builtin.fbs` (`MIR_SQR`/`MIR_LOG`), `runtime/runtime_service_dispatch.fbs` (`RT_MATH_SQRT`/`RT_MATH_LOG`); FreeBASIC `Sqr`/`Log` IEEE değerini kendisi döndürür. `runtime/exec/exec_eval_builtin_categories.fbs` içindeki tamsayıya kırpan eski SQR/LOG yolu ölçüldüğünde kullanılmıyor (AST tamsayı argümanda da `memory_exec` yolunu kullanır, `LOG(9)` = 2.197…); dokunulmadı. Bu sözleşmeyle çelişen `tests/run_floating_point_exec.bas` (`LOG(0)` hata bekliyordu) -INF/NaN bitlerini sınayacak biçimde güncellendi; bu birim test bugünkü kaynaklarla zaten derlenmiyordu → S-792. Test: `tests/kv_kapanis/s553_nan_inf`.
 
 ## S-438 — [G-HATA-7] Aynı çalışma anı hatası için çıkış kodu ve ileti motora göre değişir: AST çıkış 5, MIR 13, x64 1 ya da 2 (bazen ileti … (tüm motorlar)
-**Bulundu:** 2026-10-12 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** FARK (öncelik 3/6) · **Etkilenen:** tüm motorlar · **Kılavuz kaydı:** G-HATA-7 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-12 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` · **Tür:** FARK (öncelik 3/6) · **Etkilenen:** tüm motorlar · **Kılavuz kaydı:** G-HATA-7 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 Aynı çalışma anı hatası için çıkış kodu ve ileti motora göre değişir: AST çıkış 5, MIR 13, x64 1 ya da 2 (bazen ileti yok), JS 0 ya da 1; ortak bir tanı kodu yoktur (Bölüm 12.4, S-409 kararı ve S-410)
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Betikte yalnız çıkış kodunun sıfır olup olmadığına bakın; hata iletisi metnine bağlanmayın
 **Hedef:** Motorlar aynı gözlenebilir sonucu verir (İlke 1); doğru davranış, kayıttaki doğru motorun (ya da tasarım belgesinin) gösterdiğidir.
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
+**Düzeltme / ayrım (2026-12-29, Claude, aday `uxb_claude_a20p`+):**
+- İki katman var. `uxb run` aracının kodları (AST 5, MIR 13) belgelenmiş araç kodlarıdır ve olduğu gibi kalır (kılavuz §1.6: `13` = MIR yorumlayıcı çalışma anı hatası). Programın kendi çıkış kodu ise (x64 EXE, JS/WASM node) çalışma anı hatasında artık her yerde `1` ve iletili.
+- x64'ün iletisiz `2` durumu sıfıra bölmenin sessiz değer döndürmesiydi; S-439 ile kapandı.
+- WASM çalıştırıcısı yakalanmayan hatayı artık JS gibi `uXBasic runtime error: <metin>` diye yazıyor. Önceden `Error: …` ve yığın dökümü yazıyordu (`uxb_wasm_backend_strict_adim14.fbs`).
+- Ortak çekirdek metin (`array index out of bounds`, `division by zero`) dört motorda aynı. Önekler katmana göre değişir (MIR: CLI `ERROR: MIR interpreter basarisiz:`; x64 sınır iletisi dizi adını da ekler).
+- Yakalanan hata TRY içinde dört motorda aynı Code/Kind/Message'ı verir (S-301).
 
 ## S-439 — [G-HATA-9] Tamsayı sıfıra bölmede (`5 \ 0`, `5 MOD 0`) x64 hiçbir ileti yazmadan çıkış kodu 2 ile durur; AST çıkış kodu 5 ve MIR … (x64)
-**Bulundu:** 2026-10-12 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** FARK (öncelik 3/6) · **Etkilenen:** x64 · **Kılavuz kaydı:** G-HATA-9 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-12 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` · **Tür:** FARK (öncelik 3/6) · **Etkilenen:** x64 · **Kılavuz kaydı:** G-HATA-9 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 Tamsayı sıfıra bölmede (`5 \ 0`, `5 MOD 0`) x64 hiçbir ileti yazmadan çıkış kodu 2 ile durur; AST çıkış kodu 5 ve MIR 13 ile anlamlı ileti yazar
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Paydayı önceden denetleyin; çıkış kodunu ileti yerine kullanın
 **Hedef:** Motorlar aynı gözlenebilir sonucu verir (İlke 1); doğru davranış, kayıttaki doğru motorun (ya da tasarım belgesinin) gösterdiğidir.
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
+**Düzeltme (2026-12-29, Claude, S-301 ile birlikte):** Kök neden şuydu: x64'teki ortak `divzero` etiketi, rutinden `rax=2` döndürüyordu. Bu sessiz yanlış bir değerdi; MAIN'de rc 2 olarak görünüyordu. `MIRX64EmitDivZeroGuard` (mir_x64_register_allocator.fbs) artık satır içinde `uXBasic runtime error: division by zero` + rc 1 üretiyor. WASM'da tamsayı `\`/MOD önce paydayı denetler (op 72), makinenin `RuntimeError: divide by zero` iletisi yerine JS ile aynı ileti çıkar. TRY içinde dört motorda yakalanır (s301 testleri).
 
 ## S-440 — [G-YORDAM-6] **Parantezsiz `SUB` çağrısı sessizce hiçbir şey yapmaz:** `Selam`, `Selam "Ayse"`, `Yaz k`, `Artir n` (BYREF) ve … (AST, MIR, x64, JS)
 **Bulundu:** 2026-10-12 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI-DOGRULANDI` · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** AST, MIR, x64, JS · **Kılavuz kaydı:** G-YORDAM-6 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
@@ -7276,6 +7380,8 @@ Derleyicinin bütün iletileri (`INFO`, `ERROR`, tanılar) ve çalıştırılan 
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
 
 ## S-459 — [G-DIL-14] Ondalık sayı ile metin karışık işlemi motorlara göre farklı sonuç verir: `2.5 + "a"` (`F32`/`F64` değişken ya da … (AST, MIR, x64, JS)
+**G1 2026-12-29 (Claude, aday a19b):** **Durum:** `YAPILDI` — ondalık + metin dört motorda derleme hatası. Test `tests/kv_kapanis/s459_ondalik_arti_metin_hata` (4/4).
+
 **Bulundu:** 2026-10-12 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `KISMEN-YAPILDI-DOGRULANDI` · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** AST, MIR, x64, JS · **Kılavuz kaydı:** G-DIL-14 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 Ondalık sayı ile metin karışık işlemi motorlara göre farklı sonuç verir: `2.5 + "a"` (`F32`/`F64` değişken ya da sabit, iki yönde de) AST ve JS'te `2.5a` / `a2.5`, MIR'de iki yönde de `2.5` (metni sessizce yutar), x64'te `140698423672866.5` (işaretçi değerini sayıya ekler; her çalıştırmada başka). `n = "5"` (`I32` ile metin karşılaştırma) AST ve JS'te `0`, MIR'de `-1` verir
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Ondalıkta da dönüşümü açıkça yazın: `STR(f) + "a"` dört motorda `2.5a` verir
@@ -7294,6 +7400,8 @@ import library'yi `bin/libuxb_runtime.dll.a` ile eşitliyor. Güncel koşu
 MIR-x64/AST-x64/JS/WAT toplam **29/29 PASS**. S-459/S-460 kapanmıştır.
 
 ## S-460 — [G-DIL-13] Sayı ile metni karıştıran işlemler x64'te erişim ihlaliyle (`0xC0000005`, çıkış 3221225477) çöker, hiçbir şey yazmaz; … (x64)
+**G1 2026-12-29 (Claude, aday a19b):** **Durum:** `YAPILDI` — karışık sayı/metin artık anlam denetiminde reddedilir; x64 erişim ihlaline ulaşmaz. Test `tests/kv_kapanis/s459_ondalik_arti_metin_hata` (4/4).
+
 **Bulundu:** 2026-10-12 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `KISMEN-YAPILDI-DOGRULANDI` · **Tür:** ÇÖKME (öncelik 2/6) · **Etkilenen:** x64 · **Kılavuz kaydı:** G-DIL-13 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 Sayı ile metni karıştıran işlemler x64'te erişim ihlaliyle (`0xC0000005`, çıkış 3221225477) çöker, hiçbir şey yazmaz; derleme hatasız biter: `5 + "a"`, `n + "a"` (`I32`, `I64`, `U8`), `n + s`, `"a" + n`, `s += 7`, `LEN(n + "a")`, `n = "5"`, `"a" < 5`. AST, MIR ve JS aynı programlarda `5a` / `a5` yazar (G-DIL-8)
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Hiç karıştırmayın: `STR(n) + "a"`, `STR(n) = "5"`, `n = VAL("5")` dört motorda çalışır
@@ -7477,13 +7585,15 @@ Günlük: `exec_eval_support_helpers.fbs(570) error 9: Expected expression, foun
 **Güncelleme (2026-10-14, Claude, `bin\uxb_kilavuz_20261014_0253.exe` ile `bin\uxb_kilavuz_20261007.exe` karşılaştırması; tam model koşusu `tests\run_all_model_tests.ps1`: 46 paket, 1605/1610 kontrol, 6501 sn):** kök nedenin üç ek sonucu AST'de bulundu; üçü de `20261007`'de geçiyordu, `20261013` 12:37'den beri düşüyor, MIR ve MIR-x64 geçiyor: `tests/task_sync/namespace_shared_vars` → **S-539** (NAMESPACE/MODULE dizisine nitelikli erişim: `exec: assign lhs must be ident, indexed array, or field`); `tests/compiler_consolidation/stable_cells_byref_pointer` → **S-540** (1024'ten fazla değişken: `exec: variable storage capacity exceeded (max 1024)`); `tests/language_guards/ffi_empty_string_is_real` → **S-535** (S-145 izi kayıp, AST `segmentation violation`). G belirtisi S-523'te açık. Kapanışın odak kısmı sağlandı ama HEAD'den kaybolan işaretlerin hepsi yeniden doğrulanmadı; durum bu yüzden `KISMEN-YAPILDI-DOGRULANDI`'ya çekildi (kanıt: üç model testi). Kitap Ek K.3'e H, I, J belirtileri olarak işlendi.
 
 ## S-481 — [G-HEDEF-23] Tasarım önerisi (`uXBasic WASM hedefi Metinler için doğrusal bellek mimarisi.md`, 2026-10-13; belge bunun doğrulanmış … (WASM)
-**Bulundu:** 2026-10-13 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** EKSİK (öncelik 5/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-HEDEF-23 · Denenen derleyici: `bin\uxb_kilavuz_20261013.exe`
+**Bulundu:** 2026-10-13 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` (2026-12-29, G3 ölçümü, aday a20e) · **Tür:** EKSİK (öncelik 5/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-HEDEF-23 · Denenen derleyici: `bin\uxb_kilavuz_20261013.exe`
 Tasarım önerisi (`uXBasic WASM hedefi Metinler için doğrusal bellek mimarisi.md`, 2026-10-13; belge bunun doğrulanmış bir uygulama durumu değil öneri olduğunu belirtir): WASM'da metin, WASM'ın kendi doğrusal belleğinde UTF-8 olarak tutulur; değişken 16 baytlık bir tanımlayıcıyla (`ptr`, `byte_len`, `capacity`, `flags`; hepsi `i32`) taşınır; üç metin ömrü vardır (sabit, sahipli dinamik, geçici) ve sahiplik açıktır; ayırma, doğrusal bellek üstünde ayrı bir ayırıcıyla yapılır çünkü `memory.grow` yalnız bütün belleği 64 KiB sayfalarla büyütür; çalışma zamanı işlevleri `UX_STR_ALLOC`, `UX_STR_RESERVE`, `UX_STR_ASSIGN`, `UX_STR_CLONE`, `UX_STR_APPEND`, `UX_STR_SLICE`, `UX_STR_COMPARE`, `UX_STR_RELEASE` ve `UX_STR_UTF8_VALIDATE` olur; metin işlemleri JavaScript'e yönlendirilmez (JS yalnız dış ortam köprüsüdür, aynı modül tarayıcı dışında da çalışır); `VARPTR`, `PEEK`/`POKE`, `MEMCOPY`/`MEMFILL` doğrusal bellek sınırlarına uyar ve dinamik metnin adresinin ne kadar süre geçerli olduğu tanımlanır; dış arayüz için ileride Component Model, WASM64 ise sonraya bırakılır. Bugün: WASM üretici metni hiç indirgemez ("WAT string linear-memory lowering is not implemented", G-WASM-8); MIR'de `MIR_STR_NEW`, `MIR_STR_ASSIGN`, `MIR_STR_CONCAT`, `MIR_STR_LEN`, `MIR_STR_LEFT`, `MIR_STR_RIGHT`, `MIR_STR_MID` ve `MIR_STR_COMPARE` vardır (öneriye karşılık gelir), `BYTELENGTH` ve `RELEASE` karşılığı yoktur; WASM çalışma zamanında metin ayırıcısı ve `UX_STR_*` işlevleri yoktur
 **Güncelleme (2026-11-16, Codex kaynak taraması):** Yukarıdaki “hiç indirgeme/ayırıcı yok” ifadesi 13 Ekim tarihli durumu anlatır; bugünkü kaynak için geçerli değildir. `wasm_string_runtime_generated.fbs` bir WAT metin çalışma zamanı ve monoton arena ayırıcısı üretir; `wasm_typed_instructions.fbs` birleştirme/karşılaştırma ve bazı metin yordamlarını bağlar; `wasm_emitter.fbs` bu çalışma zamanını modüle ekler. Mevcut uygulama byte tabanlıdır ve 16 baytlık tasarım descriptor’ından farklı olarak dört `i32` alan taşır. `BYTELEN`, `CPLEN`, `RELEASE` lowering’i, açık sahiplik ömrü ve bütün motorlarda aynı Unicode davranışı kaynak taramasında bulunmadı. Bu yüzden S-481 hâlâ AÇIK, ancak “hiç yok” değil **KISMEN** durumundadır. Çalıştırılabilir WASM örneği bu turda yeniden derlenip yürütülmedi.
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Metin işleyen programları WASM'a taşımayın; JS ya da yerel motoru seçin
 **Hedef:** Tasarım belgelerindeki özellik uygulanır (kılavuzda ◇ HEDEF olarak anılır); uygulanana dek açık ret.
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
+
+**G3 kapanış (2026-12-29, Claude):** Önerinin özü uygulanmış ve ölçüldü: WASM metinleri doğrusal bellekte 16 baytlık tanımlayıcıyla tutulur (`wasm_string_runtime_generated.fbs`, Codex 19 Ekim ve 16 Kasım). S-345 kapanışındaki yoklamalar dört motorda eşit. Öneri belgesinin Türkçe karakter ve LEN bölümü ayrı kayıttır (S-482; `LEN` bugün dört motorda da bayt sayar, `CPLEN`/`GRAPHEMECOUNT` vardır).
 
 ## S-482 — [G-HEDEF-24] Tasarım önerisi (aynı belge, "Türkçe karakterler ve LEN meselesi"): `LEN` Unicode kod noktası sayar, yeni `BYTELEN` … (AST, MIR, x64, JS, WASM)
 **Bulundu:** 2026-10-13 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** EKSİK (öncelik 5/6) · **Etkilenen:** AST, MIR, x64, JS, WASM · **Kılavuz kaydı:** G-HEDEF-24 · Denenen derleyici: `bin\uxb_kilavuz_20261013.exe`
@@ -7613,7 +7723,7 @@ Politika belgelerinin atıf yaptığı üç Python aracı kaynak ağacında yokt
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
 
 ## S-494 — [G-DOSYA-6] `INPUTF [#]kanal, hedef[, …]` deyimi (dil yüzeyi analizi, 2026-07-02: deyim kaydında vardır, sözcük tablosunda … (AST, MIR, x64, JS)
-**Bulundu:** 2026-10-13 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** EKSİK (öncelik 5/6) · **Etkilenen:** AST, MIR, x64, JS · **Kılavuz kaydı:** G-DOSYA-6 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-13 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` (2026-12-29, G2, aday a19s) · **Tür:** EKSİK (öncelik 5/6) · **Etkilenen:** AST, MIR, x64, JS · **Kılavuz kaydı:** G-DOSYA-6 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 `INPUTF [#]kanal, hedef[, …]` deyimi (dil yüzeyi analizi, 2026-07-02: deyim kaydında vardır, sözcük tablosunda yoktur) çalışmaz: `INPUTF #1, x` bir işlev çağrısı sanılır ve "UXB_CALL_PAREN_REQUIRED: CALL: missing ( after inputf" ile ayrıştırmada reddedilir (20261013 ikilisi; 20261007 ikilisi aynı satırı "PARSER_STMT_FAIL … statement parse failed" ile reddeder). Aynı dosyayı `INPUT #1, s` ile okumak dört motorda çalışır
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Dosyadan okumak için `INPUT #n, değişken` kullanın (metin okuyup `VAL` ile çevirin, G-DOSYA-1)
 **Hedef:** Tasarım belgelerindeki özellik uygulanır (kılavuzda ◇ HEDEF olarak anılır); uygulanana dek açık ret.
@@ -8214,7 +8324,7 @@ Tipli dosya tutamacı yoktur; kanal yalnız sayıdır. Sayıyı bir `I32` deği�
 **Düzeltme (2026-10-17, Claude; `bin\uxb_oop1065.exe`):** `FILE_HANDLE` kaynakta uygulandı. Ayrıştırıcı adı `I32` takma adı olarak kabul eder (`CanonicalTypeNameForParser`) ve yazımı düğümde saklar; `OPEN`/`CLOSE` kanal işleneninin `#` işareti artık `AST_FLAG_FILE_HASH` bayrağıyla saklanır (eskiden atılıyordu). Kural: **`#` varsa numara sizindir, yoksa ve işlenen bir `FILE_HANDLE` ise derleyici seçer.** `OPEN "a" FOR OUTPUT AS f` → `f` ≠ 0 ise `UXB_FILE_HANDLE_IN_USE`, boş kanal yoksa `UXB_FILE_NO_FREE_CHANNEL`, aksi halde `f` = en küçük boş kanal ve `OPEN` `AS f`; `CLOSE f` (`#` yok) → `f` ≠ 0 ise kanalı kapatır ve `f` = 0 yapar (çift kapatma zararsız); `CLOSE #f` ve `OPEN … AS #f` eski anlamıyla kalır. Tutamaç değişken, parametre (`BYREF` dahil), `TYPE` alanı ya da sınıf alanı olabilir (`AS g.dosya`, `CLOSE g.dosya`, sınıf içinde yalın alan adı); `PRINT f` numarayı yazar. Tutamaç dizi öğesiyse (`OPEN … AS h(2)`) `UXB_FILE_HANDLE_TARGET` (birden çok değerlendirme). JS ve WASM'da tip adı tanınır, dosya deyimleri eski açık retle durur (`UXB host binding missing: OPEN` ve WASM metin kapısı; test `fh_js_wasm_acik_ret`). Testler: `tests/dosya_tutamaci` (tasarım belgesi 2.3 örneği `fh_tasarim_ornegi`, `fh_okuma_geri`, `fh_karisik_numara`, `fh_tip_alani`, `fh_sinif_alani`, `fh_parametre_byref`, `fh_baglamlar`, `neg_fh_kullanimda`, `neg_fh_kanal_yok`, `neg_fh_dizi_ogesi`, `neg_fh_kapat_dizi_ogesi`). Yan düzeltmeler: S-621 (MIR rutinler arası kanal), S-622 (AST dosya adı ifadesi). Yan bulgular: S-623 … S-625.
 
 ## S-550 — [G-VERI-14] `DATA`, `READ` ve `RESTORE` deyimleri yoktur: `DATA 10, 20, 30`, `READ a` ve `RESTORE` altı yolda … (DATA, READ, RESTORE (altı yol))
-**Bulundu:** 2026-10-15 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK-TASARIM-KARARI-KAYITLI` · **Tür:** EKSİK (öncelik 5/6) · **Etkilenen:** DATA, READ, RESTORE (altı yol) · **Kılavuz kaydı:** G-VERI-14 · Denenen derleyici: `bin\uxb_kilavuz_20261014_0253.exe (altı yol; soru partisi 2026-10-15)`
+**Bulundu:** 2026-10-15 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` (2026-12-29 ölçüm, a19t: DATA/READ/RESTORE dört motorda çalışıyor; kanıt testi eklendi) · **Tür:** EKSİK (öncelik 5/6) · **Etkilenen:** DATA, READ, RESTORE (altı yol) · **Kılavuz kaydı:** G-VERI-14 · Denenen derleyici: `bin\uxb_kilavuz_20261014_0253.exe (altı yol; soru partisi 2026-10-15)`
 `DATA`, `READ` ve `RESTORE` deyimleri yoktur: `DATA 10, 20, 30`, `READ a` ve `RESTORE` altı yolda `UXB_CALL_PAREN_REQUIRED` ile reddedilir (sözcükler anahtar sözcük sayılmaz, parantezsiz çağrı sanılır); `DATA` değişken adı olarak bile kullanılabilir (`DIM data AS I32 = 5` altı yolda `5`). Mete (2026-10-15) bu deyimlerin eski sözcük çözümleyicide bulunduğunu ve dizilere, `LIST`, `DICT`, `SET`, demet ve veri çerçevesine veri yerleştirmekte kullanıldığını söyledi; bugünkü yüzey kaydında (`dil_yuzeyi.tsv`) ve 239 anahtar sözcüğün listesinde (Ek A) yoktur. Elimdeki eski yama arşivi yalnızca "DATA / READ / RESTORE varsa" notunu taşır (`docs/uxbasic_pck_kitaplar/…/COMPILER_COVERAGE.md`), eski uygulamanın kaynağı bulunamadı
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Başlangıç verisini önce `DIM a(2) AS I32` ile ayırıp tek tek atayın ya da `LISTADD(l, …)`, `DICTSET(d, …)`, `SETADD(s, …)` çağırın
 **Hedef:** Tasarım belgelerindeki özellik uygulanır (kılavuzda ◇ HEDEF olarak anılır); uygulanana dek açık ret.
@@ -10259,14 +10369,18 @@ En küçük program (`xtestx/val_olcum/cdbl_sonsuz.uxb`): `PRINT CDBL("inf")`, `
 **KARAR / UYGULANDI (2026-11-08):** Mete "Evet, hata olsun": `ABS/SIN/COS/TAN/ATN/LOG/EXP/SQR/SQRT/SGN`a metin (STRING/WSTRING) argüman altı motorda aynı derleme hatasıdır: `type: SQR takes a number, not text (the operand must be numeric, Boolean or a pointer); use VAL(text) to read a number from a string`. Ön ölçüm: on adın hepsi ayrılmış anahtar sözcük (DIM/FUNCTION adı olarak parser reddediyor), yani kullanıcı tanımlı bir `LOG(metin)` ya da `abs(i)` metin dizisi yeni kuralla çakışamaz. Kod: `type_builtin_registry.fbs` (on kuralın ilkesi `NUMERIC:1` → yeni `NUMONLY:1`; küçük ortak yardımcı `UXBBuiltinArgPolicyRefusesText` NOTTEXT:1 ve NUMONLY:1'i tek yerde tanır), `type_infer_expr.fbs` (S-738 bloğu yardımcıyı kullanır; ileti fiili ilkeye göre "converts numbers" / "takes a number" — işlevler dönüştürme yapmadığı için), `semantic_step3_gate.fbs` (DIM_BOUNDS istisnası aynı yardımcıyı kullanır). Motor kodu değişmedi. NOT: `SQRT` ayrıştırıcıda `SQR` takma adına yeniden yazıldığı için (`parser_shared.fbs`) `SQRT("9")` iletisinde `SQR` yazar; tasarım gereği. Test: `tests/matematik_metin_reddi` (14 ret: literal, değişken, işlev sonucu, ifade içi, hiç çağrılmayan SUB/FUNCTION, çalışmayan dal, dizi elemanı, STR sonucu, IF koşulu, DIM sınırı, REDIM sınırı + iki anahtar sözcük reddi; 3 olumlu: sayısal on işlev, VAL'lı yazım, SGN'li dizi sınırı) 17 vaka × 6 motor = **102/102**. Aday `claude_s739b` + `build/runtime/codex15`. **Regresyon (2026-11-08 06:42 bitti): TEMİZ** — tüm model paketleri (`tools/claude/uxb_regression.ps1`, 72 paket) **4705/4705**, 72/72 paket temiz (13 938 sn; `kv_kapanis` 649/649, `oop_parity` 780/780, `task_argument_sync` 206/206, `compiler_consolidation` 268/268); ek olarak `donusum_metin_reddi` 90/90, `val_taban_oneki` 18/18, `xtestx/val_olcum` 136/136, `catch_ozel_degisken` 65/65, `xtestx/sgn_float_olcum` 36/36. Codex'in `type_conversion_edges` paketi 22/30 (kalan 8 hücre `width` ve `chr_wrap` = DON-04/DON-08, Codex'in açık kalemleri, önceki ile aynı). Log `build/claude_reports/s739b_pack.log`. Hiçbir şey commit edilmedi.
 
 ## S-740 — Ondalık (F64) değerli DIM sınırı altı motorda farklı: native x64 çalışma hatası/BUILDFAIL, eski AST-x64 hata ya da 0, MIR yuvarlar ↔ AST kesme, JS çalışma hatası
-**Bulundu:** 2026-11-08 (Claude, S-739 testi hazırlanırken) · **Durum:** `ONAYLI-YAPILACAK` · önceden vardı (s738d ve öncesi aynı).
+**Bulundu:** 2026-11-08 (Claude, S-739 testi hazırlanırken) · **Durum:** `YAPILDI` (karar 2026-12-29: derleme hatası) · önceden vardı (s738d ve öncesi aynı).
 Ölçüm (`xtestx/float_dizi_siniri_olcum`, s739b + codex15; beklenen = kesme): `DIM a(n / 2)` n=8: AST/MIR/AST-x64/JS/WASM `4`, **native x64 `array invalid bounds or descriptor`**; `x = 3.7: DIM a(x)`: AST `3`, WASM `3`, **MIR `4`** (yuvarlıyor), **JS `array invalid length`**, **x64 ve AST-x64 `array invalid bounds or descriptor`**; `DIM a(SQR(9))`: AST/MIR/JS/WASM `3`, **x64 çalışma hatası**, **AST-x64 `0`** (yanlış sınır); `DIM b(ABS(-4))`: x64 çalışma hatası, diğerleri `4`; `DIM e(3.0)`: **x64 BUILDFAIL `MIR x64 emitter: unknown operand '3.0'`**, diğerleri `3`. Yani 5 hücre yanlış/çökme (altı yolda 9/30 düşüş).
 **Kök neden:** dizi sınırı ifadesinin tür kontrolü yok (DIM_BOUNDS tür çıkarımından muaf, bkz. S-738 `Step3AstNodeIsRuntimeExpression`); her motor sınırı kendi yolundan tamsayıya çeviriyor (kesme, yuvarlama, hiç çevirmeme).
 **Öneri (Mete'ye soru):** ondalık sınır **kesilerek** kabul edilsin (3.7 → 3, `FIX` gibi): bugün AST/WASM zaten böyle, kılavuz §2.6 "genel değer→tamsayı dönüşümü kesmedir" der, `DIM a(n / 2)` gibi yaygın yazımlar beş motorda çalışıyor ve bozulmaz; düzeltme x64/AST-x64'te `cvttsd2si`, MIR'de kesme, JS'te `Math.trunc`. Alternatif: derleme hatası ("dizi sınırı tamsayı olmalı, CINT/FIX kullanın"): daha katı ama `n / 2` yazan çalışan programlar kırılır.
 **Test planı:** `xtestx/float_dizi_siniri_olcum` (5 vaka, beklenen kesme) karar sonrası `tests/` altına taşınır.
 **Güncelleme (2026-12-17, Claude, karar kayıtları R2 ile eşlendi):** Karar R2'de verildi — D30-07 (`doc/tasarim/UXB_20261201_TASARIM_FINAL_R2/TEMEL_R1/TEMEL_20261130/01_KARAR_SOZLESMESI_D30.md`) ve kısa ilke 0165/D-059. Özü: sonlu ondalık DIM/REDIM sınırı `TRUNC` ile kesilir (`DIM a(3.7)` → üst sınır 3); NaN/INF tanı 6104, aralık 6106. Dizi erişim indeksi için örtük ondalık dönüşüm açılmaz. Bu, kayıttaki önerimdir. Durum `ONAYLI-YAPILACAK`; güncel durum toplu ölçüm sonucunda.
+**KARAR (Mete 2026-12-29): derleme hatası** (önerilen kesme seçilmedi). **YAPILDI (aday `uxb_claude_a18s`):** ondalık türlü dizi sınırı (DIM/REDIM, `lo TO hi` iki ucu) `UXB_DIM_BOUND_FLOAT` derleme hatası (`semantic_step3_gate.fbs` `Step3ValidateExpressionsCore`); tamsayıya `I32(...)`/`FIX(...)`/`CINT(...)` ile açıkça çevrilir. Etki: `DIM a(n / 2)` (`/` ondalık bölme) artık hata, `n \ 2` yazılır. Test `s740_dim_ondalik_sinir_hata` (dört motor).
 
-
+**Düzeltme (2026-12-29, Claude, G2):** `src/parser/lexer/lexer_driver.fbs` LexSource: `/'` … `'/` blok yorumu atlanır (satır numarası ilerler, iç içe değil); kapanmayan blok `UXB_BLOCK_COMMENT_UNTERMINATED` (rc 2). Testler: `tests/kv_kapanis/s327_blok_yorum` + `s327_blok_yorum_kapanmaz_hata` (aday a19d, 4/4 motor).
+**Düzeltme (2026-12-29, Claude, G2):** `lexer_driver.fbs`: deyim başında (satır başı, `:` sonrası, THEN/ELSE sonrası) `?` → `PRINT` anahtar sözcüğü; `?.` ve `??` işleçlerine dokunulmaz. Test: `tests/kv_kapanis/s327_blok_yorum` içindeki `? ...` satırları (a19d, 4/4).
+**Düzeltme (2026-12-29, Claude, G2):** `ERASE a[, b ...]` = `REDIM a(-1[, -1 ...]) AS <öğe tipi>` (ayrıştırıcıda indirgeme, `parser_stmt_decl_dim_redim.fbs` ParseEraseStmt; tip/boyut sayısı en yakın DIM/REDIM'den; dizi olmayan ad `UXB_ERASE_TARGET`). Sıfır uzunluklu REDIM dört motorda açıldı: MIR `interp_heap.fbs` (SetArrayBounds + RedimArrayReplace, sınır `lower-1`), MIR düşürme `mir_lower_array_dim.fbs` (uzunluk 0 izinli; `And`→`AndAlso` sıfıra bölme düzeltmesi), x64 `uxb_runtime_mir.cpp` `__uxb_rt_array_resize` (upper=lower-1 → bırakma yolu, tanımlayıcı 0,0,-1), JS `ux_runtime_core.js` arrayResize (allowEmpty), WASM köprüsü case 85 (`n<0`). ERASE sonrası erişim = sınır hatası (R2 bellek kararı). Sözcük: `erase` deyim başı sözcüğü (`lexer_keyword_table.fbs`). Testler: `tests/kv_kapanis/s385_erase` (4/4), `s385_erase_sonra_erisim_hata` (4/4), `s385_erase_dizi_degil_hata` (4/4); aday a19k, çalışma zamanı `build/runtime/claude_s853`.
+**Düzeltme (2026-12-29, Claude, G2):** `KILL yol`, `MKDIR yol`, `RMDIR yol`, `NAME eski AS yeni` ayrıştırıcıda `IF __UXB_xxx(...) = 0 THEN THROW "UXB_FILE_xxx: ..."` biçimine indirgenir (`parser_stmt_io.fbs` ParseFileSystemStmt): başarısızlık dört motorda AYNI THROW yolundan geçer, TRY/CATCH aynı yakalar. Motor işlevleri yalnız 1/0 döner: MIR `mir_interp_builtin.fbs` (MIR_FS_*), x64 `__uxb_rt_fs_kill/mkdir/rmdir/name` (UTF-8 → DeleteFileW/CreateDirectoryW/RemoveDirectoryW/MoveFileW; NAME hedefin üzerine yazmaz), JS `ux_runtime_core.js` nodeFiles, WASM `ux_value_runtime.js` wasmFileCall 61..64 + köprü. Tip kaydı `type_builtin_registry.fbs` 122..125. Sözcükler yalnız deyim başında anahtar sözcük; `name` vb. değişken/alan adı olarak serbest kalır (`parser_shared.fbs`). FREEFILE daha önce yapılmıştı (S-548/549). Testler: `tests/kv_kapanis/s362_dosya_deyimleri`, `s362_kill_try_yakalar`, `s362_kill_olmayan_hata` (hepsi 4/4, a19k). **Kalan:** `WRITE #`, `LINE INPUT #`, `DIR`.
 ## S-741 — `SGN(ondalık ifade)` yanlış: eski AST-x64'te ifade/VAL, native x64'te F32; ham IEEE bitleri tamsayı işaret yardımcısına gidiyordu
 **Bulundu:** 2026-11-08 (Claude, S-739 testinde `SGN(VAL("-3"))` eski AST-x64'te `1` verince) · **Durum:** `YAPILDI` · önceden vardı (s738d ve öncesi aynı; `SGN(VAL(..))` s738d'de program bağlamına göre şans eseri doğru çıkabiliyordu).
 Ölçüm (`xtestx/sgn_float_olcum`, s738d/s739a): eski AST-x64 `SGN(n - 10)` (n=2.5, doğrusu -1) `1`, `SGN(n * 2)` (doğrusu 1) `-1`, `SGN(VAL("-3"))` `1`; native x64 F32: `SGN(-1.5)`, `SGN(n*2+5)`, `SGN(CSNG(0))` hepsi `1` (doğrusu -1, 1, 0). AST/MIR/JS/WASM doğruydu.
@@ -10656,9 +10770,15 @@ Mete: "catch e kullanılabilir olmalı. e.code e.line e.col e.kind e.message e.n
 **Düzeltme:** `src/semantic/semantic_error_object.fbs` — `SemErrLowerTry` tipsiz `CATCH e` için de alan yeniden yazımını yapar (`SemErrRewriteTree` yeni `allowBare` bağımsız değişkeni); alansız `e` eski anlamıyla 1 kalır (eski testler buna dayanıyor). On üç alan AST ve MIR'de ölçüldü. Test: `tests/kv_kapanis/s805_catch_kisa` — AST, MIR, x64, JS, WASM geçti (a15r).
 
 ## S-806 — `e.Source` AST'de `0`, MIR'de `-9223372036854775808` (hata nesnesi alanı)
-**Bulundu:** 2026-12-17 (Claude, S-805 yoklaması) · **Durum:** `KISMEN` (2026-12-17, Claude, aday `uxb_claude_a15r`)
+**Bulundu:** 2026-12-17 (Claude, S-805 yoklaması) · **Durum:** `YAPILDI` (2026-12-17, Claude, aday `uxb_claude_a15r`)
 `TRY` / `THROW "m"` / `CATCH e AS ERROR` / `PRINT e.Source`: AST `0`, MIR `-9223372036854775808` (I64 en küçük değeri = atanmamış). Alanın anlamı tanımlı değil; tasarım: istisnayı atan kaynak satırının metni (STRING). S-805 ile birlikte dört ürün yolunda tanımlanacak.
 **Düzeltme (kısmi):** metin fırlatılınca `e.Value` artık her motorda `0` (metin `e.ValueText`'te): `src/semantic/mir_lower_catch.fbs` (`MIRCatchEmitThrowInfo`, metin yükte VAL+CAST yerine sabit 0) ve `src/codegen/js/js_stmt_emit.fbs` (ortak istisna değişkenine yazış dönüşümsüz; önce sayı sonra metin fırlatılınca JS/WASM `BigInt(NaN)` ile çöküyordu). `e.Source` artık AST ve MIR'de aynı (boş metin; `-9223372036854775808` çöpü gitti) ama tasarımdaki "kaynak satır metni" değeri henüz yok — KALAN. Test: `tests/kv_kapanis/s806_err_value_metin` beş yolda geçti.
+**Kalan kapandı (2026-12-29, Claude, aday `uxb_claude_a20u`):** Alan tablosuna yeni metin alanı `UXB_EXC_FIELD_SOURCE` (11, `__mir_exc_info_source` / `__ERR_SOURCE`) eklendi. `e.Source` artık `__ERR_ROUTINE` yerine buna bağlı (`semantic_error_object.fbs`; anlam kapısında `semantic_step3_gate.fbs` örtük CATCH değişkeni).
+- THROW ve ASSERT, satırlarının metnini derleme zamanında yazar (`MIRCatchSourceLineText`, mir_lower_catch.fbs).
+- TRY'nin yakaladığı çalışma anı hatasında istisna geçişi, CATCH'e atlamadan önce aynı metni yazar (mir_exc_pass.fbs). Kullanıcı çağrısında yazmaz; o alanı çağrılan rutin doldurur.
+- Metin kırpılır; içindeki çift tırnak `'` olur, çünkü MIR metin sabiti tırnak taşıyamaz. Örnek: `THROW "x"` → `THROW 'x'`.
+- Dondurulmuş AST yorumlayıcısı `__ERR_SOURCE`'u eskisi gibi boş metin yayımlar (`exec_stmt_flow.fbs`). Bu tek satır olmadan AST'de CATCH kırılıyordu.
+- Test: `tests/kv_kapanis/s806_err_source_satir` (4/4).
 
 ## S-807 — `CPLEN` yanlış sayıyor (MIR: `CPLEN("abc")` = 1, `CPLEN("çğü")` = 2), AST yorumlayıcıda yok
 **Bulundu:** 2026-12-17 (Claude, BYTELEN sorusu yoklaması) · **Durum:** `YAPILDI`
@@ -10676,6 +10796,7 @@ Mete: "BIGI büyük tamsayı tipi … bunun bir de BIGINT uzun adı vardı, bunu
 Mete: "operatörlerde iff yerine xnor kullanılacaktı, belgelere yanlışlıkla giren ve eski olan ve bilinçli kullanılmayanları tekrar dile sokmuyoruz." Bugün a15o'da `PRINT 1 IFF 1` → `-1` (işleç olarak kabul ediliyor); `IFF(1 > 0, 10, 20)` → `10` doğru. `NXOR`, `EQV`, `EQA` da `XNOR` eş adı olarak kabul ediliyor (her biri 4 test dosyasında, IFF işleci 9 dosyada).
 **Yapılacak:** işleç konumunda `IFF`, `NXOR`, `EQV`, `EQA` açık derleme hatası ("… kaldırıldı; XNOR kullanın"); `IFF(k, a, b)` işlev olarak kalır. `NXOR`/`EQV`/`EQA` için kaldırma varsayılan uygulamadır (Mete "eski olanları dile sokmuyoruz" dedi); etki: 4'er test dosyası güncellenir.
 **Düzeltme:** `src/parser/parser/parser_expr.fbs` (`ParseLogicalXor`): işleç konumunda `NXOR`/`EQV`/`EQA`/`IFF` → "… islec olarak kaldirildi; XNOR kullanin (S-809)". `IFF(k, a, b)` işlevi çalışır, tembel (ölçüldü). Testler: `tests/anahtar_kapsam/ak_nxor_*`, `ak_eqv_*`, `ak_eqa_*`, `ak_iff_04`.
+**KARAR (Mete 2026-12-29): XNOR ve EQV ikisi de kalır.** EQV = XNOR eş adı (`parser_expr.fbs`); NXOR, EQA ve işleç IFF kaldırılmış kalır. `ak_eqv_01..03` olumluya çevrildi (eski olumsuz beklentiler `build/claude1_old_derlemeler/ak_eqv_olumsuz_beklenti_20261229`), test `s809_eqv_xnor_es_ad` (dört motor).
 
 ## S-810 — Adlandırma kuralı: komut ve yerleşik işlev adlarında `_` yok; önişlemci ve meta adlarında serbest
 **Bulundu:** 2026-12-17 (Mete kararı) · **Durum:** `YAPILDI` (ölçümle doğrulandı, kod değişikliği gerekmedi)
@@ -10690,6 +10811,7 @@ a15o: `DISPOSE(o)` → `UXB_UNDEFINED_ROUTINE: 'DISPOSE'`. Tasarım kaynakları:
 **Bulundu:** 2026-12-17 (Mete kararı) · **Durum:** `ONAYLI-YAPILACAK` (yüzey ayrıntısı Claude önerisidir, Mete onayına sunuldu)
 Mete: "rgb(r,g,b) palette(n,r,g,b) ve terminal ekranına bir piksel basan dot, çizgi çizen line, daire veya elips çizen circle, bir dikdörtgen çizen rec adlı komutlar olmalı; bunların içi dolu/boş seçeneği, çizgi rengi, print ile yazılan yazıların fontunun değiştirileceği font ve sprite için komutlar eklenmeli." a15o: `RGB` tanımsız; diğerleri yok.
 **Önerilen yüzey (S-783: her zaman parantez):** `RGB(r, g, b)` → renk değeri (U32); `PALETTE(n, r, g, b)`; `DOT(x, y, renk)`; `LINE(x1, y1, x2, y2, renk)`; `CIRCLE(x, y, rx, ry, renk, dolu)` (`rx = ry` çember); `REC(x1, y1, x2, y2, renk, dolu)`; `dolu` 0 boş / 1 dolu, kenar rengi `renk`, dolgu için isteğe bağlı 7. argüman; `FONT(ad, boyut)`; `SPRITE(no, dosya)`, `SPRITEPUT(no, x, y)`. Hedefler: Windows konsolunda yarım blok karakter + 24 bit renkli ANSI ile "terminal pikseli" (Windows Terminal), SDL3 penceresi (`uxsdl3` hazır), JS/WASM'da canvas. Kütüphane eki yok, çekirdek komutları.
+**KARAR (Mete 2026-12-29):** ayrı grafik penceresi / SDL3 / raylib değil; **FreeBASIC'in kendi kütüphaneleriyle, çekirdekten, metin ekranında** (terminal ya da programın çalıştığı ortam) çalışan çizim komutları. Dış kütüphane desteği ayrı yoldan zaten var. Kayıttaki yüzey önerisi bu karara göre yeniden yazılacak (karakter hücresi tabanlı DOT/LINE/CIRCLE/REC, RGB/PALETTE terminal renkleri, FONT/SPRITE metin karşılıkları). Durum ONAYLI-YAPILACAK kalır.
 
 ## S-813 — Lambda oku `=>` yerine `==>`
 **Bulundu:** 2026-12-17 (Mete önerisi) · **Durum:** `KISMEN` (2026-12-28: `==>` ve `DIM f = FUNCTION(...) AS T ==> ifade` dört motorda çalışıyor, `=>` → UXB_LAMBDA_ARROW; kalan aşamalar S-843)
@@ -10858,13 +10980,14 @@ R2 kodu H: yetkili sağlayıcı varsa gerçek işlev, yoksa açık ret. Bugün a
 **Açık:** sözcük işleçlerinin (AND/OR/XOR/NAND/NOR/IMP) her zaman mantıksal olması ve `^` sembolünün ayrı bit XOR olması (v5 §8.2) davranış kırar; kullanım envanteri çıkarıldıktan sonra uygulanacak. XNOR→EQV ad değişikliği S-809 kararıyla çeliştiği için Mete'ye sorulacak. ZERO/ONE eşlemesi değiştirilmedi (belge "katma" diyor).
 **Ek (2026-12-28, aday `uxb_claude_a18d`, çalışma zamanı `claude_s841`):** metin `ROL`/`ROR`/`SHL`/`SHR` (v5 §4) YAPILDI. Grafem birimli (`"mete" ROR 1` = `emet`, `ROL 2` = `teme`, `SHL 1` = `"ete "`); kaydırmada boşluk (U+0020) dolgusu; negatif miktar yönü çevirir; miktar ≥ uzunluk = tümü boşluk; ondalık miktar `UXB_TEXT_SHIFT_COUNT` derleme hatası. Kod: `type_infer_expr.fbs` (STRING op tamsayı → STRING), `mir_lower_expr.fbs` (TEXTROL/TEXTROR/TEXTSHL/TEXTSHR çağrısı), ortak çekirdek `uxb_text_len.fbs` `UXBTextGraphemeSplit`/`UXBTextShiftGrapheme` (grafem sayacı da artık bu sınır bulucuyu kullanır), C++ `__uxb_rt_text_shift` + `grapheme_split`, JS/WASM `Intl.Segmenter` (sağlayıcı yoksa `UXB_GRAPHEME_PROVIDER_MISSING`). Testler `tests/kv_kapanis/r2v5_metin_dondur_kaydir`, `r2v5_metin_kaydir_ondalik_hata` (4 motor). LIST ROL/ROR/SHL/SHR de YAPILDI (2026-12-28, aday `uxb_claude_a18g`): `a ROL 2` yeni ve bağımsız bir LIST üretir (`[1,2,3,4,5]` → `3 4 5 1 2`), kaynak değişmez; `b ROL= 1` aynı sahibi paylaşan `a`'yı değiştirmez (v5 örnek tablosu); kaydırmada boşalan yer eleman türünün varsayılanı (sayı 0, metin `""`; D-045, NA dolgusu yok); negatif miktar yön çevirir; ondalık miktar `UXB_LIST_SHIFT_COUNT`. Uygulama tek yerde: `mir_lower_expr.fbs`, mevcut LISTLEN/LISTGET/LISTADD ABI'siyle MIR döngüsü (CHAIN kalıbı); dört motor ayrı çalışma zamanı kodu istemez. TUZAK: WASM LISTGET indeksi I64 etiketliyse metin listesini sayı yolundan okur (`uxb_host_number4`); döngü indeksleri I32. Testler `tests/kv_kapanis/r2v5_liste_dondur_kaydir`, `r2v5_liste_bilesik_rol_bagimsiz`, `r2v5_liste_kaydir_ondalik_hata`. Tensör `ROLL(a,n,axis)`/`SHIFT(a,n,axis,fill)` de YAPILDI (v5 §4 imzaları): `runtime_ext/uxtensor/uxtensor.c` `uxtensor_roll`/`uxtensor_shift` (yeni tensör, şekil ve dtype korunur, pozitif sola, axis -1 son eksen, rank dışı NULL), `libsx/uxtensor/uxtensor.bas` `uxtensor.Roll`/`uxtensor.Shift` (NULL → `UXB_TENSOR_AXIS_RANGE` THROW). `[[1,2,3],[4,5,6]]` eksen 0 → `[[4,5,6],[1,2,3]]`, eksen 1 → `[[2,3,1],[5,6,4]]`. DLL OpenBLAS ile yeniden derlendi, `bin\uxtensor.dll` yenilendi (eski: `build\claude1_old_derlemeler\uxtensor_20260722`); `dist\runtime_ext\uxtensor.dll` eski kaldı. Test `tests/kv_kapanis/r2v5_tensor_roll_shift` (MIR, x64; CALL(DLL) JS/WASM'da yok).
 
+**Test eşlemesi (2026-12-29, Claude):** `tests/anahtar_kapsam`'da kaldırılan işleçlerin 98 eski olumlu testi (`ak_cimp_*`, `ak_nimp_*`, `ak_ncimp_*`, `ak_ida_*`, `ak_idb_*`, `ak_nota_*`, `ak_notb_*`) 05:48'den beri düşüyordu. Artık kaldırma iletisini bekleyen olumsuz testler (`.contains.txt` + `rc ALL=1`). Eski beklentiler `tests/anahtar_kapsam/eski_beklenti_s836/` altında saklanıyor. Aynı paketteki `ak_readonly_02/04` ve `ak_immutable_02/04`, S-819 ile çalışma anından derlemeye taşınan hatayı (rc 11) bekler.
 
 ## S-837 — `LEN(GRAPHEME, s)` kod noktası sayıyordu (R2 D-056/057 sessiz yerine koymayı yasaklar); koleksiyon literal boşlukları
 **Bulundu:** 2026-12-19 (Mete'nin R2 v5 kaynak denetimi §4, §2; Claude ölçtü) · **Durum:** `YAPILDI` (grafem, boş SET, sabit yinelenen anahtar) / `ACIK` (dinamik yinelenen anahtar)
 Ölçüm: `LEN(GRAPHEME, "e"+U+0301)` = 2, 🇹🇷 = 2, 👩‍🔬 = 3 (dört motor, doğrusu 1); WASM `LEN(CODEPOINT)` BMP dışında vekil çiftleri iki sayıyordu; `DIM s AS SET OF I32 = {}` → "cannot convert DICT to SET OF I32"; `{"a":1,"a":2}` sessizce kabul (DICTLEN 1).
 **Düzeltme (aday `uxb_claude_a17i`, çalışma zamanı `build/runtime/claude_s836`):** `tools/unicode/uxb_grafem_tablo_uret.mjs` her kod noktasının grafem sınıfını Node `Intl.Segmenter`'a (Unicode 16.0) sınama dizileriyle sorup tablo üretir (`src/common/uxb_grapheme_table_generated.fbs`, `native/uxb_runtime/uxb_grapheme_table_generated.h`, 1482 aralık) ve kendi UAX #29 kural kopyasını 8 896 531 dizide Segmenter'a karşı denetler (uyuşmaz 0; uyuşmazlıkta yazmaz). Aynı kural `uxb_text_len.fbs UXBTextGraphemeCount` (MIR) ve `__uxb_rt_grapheme_count` (x64) içinde; JS/WASM doğrudan `Intl.Segmenter`, yoksa `UXB_GRAPHEME_PROVIDER_MISSING`. İndirgeme `LEN(GRAPHEME)` → yeni `GRAPHEMECOUNT` (`mir_lower_expr.fbs`). WASM `case 18` CPCOUNT `Array.from` ile. Boş `{}` DIM hedefi SET ise SET (`parser_stmt_decl_dim_redim.fbs`); DICT literalinde aynı sabit metin/sayı anahtarı `UXB_LITERAL_DUPLICATE_KEY` derleme hatası (`parser_expr.fbs`); DIM artık alttaki hata iletisini örtmez. Testler `tests/kv_kapanis/r2v5_grafem_sayisi`, `r2v5_bos_set_hedef`, olumsuz `r2v5_dict_yinelenen_sabit_anahtar`, `r2v5_dict_yinelenen_sayi_anahtar` (4 motor).
 **Dinamik anahtar YAPILDI (aday `uxb_claude_a17k`):** literalde değişken/ifade anahtarı varsa indirgeme (`mir_lower_expr.fbs` DICT_LITERAL) kurulumdan sonra `DICTLEN` = çift sayısı denetler; tutmazsa ASSERT ile aynı yoldan `UXB_LITERAL_DUPLICATE_KEY: DICT literal repeats a key` istisnası (TRY/CATCH ile yakalanır, yakalanmazsa program açık iletiyle durur; dört motor). Test `tests/kv_kapanis/r2v5_dict_yinelenen_dinamik_anahtar`; kv 241/241 (MIR/x64), 0 düşüş.
-**Açık:** `s = {}` atamasında (DIM dışı) hedef SET çözümü yok.
+~~**Açık:** `s = {}` atamasında (DIM dışı) hedef SET çözümü yok.~~ **YAPILDI (2026-12-29, aday `uxb_claude_a18q`):** atama ve RETURN hedefli boş `{}` hedef SET ise boş SET, parantezli seri `(a, b)` hedef LIST/SET ise o koleksiyon (`SemNormalizeCollectionLiteralTargets`, `semantic_value_copy.fbs`; hedef tür bildirimden / işlevin dönüş türünden). Yol üstünde S-848 (LEN), S-849 (PRINT/çağrı) çıktı. Test `tests/kv_kapanis/s837_koleksiyon_atama_hedef` (dört motor). Kapsam dışı: alan hedefi (`r.s = {}`) ve kullanıcı yordamı argümanı ◇ HEDEF.
 
 ## S-838 — Eksi kaydırma miktarı ve genişlik aşımı (R2 v5 §7), dört motor
 **Bulundu:** 2026-12-19 (Claude, R2 v5 uygulaması) · **Durum:** `YAPILDI`
@@ -10883,11 +11006,11 @@ MIR/JS/WASM `1e+20`, x64 `-9.223372036854776e+18` (ROUND ailesinin hepsi: EVEN/A
 
 
 ## S-841 — JS `CHR(n)` 128…255 için UTF-8 baytı değil UTF-16 karakteri üretir; bayt birleştirmesi diğer motorlardan ayrışır
-**Bulundu:** 2026-12-28 (Claude, metin ROL sınamasında) · **Durum:** `KARAR-BEKLIYOR`
+**Bulundu:** 2026-12-28 (Claude, metin ROL sınamasında) · **Durum:** `YAPILDI` (karar 2026-12-29)
 `DIM e AS STRING = "a" + CHR(204) + CHR(129) + "bc" : PRINT LEN(GRAPHEME, e)` → MIR/x64/WASM `4` (CC 81 baytları birlikte U+0301 birleşen vurgu olarak okunur), JS `5` (`String.fromCharCode(204)` = `Ì`, 129 ayrı bir denetim karakteri). Yerel motorlarda metin UTF-8 bayt dizisi, JS'de UTF-16 dizisi olduğu için `CHR` 128…255 farklı anlam taşır.
 **Kök neden:** `ux_runtime_core.js` `CHR` kod birimi üretir; JS metin modeli R2 D-056 (metin UTF-8) ile uzlaştırılmamış.
 **Karar gerekiyor:** `CHR(n)` 128…255 (a) tek bayt mı, (b) U+0080…U+00FF kod noktası mı? Öneri: R2 metni UTF-8 sayar, bu yüzden (b) taşınabilir anlamdır; bayt üretmek BUFFER/BYTEARRAY işidir.
-
+**KARAR (Mete 2026-12-29): kod noktası.** **YAPILDI (aday `uxb_claude_a18s`, çalışma zamanı `build/runtime/claude_s849`):** `CHR(n)` U+n kod noktasının UTF-8 kodlaması (0..127 değişmedi), `ASC(s)` ilk kod noktası (geçersiz UTF-8'de ilk bayt); geçersiz kod noktası (eksi, > U+10FFFF, vekil) `UXB_CHR_RANGE` çalışma hatası (eskiden `& 255` ile sessizce kırpılıyordu). Yerler: `uxb_text_len.fbs` `UXBTextUtf8Encode` + MIR `mir_interp_builtin.fbs`; x64 `uxb_runtime_mir.cpp` `__uxb_rt_chr/asc` ve `mir_x64_builtins.fbs` sabit ASC katlaması; JS `ux_runtime_core.js` (`fromCodePoint`/`codePointAt`, boş ASC hata); WASM `ux_string_runtime.wat` 4/5 dalları kaldırıldı → host `ux_value_runtime.js`; tarayıcı `ux_runtime.js`. LEN bayt saymaya devam eder (D30-11). Testler `s841_chr_kod_noktasi`, `s841_chr_aralik_hata` (dört motor).
 
 ## S-842 — `CHAIN` tipli listeleri (`LIST OF STRING`, `LIST OF I32`) reddediyor
 **Bulundu:** 2026-12-28 (Claude, LIST ROL sınamasında) · **Durum:** `YAPILDI` (aday `uxb_claude_a18h`)
@@ -10920,6 +11043,23 @@ Testler: `tests/kv_kapanis/s843_lambda_byval` (dört motor), olumsuz `s843_lambd
 `DIM x AS Tp` / `x.f0 = 4` / `DIM e AS Tp = x` / `PRINT e.f0` → MIR ve x64 `0` (sessiz yanlış); `DIM e AS Tp = w.f1` (iç içe kayıt alanı) MIR/JS `0 0`, x64 `unknown operand 'W.F1'`, WASM `undefined local variable $W_F1`. Atama biçimi (`e = x`, `e = w.f1`) doğruydu; yalnız kayıt döndüren işlev çağrısı DIM ilk değerinde doğruydu (S-227 özel yolu).
 **Kök neden:** butun-kayit kopyası (S-227b, `semantic_value_copy.fbs`) atama deyimlerini alan alan açar; DIM ilk değeri bu yoldan geçmiyordu.
 **Düzeltme:** yeni `SemNormalizeRecordDimInits` (`semantic_value_copy.fbs`, dizi/kayıt kopya geçitlerinden önce): kayıt türlü, sınırsız DIM'in ilk değeri DIM deyiminden hemen sonra gelen atamaya açılır; STATIC DIM'e ve kayıt döndüren işlev çağrısına dokunulmaz. Test `tests/kv_kapanis/s846_kayit_dim_ilk_deger` (dört motor).
+## S-847 — AND/OR/XOR sözcükleri tamsayıda bit işlemi yapıyordu; R2 v5 bunları mantıksal yaptı (dört motor)
+**Bulundu:** 2026-12-29 (Claude, R2 v5 madde 6 "sözcük işleçleri") · **Durum:** `YAPILDI` · aday `uxb_claude_a18p`.
+v5 karar tablosu (satır 56): "sözcükler her zaman doğruluk değeri üretir", bit maskesi `&` `|` `^` simgeleriyle; madde 6: eski maskeler toplu metin değişikliğiyle taşınmaz, kullanım envanteri + tanı. Önce `PRINT 6 AND 3` → 2 (bit), şimdi derleme hatası.
+**Ek kusur:** ayrıştırıcı `^` simgesini AST'ye `XOR` adıyla yazıyordu (`parser_expr.fbs` ParseBitwiseXor); simge ile sözcük ayırt edilemiyordu. Düğüm artık `^` taşır; MIR `^`→XOR eşlemesi zaten vardı (`mir.fbs`, `mir_lowering_contract.fbs`), arka uçlar değişmedi.
+**Düzeltme:** `type_infer_expr.fbs`: AND/OR/XOR için iki işlen BOOLEAN ise BOOLEAN; aksi halde `UXB_WORDOP_INTEGER: AND is logical and needs BOOLEAN operands (got T1, T2); write & for a bit mask, or compare (x <> 0)`. Sınıf MAGIC AND/OR/XOR aşırı yüklemesi önce denenir (değişmedi). Logic16 adları (NAND, NOR, XNOR, IMP) tamsayıda bit anlamını korur; NOT zaten mantıksaldı (a17i). Bileşik `&=`, `|=`, `^=` bit kalır.
+**Envanter (tests, examples, docs, xtestx; 9 554 .uxb):** 18 dosya etkilendi, hepsi tek tek elle çevrildi: maskeler simgeye (`ak_imp/nand/nor/xnor_14`, `s497_field_bitwise_assignment`, `s527_yerel_sifirlama`, `s533_islev_sag_islenen`, `uxraylib_image_smoke` 8 yer, kitap `bit_sayma`, `renk_paketleme`, `02_paket_bayraklari`, `magic_all_surface_contract` gövdeleri); I32 bayrakla mantık yazan `project_03_su_kalite` (iki kopya) + `26_3` BOOLEAN'a; `secim_kisa_devre` AND/OR satırları BOOLEAN işlenene; `mantik.uxb` ve `UXBASIC_PROGRAMLAMA_KURALLARI.md` işleç örneği yeni anlama göre yeniden yazıldı (dört motorda doğrulandı); `aritmetik.uxb` yalnız `^` ayrıştırıcı kusurundan etkileniyordu. Eski kitap/arşiv `.md` kopyaları (38 dosya, `docs/uxb_pck_book`, `uxbasic_pck_kitaplar`…) değiştirilmedi. Envanter: `reports/wordop_envanter_20261229.json`.
+**Önceden kalan, ilgisiz:** `xtestx/oop_contract/magic_all_surface_contract` satır 33 `F64→I32` hatası a18i'de de var.
+Testler: `tests/kv_kapanis/r2v5_sozcuk_islec_mantiksal` (dört motor), olumsuz `r2v5_sozcuk_islec_and/or/xor_tamsayi_hata`.
+## S-848 — LEN(koleksiyon): MIR çalışma anında "LEN expects an array value", JS sessizce yanlış sayı
+**Bulundu:** 2026-12-29 (Claude, S-837 atama işi) · **Durum:** `YAPILDI` · aday `uxb_claude_a18q`; önce a18p'de de vardı.
+`DIM s AS SET OF I32 = {1, 2}` / `PRINT LEN(s)` → MIR hata, JS `2` (koleksiyon değişince de 2), x64/WASM farklı. Koleksiyonların kendi uzunluk yerleşikleri vardı (`LISTLEN`, `SETLEN`, `DICTLEN`), LEN onlara bağlı değildi.
+**Düzeltme:** `semantic_value_copy.fbs` `SemNormalizeCollectionLiteralTargets`: tek argümanı LIST/SET/DICT değişkeni olan `LEN(x)` → türün uzunluk yerleşiği; dört motor aynı yoldan. Kapsam: argüman düz değişken; koleksiyon döndüren ifade argümanı (`LEN(F())`) ◇ HEDEF. Test `tests/kv_kapanis/s837_koleksiyon_atama_hedef` (dört motor).
+
+## S-849 — Koleksiyonu PRINT etmek ve `l(1)` çağrısı motora göre farklı çöp / farklı hata veriyordu
+**Bulundu:** 2026-12-29 (Claude, S-837 atama işi) · **Durum:** `KISMEN` (açık derleme hatası YAPILDI; içerik basan PRINT ◇ HEDEF) · aday `uxb_claude_a18q`.
+`DIM l AS LIST OF I32 = [4, 5]` / `PRINT l` → MIR `ARRAY#0`, x64 `1`, JS `c1`, WASM `1` (iç tutamaç). `PRINT l[1]` aslında `PRINT l` + `[1]` olarak ayrışıp aynı çöpü basıyordu. `PRINT l(1)` → MIR `RT_LIBRARY_CALL` çalışma hatası, x64 `CALL target 'L'`, JS `host binding missing: L`, WASM `CALL_TARGET_UNBOUND` (S-329 tanımsız yordam kapısı değişkeni yordam saymıyordu).
+**Düzeltme:** aynı geçitte iki derleme hatası: `UXB_PRINT_COLLECTION` (öğeleri FOR EACH / LISTGET / SETHAS / DICTGET ile bas) ve `UXB_COLLECTION_CALL` (LIST için `LISTGET(l, i)` 0 tabanlı, DICT için `DICTGET`, SET için `SETHAS`). Tasarımda LIST için köşeli/yuvarlak parantezli öğe erişimi sözdizimi tanımlı değil (D-063 yalnız "0 tabanlı"); tanımlanırsa bu hata o sözdizimine dönüşür. Testler: `s849_print_koleksiyon_hata`, `s849_koleksiyon_cagri_hata` (dört motor).
 ## S-776 — PRINT'in ham bayt çıktısı motorlar arasında farklı: MIR satır sonu LF, native x64 gömülü LF'yi CRLF'ye ve CRLF'yi CR CR LF'ye çeviriyor
 **Bulundu:** 2026-12-12 (Claude, uxlogic Prolog çıktısında yalnız native'de fazladan boş satır) · **Durum:** `YAPILDI` (2026-12-12, aday `uxb_claude_a12u`; düzeltme satırı aşağıda) · Önceden de vardı (a12r; testler `\r`'yi atarak karşılaştırdığı için görünmüyordu).
 Yeniden üretim: `PRINT "a" + CHR(13) + CHR(10) + "b"` ve `PRINT "c" + CHR(10) + "d"`, stdout bayt olarak okundu: AST `61 0D 0A 62 0D 0A 63 0A 64 0D 0A` · MIR `61 0D 0A 62 0A 63 0A 64 0A` · native x64 `61 0D 0D 0A 62 0D 0A 63 0D 0A 64 0D 0A`. Ekranda üçü aynı görünür; çıktı dosyaya/borunun öbür ucundaki programa gidince farklıdır (ör. `uxb run p.uxb > out.txt` ile native EXE'nin çıktısı bayt bayt farklı).
@@ -11661,3 +11801,84 @@ Ek ölçüm: OPTION/RESULT generic parser DIM/FUNCTION semantic taşıyıcısın
 CLASS field/property layout registration hâlâ `unknown type: OPTION` veriyor. Bu
 başarısızlık gizlenmedi; CLASS/TYPE layout registry entegrasyonu ayrı açık iş olarak
 korundu.
+
+## S-850 — `LEFT$("abc", 2)` gibi `$` ekli ad anlaşılmaz iletiyle reddediliyor (dört motor)
+**Bulundu:** 2026-12-29 (Claude, G0 bayat kayıt denetimi) · **Durum:** `YAPILDI` (2026-12-29, aday a18u)
+Ölçüm düzeltmesi: `leftabc` iletisi derleyiciden değil ölçüm betiğinden geldi (PowerShell çift tırnak içinde `$(...)` alt ifadesini açtı, dosyaya `PRINT LEFTabc 2` yazıldı). Gerçek ileti: `LEX_UNKNOWN_CHAR unknown character: $` — doğru ama yol göstermiyor; beklenen: `UXB_TYPE_SUFFIX: $ eki kullanılmaz; LEFT(...) yazın`.
+**Kök neden:** `src/parser/lexer/lexer_readers.fbs` bilinmeyen karakter dalı önceki sözcüğe bakmıyordu.
+**Düzeltme:** aynı dalda, ad ardından gelen `$ % # ! &` için `UXB_TYPE_SUFFIX: type suffix $ is not allowed (LEFT$); write LEFT without the suffix, e.g. LEFT(...)`. Test `tests/kv_kapanis/s850_tip_eki_ileti_hata` (4/4, rc 2 = sözcük çözümleyici hatası kuralı).
+**Ders:** ölçüm programlarını PowerShell çift tırnağıyla yazma; tek tırnak ya da dosya kullan.
+
+## S-851 — Varsayılan değerli parametre (`d AS I32 = 4`) `uxb ast` fiilinde AST sözleşme hatası veriyor
+**Bulundu:** 2026-12-29 (Claude, G1 argüman tipi çalışması) · **Durum:** `YAPILDI` (aday a18x)
+`SUB T(c AS I32, d AS I32 = 4)` → `uxb ast`: `AST sozlesme denetimi basarisiz: ROLE_LIST node must not use left/right: #7:PARAM_DEFAULT` (çıkış 17). `run` doğru çalışıyordu (`5`, `3`); yalnız AST dökümü/sözleşme kapısı düşüyordu.
+**Kök neden:** `PARAM_DEFAULT` ifadesini belgeli biçimde `.left`'te tutar (`semantic_param_defaults.fbs`), ama `src/parser/ast_contract_gate_adim04.fbs` bu düğümü eski left/right izinli listesinde bilmiyordu.
+**Düzeltme:** `PARAM_DEFAULT` izinli listeye eklendi (uyarı, hata değil). Test: `tests/kv_kapanis/g1_arg_tip_izinli` varsayılan parametreyi dört motorda koşar; `uxb ast` elle doğrulandı (20 düğüm).
+
+## S-852 — Olumsuz test paketlerinde `.rc.txt` eksik: matris koşusu doğru hata veren 42 programı "çıkış kodu 0 beklendi" diye düşürüyordu (oop_parity, claude_kayit, declare_siki, iterators)
+**Bulundu:** 2026-12-29 (Claude, G2 regresyon karşılaştırması, aday a19b) · **Durum:** `YAPILDI` · Önceki 02:29 raporları `program` türüydü (matris değil), bu yüzden fark görünmemişti.
+Belirti: `tests/declare_siki/neg_declare_tanimsiz` dört motorda doğru iletiyi (`UXB_DECLARE_MISSING_DEFINITION`) rc 1 ile veriyor; beklenti yalnız `.contains.txt` olduğu için `uxb_test_arayuzu.py matris` rc 0 bekleyip düşürüyordu.
+**Kök neden:** paketler `.contains.txt` ile yazılmış, çıkış kodu beklentisi (`.rc.txt`) eklenmemiş; eski koşucu rc'ye bakmıyordu.
+**Düzeltme:** yalnız ölçülen TÜM motorlarda hem beklenen metni içeren hem rc≠0 olan programlar için motor başına ölçülen rc ile `.rc.txt` yazıldı (42 dosya; motorlar arası fark gösteren program yok; metin denetimi aynen duruyor, test gevşetilmedi). Gerçek kusurlar ayrı izlenir: iterators WASM `array_each_float`, `set_return_snapshot`, `set_throw_snapshot` (G3), typed_task_routines `10_print_module_call_items`.
+
+**S-362 ek (2026-12-29, aday a19p):** `WRITE [#k,] a, b ...` ayrıştırıcıda PRINT'e iner (öğeler arasında "," metni, öğe rolü `WRITE_ITEM`); MIR indirgemesi tür geçişinden sonra metin öğesini `CHR(34)` öğeleriyle tırnaklar (`mir_lower_stmt.fbs` `MIRWriteItemIsText`/`MIRWriteQuoteValue`, iki PRINT döngüsü + `mir_lower_stmt_core_split.fbs`). İlk deneme AST'de `+` düğümü kuruyordu: web arka uçları türünü bilmediği için JS `NaN→BigInt`, WASM "text operator requires two strings" verdi; ayrı yazdırma öğesi bu yüzden seçildi. `LINE INPUT [#k,] v` = `INPUT` yolu (`ParseLineInputStmt`). `write`/`line` deyim başı dışında değişken adı olarak kalır; tek başına `WRITE` boş satır yazar. Testler: `tests/kv_kapanis/s362_write_line_input`, `s362_write_konsol` (4/4). Dondurulmuş AST motorları tırnak koymaz (kapsam dışı).
+
+## S-853 — WASM: `FOR EACH` F64 dizi öğesi tam sayıya kesiliyor; SET'in döndürülen/atılan anlık görüntüsü metin tutamağını sayı sanıyor
+**Bulundu:** 2026-12-29 (Claude, G2 regresyonu, `tests/iterators` WASM) · **Durum:** `YAPILDI` (aday a19l/a19p) · Önceden de vardı (a19b'de aynı üç düşüş).
+Yeniden üretim: `tests/iterators/array_each_float` (WASM `1` yerine `1.5`), `set_return_snapshot`, `set_throw_snapshot` (WASM'da metin üyesi sayı olarak basılıyordu).
+**Kök neden:** (1) `wasm_runtime_bridge.fbs` case 141 (ITER_NEXT) değeri her zaman `|0` ile döndürüyordu; (2) `iterator_lowering.fbs` SET anlık görüntüsündeki iki `SETMEMBERAT` çağrısına `STRING` meta verisi konmamıştı, WASM bunu I32 diye taşıdı.
+**Düzeltme:** case 141 kesirli ve I32 aralığındaki sayıyı olduğu gibi verir, tam sayılar `|0` ile kalır (ilk sürümdeki koşulsuz `Number(v)` `type_array_each_probe`'da "float unrepresentable in integer range" verdi, bu yüzden aralık koşulu); `iterator_lowering.fbs` iki çağrıdan sonra `MIRSetLastInstructionMetadata ... "STRING"`. Testler: `tests/iterators` (WASM 16/16 beklentili program, a19l).
+
+**S-670 ek (2026-12-29 09:55, Claude):** GERİLEME — Codex'in G7 S-274/S-275 önişlemci değişikliğinden (preprocess_engine.fbs 09:36) sonra `tests/kv_kapanis/s670_dongu_kontrol_if_icinde` dört motorda `PREPROCESSOR_IF_WITHOUT_ENDIF` (rc 2) veriyor; a19k'da geçiyordu. G7 Codex'in alanı: `ai_koordinasyon/CLAUDE_TO_CODEX_20261229_G7_S670.md` ile iletildi, düzeltme Codex'te.
+
+**S-362 ek 2 (2026-12-29, aday a19r):** `DIR(desen)` ilk eşleşen düz dosya adını (klasör değil, yol kısmı yok), `DIR()` sonrakini, bitince `""` verir. MIR indirgemesi kullanıcı çağrısını `__UXB_DIR_FIRST(desen)` / `__UXB_DIR_NEXT()` yapar (kullanıcının kendi `DIR` yordamı varsa dokunmaz; `MIRHasRoutineNamed`); metin olmayan desen ortak derleme hatası (`DIR takes the file pattern as text ... not I32`, rc 11). Motorlar: MIR `mir_interp_builtin.fbs` `MIRDirFirst/Next` (FreeBASIC `Dir`, &h21), yerel `__uxb_rt_fs_dir_first/next` (FindFirstFileW, gizli/sistem atlanır), JS `ux_runtime_core.js`, WASM host id 65/66. Sıra her motorda ASCII büyük/küçük harf katlamalı alfabetik (işletim sistemi sırasına bırakılmadı). `*.*` = `*`. Bilinen fark: JS/WASM gizli dosya özniteliğini okumaz (Windows'ta gizli dosyalar JS/WASM listesinde görünür). Testler: `tests/kv_kapanis/s362_dir`, `s362_dir_metin_degil_hata` (4/4).
+
+**S-494 düzeltme (2026-12-29, aday a19s):** `ParseInputfStmt` ve `INPUTF_STMT` zaten vardı; eksik halkalar: sözcük tablosu `inputf`'i tanımıyordu (çağrı sanılıyordu) ve MIR indirgemesi `INPUTF_STMT`'i karşılamıyordu. `lexer_keyword_table.fbs` (deyim başında, ardından `( = . , )` gelmiyorsa), `parser_shared.fbs` ayrılmış ad muafiyeti, `mir_lower_stmt.fbs` + `mir_lower_stmt_core_split.fbs` `Case "INPUT_FILE_STMT", "INPUTF_STMT"`. `#` isteğe bağlı. Test: `tests/kv_kapanis/s494_inputf` (4/4; `inputf` değişken adı olarak da kalır).
+
+**S-434 düzeltme (2026-12-29, aday a19t):** Ölçüm: TRY, başarısız OPEN'ı hiçbir motorda yakalayamıyordu (MIR rc 13 "file open failed", x64 `OPEN failed (bad channel or I/O error)` + çıkış, JS `UXB_FILE_OPEN: …: ENOENT`, WASM ham Node yığını). **Kök neden:** her motor OPEN hatasında programı kendi yolundan bitiriyordu; THROW yolu kullanılmıyordu. **Düzeltme:** ayrıştırıcı `OPEN …` deyimini `BLOCK(SEQ) { OPEN … ; IF LEN(__UXB_OPEN_ERROR()) > 0 THEN THROW __UXB_OPEN_ERROR() }` yapar (`parser_stmt_io.fbs` `ParseOpenStmtChecked`); `SemanticAnalyze`'ın ilk adımı `SemSpliceSeqBlocks` bloğu üst listeye açar. Motorlar başarısız OPEN'da durmaz, iletiyi saklar: MIR `gUxbMirOpenError`, yerel `tl_fileOpenError` + `__uxb_rt_file_open_error`, JS `this.openError`, WASM host id 67; x64 kod üretimindeki çıkış bloğu kaldırıldı. Ortak ileti: `UXB_FILE_OPEN: could not open <yol> (missing, no access, or the folder does not exist)`, kanal dışı `UXB_FILE_OPEN: channel must be in 1..255, not N`. Testler: `tests/kv_kapanis/s434_open_try_yakalar` (olmayan dosya, olmayan klasör, #300, tek satır `IF … THEN OPEN`), `s434_open_olmayan_hata`, `tests/dosya_tutamaci/neg_bad_channel` (beklenti dört motorda tek ortak metne indi + `.rc.txt`). Çalışma zamanı: `build/runtime/claude_s855`.
+
+**S-303 düzeltme (2026-12-29, aday a19u):** Yeniden ölçüm (a19t): `INPUT #1, a` (I32/F64/I64) MIR ve JS'te doğru, x64 `0 4.612811918334231e+18 -4603804719079489536`, WASM `2.5 → 2`. **Kök neden:** `INPUT_FILE_STMT` indirgemesi metni `VAL` ile çeviriyor ama VAL çağrısına tür (F64) koymuyor ve hedef F64 değilse dönüşüm eklemiyordu; yorumlayıcılar STORE_VAR'da değerle çevirdiği için sorun görünmüyordu, x64 ham F64 bitlerini tamsayı yuvasına yazdı, WASM F64'ü tamsayı yerelinde tuttu. **Düzeltme:** `mir_lower_stmt.fbs` + `mir_lower_stmt_core_split.fbs`: VAL'e `F64` meta verisi, F64 olmayan sayısal hedefe `MIR_OP_CAST` (hedef türü). Kesirli metinden tamsayı hedefi dört motorda sıfıra doğru kırpılır (`2.7→2`, `-2.7→-2`, FIX ile aynı). Konsol INPUT'u S-787'den beri türlü, etkilenmiyordu. Test: `tests/kv_kapanis/s303_input_dosya_sayi` (4/4). AST yorumlayıcı dondurulmuş (kapsam dışı).
+
+**S-326 ve S-550 kanıt (2026-12-29, a19t):** `CONST N AS I32 = 4 : DIM a(N - 1), b(1 TO N * 2)` ve `DATA 10, 20, 30 : READ a : READ b : RESTORE : READ c : READ d` dört motorda doğru (`3 9 1 8 7`, `10 20 10 20`). Kayıtlar, düzeltmenin hangi adayda geldiği ayrıca aranmadan, bugünkü ölçümle kapatıldı. Testler: `tests/kv_kapanis/s326_dim_sabit_ifade`, `s550_data_read_restore` (4/4).
+
+**S-422 düzeltme (2026-12-29, aday a19w):** Ölçüm (a19u): WASM `BIGF 0.1 + 0.2 → 0`, `BIGD 1.25 → 1`, `h = h / 3 → 0`; F128 doğru (`5`). **Kök neden:** (1) `wasm_value_types.fbs` `UXBWasmCarrier` ve `wasm_type_emit.fbs` `UXBWasmType` BIGF/BIGD/BALL'ı f64 kümesine koymuyordu (tür köprüsü `uxb_wasm_type_bridge_adim14.fbs` koyuyordu; iki tablo ayrışmıştı) → i32; (2) MIR aritmetik sonucunu kanonik uzun adla işaretler (`BIGFLOAT`, `BIGDECIMAL`; `extfp_type_policy.fbs`), WASM `UXBWasmSourceType` bu adları tanımıyordu → sonuç i32; (3) `wasm_typed_instructions.fbs` ikili işlemde geniş türü yalnız ad `F64` ise seçiyordu → BIGF + BIGF f32'de hesaplanıyordu. **Düzeltme:** üçü de; geniş tür taşıyıcıya (`f64`) bakar. WASM artık JS ile aynı değerleri verir. Testler: `tests/kv_kapanis/s422_wasm_bigf_kirpma` (4/4), `s416_bigf_bigd_baslatma` WASM'a açıldı (4/4).
+
+## S-854 — JS ve WASM'da `BIGF`/`BIGD`/`BALL` F64 duyarlığında: MIR/x64 `0.1 + 0.2 = 0.30000…0017` (~80 basamak), JS/WASM `0.3`; `1 / 3` JS/WASM 16 basamak (JS, WASM)
+**Bulundu:** 2026-12-29 (Claude, G3 S-422 ölçümü, aday a19u/a19w) · **Durum:** `ACIK` · **Tür:** FARK (öncelik 3/6) · **Etkilenen:** JS (Codex G4 alanı), WASM (Claude G3)
+Program: `DIM c AS BIGF = 0.1 : DIM e AS BIGF = 0.2 : PRINT c + e : DIM h AS BIGF = 1 : h = h / 3 : PRINT h`. MIR ve x64: `0.3000000000000000000000000000000000000000000000000000000000000000000000000000017`, `0.3333333333333333333333333333333333333333333333333333333333333333333333333333348`. JS ve WASM (a19w): `0.3`, `0.3333333333333333`. Sessiz kırpma değil (S-422 kapandı) ama tasarım BIGF/BIGD/BALL'ı keyfi duyarlıklı ister; JS ve WASM bunları F64 ile taşır.
+**Kök neden:** JS çalışma zamanında çok duyarlıklı kayan nokta yok; WASM aynı JS sunucusunu kullandığı için onda da yok.
+**Önerilen düzeltme:** JS ve WASM için ortak bir BigInt tabanlı çalışma zamanı (mantis BigInt × 2^üs, yerel çalışma zamanıyla aynı duyarlık, aynı yuvarlama ve aynı basamak yazımı); WASM'da tutamaç (host çağrısı). Yazım kuralının yerel çalışma zamanıyla birebir eşleşmesi kabul ölçütüdür. JS yarısı Codex'e (G4), WASM yarısı Claude'a (G3) ait.
+
+## S-855 — WASM'da `STR(metin)` ve `STR(nesne)` metin yerine adres yazar (`STR("text")` → `1310720`, MAGIC TOSTRING'li nesne → `1376304`) (WASM)
+**Bulundu:** 2026-12-29 (Claude, G3 S-255 ölçümü, `tests/compiler_consolidation/magic_dispatch_values`) · **Durum:** `YAPILDI` (2026-12-29, aday a19x)
+MIR, x64 ve JS: `[8]`, `[8]`, `text`; WASM: `1376304`, `1376400`, `1310720`.
+**Kök neden:** Tür geçişi `STR(nesne)`'yi tüm motorlar için `STR(nesne.MAGIC_TOSTRING())` biçimine çevirir (`type_infer_expr.fbs`). WASM üreticisi (`wasm_typed_instructions.fbs`) ise `STR`'nin işleneni metin olsa da onu sayısal STR servisine (host id 34) gönderiyordu, yani metin işaretçisi sayı olarak yazılıyordu.
+**Düzeltme:** WASM'da metin işlenenli `STR`/`STR$` metnin kendisini döndürür. Testler: `tests/kv_kapanis/s855_wasm_str_metin_tostring` (4/4), `magic_dispatch_values` WASM çıktısı artık öbür üç motorla aynı.
+
+## S-856 — MIR, `BIGINIT(BIGI, …)` / `BIGINIT(BIGD, …)` / `BIGINIT(BALL, …)` sonucunu her zaman `BIGFLOAT` türüyle işaretler (WASM'da BIGI testleri derlenmez)
+**Bulundu:** 2026-12-29 (Claude, S-422 regresyonu, aday a19y) · **Durum:** `YAPILDI` (2026-12-29, aday a20a)
+S-422 WASM'a `BIGFLOAT` adını tanıtınca `s760_bigint_ops`, `s760_bigint_bad_value`, `s760_bigint_div_zero` ve `s778_bigint_kurallar` WASM'da `wat2wasm: type mismatch in local.set, expected [f64] but got [i32]` ile derlenmez oldu. Öbür üç motor etkilenmedi.
+**Kök neden:** `mir_lower_expr.fbs` çağrı sonuç türünü yerleşik tablodan alıyordu (`type_builtin_registry.fbs`, satır 39: `BIGINIT` → `TYPE_BIGFLOAT`). Gerçek tür ilk argümandır ve anlamsal çıkarım (`UXBStep3BigInitReturnType43`) bunu biliyordu. Eskiden WASM `BIGFLOAT` adını tanımadığı için i32 seçiyordu; yanlış tür o yüzden görünmüyordu.
+**Düzeltme:** MIR'de `BIGINIT` sonucunun türü `UXBStep3InferExprType` ile hesaplanır (`BIGI` → `BIGINT`, `BIGD` → `BIGD`). Testler: yukarıdaki dört test WASM'da yeniden derlenir (regresyon a20a).
+
+## S-857 — `UCASE`/`LCASE` dört motorda üç ayrı sonuç verir; MIR UTF-8 metni bozar (`LCASE("Dünya")` → `d\xFCnya`) (MIR, JS, WASM)
+**Bulundu:** 2026-12-29 (Claude, G3 S-345/S-481 metin yoklaması, aday a20d) · **Durum:** `YAPILDI` (2026-12-29, aday a20e; varsayılan uygulandı, aşağıdaki karar notuna bakın)
+Program: `s = "Merhaba Dünya ÇĞİÖŞÜ çğıöşü" : PRINT UCASE(s) : PRINT LCASE(s)`.
+- MIR: `MERHABA DüNYA ÇĞİÖŞÌ çğıöşü` / `merhaba d�nya ������ ��������`. FreeBASIC `UCase`/`LCase`, 128 ve üstü baytları ANSI kod sayfasıyla çevirip UTF-8'i bozuyordu.
+- x64 (yerel çalışma zamanı): yalnız ASCII: `MERHABA DüNYA ÇĞİÖŞÜ çğıöşü` / `merhaba dünya ÇĞİÖŞÜ çğıöşü`.
+- JS ve WASM: JavaScript Unicode dönüşümü, Türkçe kurallarına uymuyor: `ÇĞIÖŞÜ` (ı → I) ve `i̇` (İ → i + birleşen nokta).
+**Karar (varsayılan, Mete 2026-10-16 "varsayılanları uygula"):** Kanonik davranış yerel çalışma zamanınınki: yalnız ASCII `a-z` ↔ `A-Z` çevrilir, öbür baytlar olduğu gibi kalır. Nedeni: yerel ayardan bağımsız ve deterministik, `İ/ı` belirsizliği yok, UTF-8 hiçbir zaman bozulmaz. Tasarım belgeleri yalnız "motorlar aynı kanonik sonucu verir" diyor (`04_MOTOR_TAM_YUZEY_MATRISI.md` LCASE/UCASE). **Etki:** JS ve WASM'da ASCII dışı harfler artık büyük/küçük harfe çevrilmez (`ü` → `ü`). Türkçe ya da Unicode farkında bir dönüşüm istenirse ayrı bir yerleşik (ör. `TEXTUCASE(s, "tr")`) tasarım kararı olarak eklenir.
+**Düzeltme:** MIR `mir_interp_builtin.fbs` `MIRAsciiCaseText`; WASM `runtime/wasm/ux_value_runtime.js` string_op 8/9; JS `runtime/js/common/ux_runtime_core.js` ve `runtime/browser/ux_runtime.js` (Codex alanı; değişiklik `CLAIM_DOSYA_SAHIPLIGI_20261229.md`'ye yazıldı). Gömülü dosyalar yeniden üretildi. Test: `tests/kv_kapanis/s857_ucase_lcase_ascii` (4/4).
+
+## S-858 — Test aracı: `.contains.txt` her motor için tek satır tutar; rc dosyası olmayan üç görev testi her motorda düşüyordu
+**Bulundu:** 2026-12-29 (Claude, S-301/S-309 testleri) · **Durum:** `YAPILDI`
+- `tools/test_arayuzu/uxb_test_arayuzu.py` `harita()`, aynı anahtarın sonraki satırını öncekinin üstüne yazar. Birden çok `ALL=` satırı bulunan bir `.contains.txt`'de yalnız son satır denetlenir; dosyayı yazan bunu fark etmez. `s301_try_hata_alanlari` bu yüzden bölündü: birebir `.txt` ile olumlu test + olumsuz `s301_try_disi_hata_neg`. Bölünen test MIR'in `MIR division by zero` iletisini ortaya çıkardı; ileti ortak `division by zero` yapıldı (mir_interp_arith.fbs, S-438).
+- `tests/task_model/task_error_result_raises`, `task_group_join_error` ve `task_unread_error`'ın `.rc.txt`'si yoktu: araç rc 0 bekliyor, program ise hatayla bitiyordu (rc 13/1). Üçü önceden beri düşüyordu. `.rc.txt` (`ALL=1`, `MIR=13`) eklendi, içerik `ALL=` oldu. Üçü dört motorda geçiyor.
+- **Ek (aynı gün):** `tests/task_model` içindeki 20 `neg_*` olumsuz testin (2026-09'dan beri) `.rc.txt`'si yoktu: ileti tutsa da rc 1 ≠ 0 diye düşüyorlardı. `ALL=1` eklendi; 20'si dört motorda geçiyor. `iso_task_file_open`, eski aracın `.directories.txt` özelliğine dayanıyor; bu araç programı geçici klasörde çalıştırdığı için göreli yol açılmıyor. Motor hatası değil, araç sınırı; açık.
+- **anahtar_kapsam (Codex 15:53 yeniden üretimi) düşen 30 test:**
+  - 22 olumsuz testin rc dosyası eksikti (ARGC parantez, BIGINT/VALINT/EQA/NXOR/IFF/SQRT kaldırıldı, RESTORE derleme zamanı); `ALL=1` eklendi.
+  - `ak_imp_14`, `ak_nand_14` ve `ak_nor_14` tamsayı `AND` kullanıyordu (S-836): `&` yapıldı.
+  - `ak_eqv_01/02/03` "EQV kaldırıldı" (S-809) bekliyordu; Mete'nin kararı "XNOR ve EQV ikisi de kalır". Olumlu beklentiye çevrildi (-1/-2/-7, dört motor aynı); eski beklentiler `eski_beklenti_s836/` altında.
+  - `ak_defbyt_01/02` 200'ü U8 bekliyordu. Kod her yerde `DEFBYT = I8` (FreeBASIC DEFBYTE ile aynı); değer -100 yapıldı.
+- **Açık öneri (araç):** bir anahtar ikinci kez görülünce uyarı vermek ya da çok satırlı içerik desteği. Araç Mete'nin test arayüzü olduğu için kod değişmedi.
+

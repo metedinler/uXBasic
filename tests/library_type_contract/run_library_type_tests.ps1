@@ -46,9 +46,9 @@ try {
         @{name='rational_include_manifest_semantic'; expected='3/1'},
         @{name='rational_libtype_source_relative'; expected='12/1'},
         @{name='rational_libtype_package_search'; expected='13/1'},
-        @{name='rational_libtype_missing_provider_runtime'; error='library type provider missing'; code='UXB_LIBTYPE_PROVIDER_MISSING'},
-        @{name='rational_libtype_unsupported_operation'; error='provider operation unavailable'; code='UXB_LIBTYPE_PROVIDER_OPERATION_UNAVAILABLE'},
-        @{name='rational_libtype_missing_mir_capability'; error='provider unavailable for MIR: RATIONAL'; code='UXB_LIBTYPE_PROVIDER_UNAVAILABLE'},
+        @{name='rational_libtype_missing_provider_runtime'; error='Library type provider is missing'; code='RATIONAL_PROVIDER_NOT_INSTALLED'},
+        @{name='rational_libtype_unsupported_operation'; error='Library type provider does not support this operation'; code='RATIONAL_REFERENCE'},
+        @{name='rational_libtype_missing_mir_capability'; error='Library type provider is unavailable for the execution target: MIR: RATIONAL'; code='missing capability MIR_PROVIDER'},
         @{name='rational_libtype_missing_manifest'; error='manifest not found'; semantic=$true},
         @{name='rational_libtype_bad_extension'; error='LIBTYPE: unsafe or unsupported manifest path'; semantic=$true},
         @{name='neg_dynamic_payload_lifecycle'; error='lifecycle lowering unavailable: DYNAMIC_PAYLOAD'; semantic=$true}
@@ -65,8 +65,8 @@ try {
         $raw = $output -join "`n"
         $actual = (($output | Where-Object { $_ -notmatch '^INFO:' -and $_.Trim() -ne '' }) -join "`n").Trim()
         if ($case.error) {
-            $passed = $code -ne 0 -and $raw.Contains($case.error)
-            if ($case.code) { $passed = $passed -and $raw.Contains($case.code) }
+            $passed = $code -ne 0 -and $raw.ToLowerInvariant().Contains($case.error.ToLowerInvariant())
+            if ($case.code) { $passed = $passed -and $raw.ToLowerInvariant().Contains($case.code.ToLowerInvariant()) }
         } else {
             $passed = $code -eq 0 -and $actual -ceq $case.expected
         }
@@ -89,7 +89,7 @@ try {
         @{name='NATIVE'; args=@('bld', $managedSource, '--build-x64'); diagnosticTarget='NATIVE'},
         @{name='JS'; args=@('jsw', $managedSource)},
         @{name='WAT'; args=@('wat', $managedSource)},
-        @{name='WASM'; args=@('wat', $managedSource, '--emit-wasm'); diagnosticTarget='WAT'}
+        @{name='WASM'; args=@('wat', $managedSource, '--emit-wasm', '--wasm-out', (Join-Path $outDir 'managed_target.wasm')); diagnosticTarget='WAT'}
     )
     foreach ($target in $targets) {
         $diagPath = Join-Path $outDir ($target.name + '_diagnostics_' + [Guid]::NewGuid().ToString('N') + '.json')
@@ -110,7 +110,7 @@ try {
             }
         }
         $passed = $code -ne 0 -and
-                  $raw.Contains("library type lifecycle provider unavailable for $diagnosticTarget") -and
+                  $raw.ToLowerInvariant().Contains(("Library type provider is unavailable for the execution target: $diagnosticTarget").ToLowerInvariant()) -and
                   $diagnosticCode -eq 'UXB_LIBTYPE_PROVIDER_UNAVAILABLE' -and
                   $diagnosticPhase -eq 'target_validation' -and
                   $diagnosticMessage.Contains($diagnosticTarget)

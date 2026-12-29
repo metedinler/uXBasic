@@ -229,7 +229,9 @@ Sub UXBOutputContractReadCli(ByRef p As UXBOutputContractPaths)
     If GetArgValue("--error-summary-json-out", p.errorSummaryJsonOutPath) = 0 Then p.errorSummaryJsonOutPath = p.artifactRoot & "/diagnostics/error_summary.json"
     If GetArgValue("--original-source-out", p.originalSourceOutPath) = 0 Then p.originalSourceOutPath = p.artifactRoot & "/frontend/source/original_source.uxb"
     If GetArgValue("--preprocess-result-json-out", p.preprocessResultJsonOutPath) = 0 Then p.preprocessResultJsonOutPath = p.artifactRoot & "/frontend/preprocess/preprocess_result.json"
-    If GetArgValue("--parser-ast-json-out", p.parserAstJsonOutPath) = 0 Then p.parserAstJsonOutPath = p.artifactRoot & "/frontend/parser/ast.json"
+    If GetArgValue("--parser-ast-json-out", p.parserAstJsonOutPath) = 0 Then
+        If GetArgValue("--parser-json-out", p.parserAstJsonOutPath) = 0 Then p.parserAstJsonOutPath = p.artifactRoot & "/frontend/parser/ast.json"
+    End If
     If GetArgValue("--parser-surface-contract-json-out", p.parserSurfaceContractJsonOutPath) = 0 Then p.parserSurfaceContractJsonOutPath = p.artifactRoot & "/frontend/parser/surface_contract.json"
     If GetArgValue("--backend-matrix-json-out", p.backendMatrixJsonOutPath) = 0 Then p.backendMatrixJsonOutPath = p.artifactRoot & "/backend/backend_matrix.json"
     If GetArgValue("--session-live-json-out", p.sessionLiveJsonOutPath) = 0 Then p.sessionLiveJsonOutPath = p.artifactRoot & "/live/session_live.json"
@@ -508,6 +510,9 @@ End Function
 
 Function UXBOutputContractAfterParser(ByRef paths As UXBOutputContractPaths, ByRef ps As ParseState, ByRef errText As String) As Integer
     errText = ""
+    If UXBOutputPathRequested(paths.parserAstJsonOutPath) <> 0 Then
+        If UXBParserWriteAstJson(ps, paths.parserAstJsonOutPath, errText) = 0 Then Return 0
+    End If
     If UXBOutputPathRequested(paths.parserDiagnosticsJsonOutPath) <> 0 Then
         If UXBParserWriteErrorsJson(ps, paths.parserDiagnosticsJsonOutPath, errText) = 0 Then Return 0
     End If
@@ -527,7 +532,38 @@ Function UXBOutputContractSemanticSnapshotJson(ByRef ps As ParseState, ByRef sch
     j &= "  " & q & "functions" & q & ": " & LTrim(Str(inv.functionCount)) & "," & Chr(10)
     j &= "  " & q & "operators" & q & ": " & LTrim(Str(inv.operatorCount)) & "," & Chr(10)
     j &= "  " & q & "types" & q & ": " & LTrim(Str(inv.typeCount)) & "," & Chr(10)
-    j &= "  " & q & "data_structures" & q & ": " & LTrim(Str(inv.dataStructureCount)) & Chr(10)
+    j &= "  " & q & "data_structures" & q & ": " & LTrim(Str(inv.dataStructureCount))
+    If schemaText = "uxb.symbol_table.snapshot.v1" Then
+        j &= "," & Chr(10) & "  " & q & "symbols" & q & ": [" & Chr(10)
+        Dim si As Integer
+        For si = 0 To gUXBStep3SymbolCount - 1
+            If si > 0 Then j &= "," & Chr(10)
+            j &= "    {" & q & "index" & q & ": " & LTrim(Str(si))
+            j &= ", " & q & "name" & q & ": " & q & UXBJsonEscape(gUXBStep3Symbols(si).name) & q
+            j &= ", " & q & "kind" & q & ": " & q & UXBJsonEscape(gUXBStep3Symbols(si).kind) & q
+            j &= ", " & q & "type_name" & q & ": " & q & UXBJsonEscape(gUXBStep3Symbols(si).typeName) & q
+            j &= ", " & q & "scope_id" & q & ": " & LTrim(Str(gUXBStep3Symbols(si).scopeId))
+            j &= ", " & q & "ast_node" & q & ": " & LTrim(Str(gUXBStep3Symbols(si).astNode)) & "}"
+        Next si
+        j &= Chr(10) & "  ]" & Chr(10)
+    ElseIf schemaText = "uxb.type_table.snapshot.v1" Then
+        j &= "," & Chr(10) & "  " & q & "facts" & q & ": [" & Chr(10)
+        Dim fi As Integer
+        For fi = 0 To gUXBStep5LastResult.typeTable.factCount - 1
+            If fi > 0 Then j &= "," & Chr(10)
+            j &= "    {" & q & "ast_node" & q & ": " & LTrim(Str(gUXBStep5LastResult.typeTable.facts(fi).astNode))
+            j &= ", " & q & "kind" & q & ": " & q & UXBJsonEscape(gUXBStep5LastResult.typeTable.facts(fi).kind) & q
+            j &= ", " & q & "name" & q & ": " & q & UXBJsonEscape(gUXBStep5LastResult.typeTable.facts(fi).name) & q
+            j &= ", " & q & "type_name" & q & ": " & q & UXBJsonEscape(gUXBStep5LastResult.typeTable.facts(fi).typeName) & q
+            j &= ", " & q & "type_status" & q & ": " & q & UXBJsonEscape(gUXBStep5LastResult.typeTable.facts(fi).typeStatus) & q
+            j &= ", " & q & "symbol_index" & q & ": " & LTrim(Str(gUXBStep5LastResult.typeTable.facts(fi).symbolIndex))
+            j &= ", " & q & "scope_id" & q & ": " & LTrim(Str(gUXBStep5LastResult.typeTable.facts(fi).scopeId))
+            j &= ", " & q & "diagnostic" & q & ": " & q & UXBJsonEscape(gUXBStep5LastResult.typeTable.facts(fi).diagnostic) & q & "}"
+        Next fi
+        j &= Chr(10) & "  ]" & Chr(10)
+    Else
+        j &= Chr(10)
+    End If
     j &= "}" & Chr(10)
     Return j
 End Function
@@ -655,6 +691,14 @@ Function UXBOutputContractAfterBackend(ByRef paths As UXBOutputContractPaths, By
         End If
         If UXBOutputWriteText(paths.backendReportJsonOutPath, backendJsonText, errText) = 0 Then Return 0
     End If
+    ' --backend-matrix-json-out is a separate requested artifact when the
+    ' caller supplied a distinct path. Keep its schema/status contract equal
+    ' to the backend report rather than silently dropping the option.
+    If UXBOutputPathRequested(paths.backendMatrixJsonOutPath) <> 0 Then
+        If paths.backendMatrixJsonOutPath <> paths.backendReportJsonOutPath Then
+            If UXBOutputWriteText(paths.backendMatrixJsonOutPath, backendJsonText, errText) = 0 Then Return 0
+        End If
+    End If
     Return 1
 End Function
 
@@ -666,6 +710,113 @@ Function UXBOutputContractAfterRuntimeNoRun(ByRef paths As UXBOutputContractPath
             Return 0
         End If
     End If
+    Return 1
+End Function
+
+' S-468: every requested JSON report has a machine-readable top-level
+' schema/status contract. Writers which predate the standard envelope are
+' wrapped only when they do not already expose both fields; their original
+' document remains intact under payload.
+Function UXBOutputContractStandardizeRequestedJson(ByRef paths As UXBOutputContractPaths, ByRef errText As String) As Integer
+    errText = ""
+    Dim artifactPaths(0 To 8) As String
+    artifactPaths(0) = paths.parserAstJsonOutPath
+    artifactPaths(1) = paths.hirInventoryJsonOutPath
+    artifactPaths(2) = paths.parserDiagnosticsJsonOutPath
+    artifactPaths(3) = paths.runtimeTraceJsonOutPath
+    artifactPaths(4) = paths.manifestOutPath
+    artifactPaths(5) = paths.sessionLiveJsonOutPath
+    artifactPaths(6) = paths.mirVerifySemanticJsonOutPath
+    artifactPaths(7) = paths.semanticMirJsonOutPath
+    artifactPaths(8) = paths.semanticJsonOutPath
+
+    Dim i As Integer
+    For i = 0 To 8
+        If UXBOutputPathRequested(artifactPaths(i)) = 0 Then Continue For
+        If Dir(artifactPaths(i)) = "" Then
+            ' Some paths have a default destination even when their stage was
+            ' not requested (notably the browser manifest). Do not invent an
+            ' artifact or fail an otherwise successful compile for those.
+            Continue For
+        End If
+        Dim existingText As String
+        If UXBArtifactReadTextFile(artifactPaths(i), existingText, errText) = 0 Then Return 0
+        Dim headerText As String
+        headerText = Left(existingText, 768)
+        If InStr(headerText, Chr(34) & "schema" & Chr(34)) = 0 Or InStr(headerText, Chr(34) & "status" & Chr(34)) = 0 Then
+            If UXBArtifactWrapExistingJsonFile(artifactPaths(i), paths.runId, "", "CLI_ARTIFACT", "PASS", gUxbArtifactRunDiagnosticsCount, errText) = 0 Then Return 0
+        End If
+    Next i
+
+    ' Legacy public aliases are parsed by main_program_entry rather than
+    ' stored in UXBOutputContractPaths; include them in the same contract gate.
+    Dim aliasPaths(0 To 16) As String
+    Dim aliasIndex As Integer
+    For aliasIndex = 0 To 16: aliasPaths(aliasIndex) = "": Next aliasIndex
+    GetArgValue "--ast-json-out", aliasPaths(0)
+    GetArgValue "--hir-json-out", aliasPaths(1)
+    GetArgValue "--ir-json-out", aliasPaths(2)
+    GetArgValue "--inventory-json-out", aliasPaths(3)
+    GetArgValue "--pipeline-json-out", aliasPaths(4)
+    GetArgValue "--mir-pipeline-json-out", aliasPaths(5)
+    GetArgValue "--mir-opcodes-json-out", aliasPaths(6)
+    GetArgValue "--mir-surface-json-out", aliasPaths(7)
+    GetArgValue "--mir-module-json-out", aliasPaths(8)
+    GetArgValue "--mir-json-out", aliasPaths(9)
+    GetArgValue "--ast-contract-json-out", aliasPaths(10)
+    GetArgValue "--ast-contract-report-json-out", aliasPaths(11)
+    GetArgValue "--program-output-json-out", aliasPaths(12)
+    GetArgValue "--final-screen-json-out", aliasPaths(13)
+    GetArgValue "--mir-verify-semantic-json-out", aliasPaths(14)
+    GetArgValue "--parser-ast-json-out", aliasPaths(15)
+    GetArgValue "--semantic-mir-json-out", aliasPaths(16)
+    For i = 0 To 16
+        If Trim(aliasPaths(i)) = "" Or Dir(aliasPaths(i)) = "" Then Continue For
+        Dim aliasText As String
+        If UXBArtifactReadTextFile(aliasPaths(i), aliasText, errText) = 0 Then Return 0
+        Dim aliasHeader As String
+        aliasHeader = Left(aliasText, 768)
+        If InStr(aliasHeader, Chr(34) & "schema" & Chr(34)) = 0 Or InStr(aliasHeader, Chr(34) & "status" & Chr(34)) = 0 Then
+            If UXBArtifactWrapExistingJsonFile(aliasPaths(i), paths.runId, "", "CLI_ARTIFACT", "PASS", gUxbArtifactRunDiagnosticsCount, errText) = 0 Then Return 0
+        End If
+    Next i
+    Return 1
+End Function
+
+' S-471: when two documented aliases are supplied with distinct paths, do not
+' collapse them to the first parsed path. The canonical report remains the
+' source of truth and is materialized independently at the second path.
+Function UXBOutputContractSplitAliasFiles(ByRef errText As String) As Integer
+    errText = ""
+    Dim leftPaths(0 To 7) As String
+    Dim rightPaths(0 To 7) As String
+    Dim i As Integer
+    For i = 0 To 7: leftPaths(i) = "": rightPaths(i) = "": Next i
+    GetRawCommandArgValue "--tokens-json-out", leftPaths(0): GetRawCommandArgValue "--token-json-out", rightPaths(0)
+    GetRawCommandArgValue "--parser-ast-json-out", leftPaths(1): GetRawCommandArgValue "--ast-json-out", rightPaths(1)
+    GetRawCommandArgValue "--pipeline-json-out", leftPaths(2): GetRawCommandArgValue "--mir-pipeline-json-out", rightPaths(2)
+    GetRawCommandArgValue "--mir-opcodes-json-out", leftPaths(3): GetRawCommandArgValue "--mir-surface-json-out", rightPaths(3)
+    GetRawCommandArgValue "--mir-module-json-out", leftPaths(4): GetRawCommandArgValue "--mir-json-out", rightPaths(4)
+    GetRawCommandArgValue "--ast-contract-json-out", leftPaths(5): GetRawCommandArgValue "--ast-contract-report-json-out", rightPaths(5)
+    GetRawCommandArgValue "--run-report-json-out", leftPaths(6): GetRawCommandArgValue "--run-manifest-json-out", rightPaths(6)
+    GetRawCommandArgValue "--lexer-diagnostics-json-out", leftPaths(7): GetRawCommandArgValue "--vscode-diagnostics-json-out", rightPaths(7)
+
+    For i = 0 To 7
+        If Trim(leftPaths(i)) = "" Or Trim(rightPaths(i)) = "" Then Continue For
+        If leftPaths(i) = rightPaths(i) Then Continue For
+        Dim sourcePath As String = ""
+        If Dir(leftPaths(i)) <> "" Then sourcePath = leftPaths(i)
+        If sourcePath = "" And Dir(rightPaths(i)) <> "" Then sourcePath = rightPaths(i)
+        If sourcePath = "" Then Continue For
+        Dim aliasText As String
+        If UXBArtifactReadTextFile(sourcePath, aliasText, errText) = 0 Then Return 0
+        If Dir(leftPaths(i)) = "" Then
+            If UXBOutputWriteText(leftPaths(i), aliasText, errText) = 0 Then Return 0
+        End If
+        If Dir(rightPaths(i)) = "" Then
+            If UXBOutputWriteText(rightPaths(i), aliasText, errText) = 0 Then Return 0
+        End If
+    Next i
     Return 1
 End Function
 
@@ -780,6 +931,36 @@ Private Function UXBOutputContractFailureCode(ByRef stageText As String, ByRef m
     If InStr(upperMessage, "UXB_MIXED_STRING_NUMERIC:") > 0 Then Return "UXB_MIXED_STRING_NUMERIC"
     If InStr(upperMessage, "UXB_INTERPRETER_COMPARE_MISMATCH:") > 0 Then Return "UXB_INTERPRETER_COMPARE_MISMATCH"
     Return "UXB_" & UCase(Trim(stageText)) & "_FAILED"
+End Function
+
+' S-410/S-500: terminal text must describe the same provider record as the
+' structured JSON/VS Code diagnostic, rather than leaking the raw MIR error.
+Function UXBOutputContractHumanFailureMessage(ByRef messageText As String, ByRef languageText As String) As String
+    Dim codeText As String = UXBOutputContractFailureCode("failure", messageText)
+    Dim detailText As String
+    If codeText = "UXB_LIBTYPE_PROVIDER_UNAVAILABLE" Then
+        detailText = UXBOutputContractLibraryTypeDetail(messageText)
+        If LCase(Trim(languageText)) = "tr" Then
+            Return "Kutuphane tipi saglayicisi kullanilamiyor: " & detailText
+        End If
+        Return "Library type provider is unavailable for the execution target: " & detailText
+    End If
+    If codeText = "UXB_LIBTYPE_PROVIDER_MISSING" Then
+        detailText = UXBOutputContractProviderDetail(messageText)
+        If LCase(Trim(languageText)) = "tr" Then Return "Kutuphane tipi saglayicisi eksik: " & detailText
+        Return "Library type provider is missing: " & detailText
+    End If
+    If codeText = "UXB_LIBTYPE_PROVIDER_TYPE_MISMATCH" Then
+        detailText = UXBOutputContractProviderDetail(messageText)
+        If LCase(Trim(languageText)) = "tr" Then Return "Kutuphane tipi saglayicisi bu tipi desteklemiyor: " & detailText
+        Return "Library type provider does not support this type: " & detailText
+    End If
+    If codeText = "UXB_LIBTYPE_PROVIDER_OPERATION_UNAVAILABLE" Then
+        detailText = UXBOutputContractProviderDetail(messageText)
+        If LCase(Trim(languageText)) = "tr" Then Return "Kutuphane tipi saglayicisi bu islemi desteklemiyor: " & detailText
+        Return "Library type provider does not support this operation: " & detailText
+    End If
+    Return messageText
 End Function
 
 Function UXBOutputContractPushFailureDiagnostic(ByRef list As UXBDiagnosticList, ByVal stageText As String, ByRef messageText As String, ByRef sourcePathText As String) As Integer

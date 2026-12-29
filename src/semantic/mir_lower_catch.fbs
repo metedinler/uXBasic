@@ -78,6 +78,38 @@ Private Sub MIRCatchStoreConstText(ByRef module As MIRModule, ByVal fnIdx As Int
     MIRCatchStoreName module, fnIdx, blkIdx, fieldId, constName
 End Sub
 
+' S-806: the text of source line lineNo (1-based, the program text the parser read), trimmed; "" when out of range.
+Function MIRCatchSourceLineText(ByRef ps As ParseState, ByVal lineNo As Integer) As String
+    If lineNo < 1 Then Return ""
+    Dim srcText As String = ps.lx.sourceText
+    Dim cursorPos As Integer = 1, cur As Integer = 1
+    Do While cur < lineNo
+        Dim nx As Integer = InStr(cursorPos, srcText, Chr(10))
+        If nx = 0 Then Return ""
+        cursorPos = nx + 1
+        cur += 1
+    Loop
+    Dim ends As Integer = InStr(cursorPos, srcText, Chr(10))
+    Dim lineText As String
+    If ends = 0 Then lineText = Mid(srcText, cursorPos) Else lineText = Mid(srcText, cursorPos, ends - cursorPos)
+    lineText = Trim(lineText, Any Chr(32, 9, 13))
+    ' a text constant must not carry a double quote into MIR literal form
+    Dim q As Integer = InStr(lineText, Chr(34))
+    Do While q > 0
+        lineText = Left(lineText, q - 1) & "'" & Mid(lineText, q + 1)
+        q = InStr(lineText, Chr(34))
+    Loop
+    Return lineText
+End Function
+
+Function MIRCatchSourceFieldUsed() As Integer
+    Return gMirErrInfoUsed(UXB_EXC_FIELD_SOURCE)
+End Function
+
+Function MIRCatchSourceFieldName() As String
+    Return UXBExcFieldMirName(UXB_EXC_FIELD_SOURCE)
+End Function
+
 ' AST ExecExceptionRaise: ana programda rutin adi bos, rutinde buyuk harfli rutin adi.
 Private Function MIRCatchRoutineName(ByRef module As MIRModule, ByVal fnIdx As Integer) As String
     Dim routineText As String = UCase(Trim(module.functions(fnIdx).name))
@@ -148,6 +180,8 @@ Private Sub MIRCatchEmitThrowInfo(ByRef ps As ParseState, ByVal stmtIdx As Integ
             MIRCatchStoreConstText module, fnIdx, blkIdx, tempSeed, fieldId, IIf(payloadKind = 1, "STRING", IIf(payloadKind = 2, "FLOAT", "INTEGER"))
         Case UXB_EXC_FIELD_VALUE_TEXT
             MIRCatchStoreName module, fnIdx, blkIdx, fieldId, textName
+        Case UXB_EXC_FIELD_SOURCE
+            MIRCatchStoreConstText module, fnIdx, blkIdx, tempSeed, fieldId, MIRCatchSourceLineText(ps, ps.ast.nodes(stmtIdx).lineNo)
         End Select
     Next fieldId
 End Sub
@@ -194,6 +228,8 @@ Private Sub MIRCatchEmitAssertInfo(ByRef ps As ParseState, ByVal stmtIdx As Inte
             MIRCatchStoreConstText module, fnIdx, blkIdx, tempSeed, fieldId, "INTEGER"
         Case UXB_EXC_FIELD_VALUE_TEXT
             MIRCatchStoreConstText module, fnIdx, blkIdx, tempSeed, fieldId, "0"
+        Case UXB_EXC_FIELD_SOURCE
+            MIRCatchStoreConstText module, fnIdx, blkIdx, tempSeed, fieldId, MIRCatchSourceLineText(ps, ps.ast.nodes(stmtIdx).lineNo)
         End Select
     Next fieldId
 End Sub

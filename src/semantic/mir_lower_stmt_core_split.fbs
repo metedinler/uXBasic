@@ -823,11 +823,24 @@ Private Function MIRLowerTopLevelStmtCoreA(ByRef ps As ParseState, ByVal stmtIdx
                     If filePrintPos < printCount - 1 Then filePrintSep = " "
                 End If
                 If filePrintExpr = -1 Then errText = "mir: PRINT# expression missing": Return 0
+                Dim fileWriteText As Integer = MIRWriteItemIsText(ps, filePrintItem, filePrintExpr)
+                If fileWriteText <> 0 Then
+                    Dim fileQ1 As String = MIRWriteQuoteValue(module, fnIdx, blkIdx, tempSeed)
+                    Dim fileQ1Sep As String = MIRNextTemp(tempSeed)
+                    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_LOAD_CONST, fileQ1Sep, 1, Chr(34) & ";" & Chr(34)
+                    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, "", 3, "FILE_PRINT_ITEM", fileQ1, fileQ1Sep
+                End If
                 Dim filePrintValueName As String
                 If MIRLowerExprNode(ps, filePrintExpr, module, fnIdx, blkIdx, tempSeed, filePrintValueName, errText) = 0 Then Return 0
                 Dim filePrintSepName As String
                 filePrintSepName = MIRNextTemp(tempSeed)
                 MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_LOAD_CONST, filePrintSepName, 1, Chr(34) & filePrintSep & Chr(34)
+                If fileWriteText <> 0 Then
+                    Dim fileQ2Sep As String = MIRNextTemp(tempSeed)
+                    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_LOAD_CONST, fileQ2Sep, 1, Chr(34) & ";" & Chr(34)
+                    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, "", 3, "FILE_PRINT_ITEM", filePrintValueName, fileQ2Sep
+                    filePrintValueName = MIRWriteQuoteValue(module, fnIdx, blkIdx, tempSeed)
+                End If
                 MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, "", 3, "FILE_PRINT_ITEM", filePrintValueName, filePrintSepName
             Next filePrintPos
             MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, "", 1, "FILE_PRINT_END"
@@ -865,10 +878,13 @@ Private Function MIRLowerTopLevelStmtCoreA(ByRef ps As ParseState, ByVal stmtIdx
                 errText = "mir: PRINT expression missing"
                 Return 0
             End If
+            Dim conWriteText As Integer = MIRWriteItemIsText(ps, pItem, pExpr)
+            If conWriteText <> 0 Then MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, "", 2, "PRINT", MIRWriteQuoteValue(module, fnIdx, blkIdx, tempSeed)
 
             Dim pName As String
             If MIRLowerExprNode(ps, pExpr, module, fnIdx, blkIdx, tempSeed, pName, errText) = 0 Then Return 0
             MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, "", 2, "PRINT", pName
+            If conWriteText <> 0 Then MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, "", 2, "PRINT", MIRWriteQuoteValue(module, fnIdx, blkIdx, tempSeed)
 
             If trailingSep = "," Then
                 MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, "", 1, "PRINT_SEP_COMMA"
@@ -974,7 +990,7 @@ Private Function MIRLowerTopLevelStmtCoreA(ByRef ps As ParseState, ByVal stmtIdx
         Next inputPos
         Return 1
 
-    Case "INPUT_FILE_STMT"
+    Case "INPUT_FILE_STMT", "INPUTF_STMT"   ' S-494: INPUTF [#]k, v ... = INPUT #k, v ...
         Dim inputFileCount As Integer
         inputFileCount = MIRChildCount(ps, stmtIdx)
         If inputFileCount < 2 Then
@@ -1014,7 +1030,16 @@ Private Function MIRLowerTopLevelStmtCoreA(ByRef ps As ParseState, ByVal stmtIdx
             If inputFileTargetType <> "" AndAlso inputFileTargetType <> TYPE_STRING Then
                 Dim inputFileNum As String = MIRNextTemp(tempSeed)
                 MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, inputFileNum, 2, "VAL", inputFileTemp
+                MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "F64"
                 inputFileTemp = inputFileNum
+                ' S-303: VAL is F64; a non-F64 target gets an explicit MIR conversion (native x64 stored the raw F64
+                ' bits into an I32/I64 slot and WASM kept the F64 in an integer local).
+                If UXBStep3TypeIsNumeric(inputFileTargetType) <> 0 AndAlso inputFileTargetType <> TYPE_F64 Then
+                    Dim inputFileCast As String = MIRNextTemp(tempSeed)
+                    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CAST, inputFileCast, 1, inputFileTemp
+                    MIRSetLastInstructionMetadata module, fnIdx, blkIdx, MIRCanonicalTypeName(inputFileTargetType)
+                    inputFileTemp = inputFileCast
+                End If
             End If
             MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_STORE_VAR, ps.ast.nodes(inputFileTarget).value, 1, inputFileTemp
         Next inputFilePos

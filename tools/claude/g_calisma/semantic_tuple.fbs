@@ -1,0 +1,386 @@
+#ifndef UXB_SEMANTIC_TUPLE_FBS
+#define UXB_SEMANTIC_TUPLE_FBS
+' S-552: TUPLE degeri (BSS 1.0 satir 774, D30:348 K-LIT).
+'   tur      `TUPLE(I32, STRING)` -- sabit uzunluklu, heterojen; oge turleri tur kimligine dahildir
+'   sabit    `(1, "a")`, tek ogeli `(5,)` (`(5)` siradan ifadedir); hedef turu bilinen yerde: DIM ilk degeri,
+'            atama, RETURN, kullanici yordamina arguman, ic ice TUPLE ogesi. Hedefsiz sabit icin TUPLE uydurulmaz.
+'   erisim   `t(0)` sabit sira; sonuc turu ogeden statik gelir. Degisken ya da aralik disi sira derleme hatasidir.
+'   ogeler salt okunur (`t(0) = 1` hata); butun deger yeniden atanabilir. Atama/cagri/RETURN deger kopyasidir.
+' Uygulama: her imza icin derleyicinin urettigi kayit turu `_uxb_tupt_K` (alanlar f0, f1, ...) ve kurucu
+' `_uxb_tupn_K(...)`; kayitlarin kopya anlamsalligi dort motorda zaten aynidir.
+
+Dim Shared gTupDeclNode() As Integer
+Dim Shared gTupDeclSig() As String
+Dim Shared gTupDeclCount As Integer
+Dim Shared gTupSigText() As String
+Dim Shared gTupSigCount As Integer
+
+Private Function SemTupIsType(ByVal t As String) As Integer
+    Return Left(UCase(Trim(t)), 6) = "TUPLE("
+End Function
+
+Private Sub SemTupRegisterDecl(ByVal declNode As Integer, ByVal sig As String)
+    ReDim Preserve gTupDeclNode(gTupDeclCount)
+    ReDim Preserve gTupDeclSig(gTupDeclCount)
+    gTupDeclNode(gTupDeclCount) = declNode
+    gTupDeclSig(gTupDeclCount) = sig
+    gTupDeclCount += 1
+End Sub
+
+Private Function SemTupSigOfDecl(ByVal declNode As Integer) As String
+    For i As Integer = 0 To gTupDeclCount - 1
+        If gTupDeclNode(i) = declNode Then Return gTupDeclSig(i)
+    Next i
+    Return ""
+End Function
+
+' "TUPLE(I32,TUPLE(A,B))" -> {"I32","TUPLE(A,B)"}
+Private Function SemTupSplit(ByVal sig As String, parts() As String) As Integer
+    Dim s As String = Trim(sig)
+    Erase parts
+    If SemTupIsType(s) = 0 Then Return -1
+    Dim inner As String = Mid(s, 7, Len(s) - 7)
+    Dim count As Integer = 0, depth As Integer = 0, start As Integer = 1
+    For i As Integer = 1 To Len(inner)
+        Dim ch As String = Mid(inner, i, 1)
+        If ch = "(" Then
+            depth += 1
+        ElseIf ch = ")" Then
+            depth -= 1
+        ElseIf ch = "," AndAlso depth = 0 Then
+            ReDim Preserve parts(count)
+            parts(count) = Trim(Mid(inner, start, i - start))
+            count += 1
+            start = i + 1
+        End If
+    Next i
+    ReDim Preserve parts(count)
+    parts(count) = Trim(Mid(inner, start))
+    Return count + 1
+End Function
+
+Declare Function SemTupSigIndex(ByVal sig As String) As Integer
+Function SemTupSigIndex(ByVal sig As String) As Integer
+    For i As Integer = 0 To gTupSigCount - 1
+        If gTupSigText(i) = sig Then Return i
+    Next i
+    ' ic ice TUPLE ogeleri once kaydedilir: kucuk numara once tanimlanir
+    Dim parts(Any) As String
+    Dim n As Integer = SemTupSplit(sig, parts())
+    For p As Integer = 0 To n - 1
+        If SemTupIsType(parts(p)) <> 0 Then SemTupSigIndex(parts(p))
+    Next p
+    ReDim Preserve gTupSigText(gTupSigCount)
+    gTupSigText(gTupSigCount) = sig
+    gTupSigCount += 1
+    Return gTupSigCount - 1
+End Function
+
+Private Function SemTupRecordName(ByVal sig As String) As String
+    Return "_UXB_TUPT_" & LTrim(Str(SemTupSigIndex(sig)))
+End Function
+
+Private Function SemTupCodeType(ByVal t As String) As String
+    If SemTupIsType(t) <> 0 Then Return SemTupRecordName(t)
+    Return t
+End Function
+
+Private Function SemTupFindRoutine(ByRef ps As ParseState, ByVal nameText As String) As Integer
+    Dim ch As Integer = ps.ast.nodes(ps.rootNode).firstChild
+    Do While ch <> -1
+        Dim k As String = UCase(ps.ast.nodes(ch).kind)
+        If (k = "FUNCTION_STMT" Or k = "SUB_STMT") AndAlso LCase(Trim(ps.ast.nodes(ch).value)) = nameText Then Return ch
+        ch = ps.ast.nodes(ch).nextSibling
+    Loop
+    Return -1
+End Function
+
+Private Function SemTupEnclosingRoutine(ByRef ps As ParseState, ByVal nodeIdx As Integer) As Integer
+    Dim cur As Integer = ps.ast.nodes(nodeIdx).parent
+    Do While cur >= 0
+        If SemLamIsRoutineKind(UCase(ps.ast.nodes(cur).kind)) <> 0 Then Return cur
+        cur = ps.ast.nodes(cur).parent
+    Loop
+    Return -1
+End Function
+
+' Hedef turu bilinen yerdeki seri sabitini kurucu cagrisina cevirir (ic ice ogeler dahil)
+Private Function SemTupConvertLiteral(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByVal sig As String, ByRef errText As String) As Integer
+    If nodeIdx < 0 Or sig = "" Then Return 1
+    If UCase(ps.ast.nodes(nodeIdx).kind) <> "CALL_EXPR" OrElse ps.ast.nodes(nodeIdx).value <> "TUPLE_LITERAL" Then Return 1
+    Dim parts(Any) As String
+    Dim n As Integer = SemTupSplit(sig, parts())
+    Dim have As Integer = 0
+    Dim c As Integer = ps.ast.nodes(nodeIdx).firstChild
+    Do While c <> -1
+        have += 1
+        c = ps.ast.nodes(c).nextSibling
+    Loop
+    If have <> n Then
+        errText = "UXB_TUPLE_ARITY: " & sig & " has " & LTrim(Str(n)) & " element(s), the value has " & LTrim(Str(have)) & " (S-552)"
+        Return 0
+    End If
+    ps.ast.nodes(nodeIdx).value = "_uxb_tupn_" & LTrim(Str(SemTupSigIndex(sig)))
+    ps.ast.nodes(nodeIdx).symbolName = ""
+    c = ps.ast.nodes(nodeIdx).firstChild
+    Dim p As Integer = 0
+    Do While c <> -1
+        If SemTupIsType(parts(p)) <> 0 Then
+            If SemTupConvertLiteral(ps, c, parts(p), errText) = 0 Then Return 0
+        End If
+        p += 1
+        c = ps.ast.nodes(c).nextSibling
+    Loop
+    Return 1
+End Function
+
+Private Function SemTupDeclHasBounds(ByRef ps As ParseState, ByVal decl As Integer) As Integer
+    Return SemLamFindChildKind(ps, decl, "DIM_BOUNDS") >= 0
+End Function
+
+' Uretilen kaynak: tur ve DIM deyimleri program basina (sira korunarak), yordamlar sona.
+Private Function SemTupAppendCode(ByRef ps As ParseState, ByVal code As String, ByRef errText As String) As Integer
+    Dim lx As LexerState
+    Dim helper As ParseState
+    Dim declaredCount As Integer = gDeclaredTypeCount
+    Dim referencedCount As Integer = gReferencedTypeCount
+    Dim declaredNames(Any) As String, referencedNames(Any) As String
+    If declaredCount > 0 Then ReDim declaredNames(declaredCount - 1)
+    If referencedCount > 0 Then ReDim referencedNames(referencedCount - 1)
+    For i As Integer = 0 To declaredCount - 1: declaredNames(i) = gDeclaredTypeNames(i): Next i
+    For i As Integer = 0 To referencedCount - 1: referencedNames(i) = gReferencedTypeNames(i): Next i
+    LexerInit lx, code
+    ParserInit helper, lx
+    helper.trustedGeneratedInput = 1
+    Dim parsed As Integer = ParseProgram(helper)
+    ' yeni kayit turleri bildirilmis tur listesine eklenir; basvuru listesi eski haline doner
+    Dim newCount As Integer = gDeclaredTypeCount
+    Dim newNames(Any) As String
+    If newCount > 0 Then ReDim newNames(newCount - 1)
+    For i As Integer = 0 To newCount - 1: newNames(i) = gDeclaredTypeNames(i): Next i
+    gDeclaredTypeCount = declaredCount + newCount: gReferencedTypeCount = referencedCount
+    If gDeclaredTypeCount > 0 Then ReDim gDeclaredTypeNames(gDeclaredTypeCount - 1)
+    If referencedCount > 0 Then ReDim gReferencedTypeNames(referencedCount - 1)
+    For i As Integer = 0 To declaredCount - 1: gDeclaredTypeNames(i) = declaredNames(i): Next i
+    For i As Integer = 0 To newCount - 1: gDeclaredTypeNames(declaredCount + i) = newNames(i): Next i
+    For i As Integer = 0 To referencedCount - 1: gReferencedTypeNames(i) = referencedNames(i): Next i
+    If parsed = 0 Then errText = "semantic: TUPLE helper failed: " & helper.lastError & " | " & code: Return 0
+    Dim offset As Integer = ps.ast.count - 1
+    For i As Integer = 1 To helper.ast.count - 1
+        Dim result As Integer = ASTNewNode(ps.ast, helper.ast.nodes(i).kind, "", "", 0, 0)
+        ps.ast.nodes(result) = helper.ast.nodes(i)
+        With ps.ast.nodes(result)
+            If .left >= 0 Then .left += offset
+            If .right >= 0 Then .right += offset
+            If .firstChild >= 0 Then .firstChild += offset
+            If .nextSibling >= 0 Then .nextSibling += offset
+            If .parent >= 0 Then .parent += offset
+            .lineNo = 0: .colNo = 0: .sourceFile = ""
+        End With
+    Next i
+    Dim heads(Any) As Integer
+    Dim headCount As Integer = 0
+    Dim top As Integer = helper.ast.nodes(helper.rootNode).firstChild
+    Do While top <> -1
+        Dim node As Integer = top + offset
+        Dim nextTop As Integer = helper.ast.nodes(top).nextSibling
+        ps.ast.nodes(node).nextSibling = -1
+        If SemLamIsRoutineKind(UCase(ps.ast.nodes(node).kind)) <> 0 Then
+            ps.ast.nodes(node).parent = -1
+            ASTAddChild ps.ast, ps.rootNode, node
+        Else
+            ReDim Preserve heads(headCount)
+            heads(headCount) = node
+            headCount += 1
+        End If
+        top = nextTop
+    Loop
+    For h As Integer = headCount - 1 To 0 Step -1
+        SemLamPrependChild ps, ps.rootNode, heads(h)
+    Next h
+    Return 1
+End Function
+
+Private Function SemNormalizeTuples(ByRef ps As ParseState, ByRef errText As String) As Integer
+    Dim originalCount As Integer = ps.ast.count
+    Dim anyTup As Integer = 0
+    For i As Integer = 0 To originalCount - 1
+        If SemTupIsType(ps.ast.nodes(i).typeName) <> 0 Then anyTup = 1: Exit For
+        Dim k0 As String = UCase(ps.ast.nodes(i).kind)
+        If (k0 = "TYPE_REF" Or k0 = "RETURN_TYPE") AndAlso SemTupIsType(ps.ast.nodes(i).value) <> 0 Then anyTup = 1: Exit For
+    Next i
+    If anyTup = 0 Then Return 1
+    gTupDeclCount = 0: gTupSigCount = 0
+    Erase gTupDeclNode: Erase gTupDeclSig: Erase gTupSigText
+
+    ' 1) TUPLE turlu bildirimler (DIM, parametre, islev donusu) yan tabloya
+    For i As Integer = 0 To originalCount - 1
+        Dim k As String = UCase(ps.ast.nodes(i).kind)
+        Dim sig As String = ""
+        If k = "DIM_DECL" Then
+            Dim tr As Integer = SemLamFindChildKind(ps, i, "TYPE_REF")
+            If tr >= 0 AndAlso SemTupIsType(ps.ast.nodes(tr).value) <> 0 Then sig = UCase(Trim(ps.ast.nodes(tr).value))
+        ElseIf k = "PARAM_DECL" Then
+            If SemTupIsType(ps.ast.nodes(i).typeName) <> 0 Then sig = UCase(Trim(ps.ast.nodes(i).typeName))
+        ElseIf k = "FUNCTION_STMT" Then
+            Dim rt As Integer = SemLamFindChildKind(ps, i, "RETURN_TYPE")
+            If rt >= 0 AndAlso SemTupIsType(ps.ast.nodes(rt).value) <> 0 Then sig = UCase(Trim(ps.ast.nodes(rt).value))
+        End If
+        If sig = "" Then Continue For
+        Dim parts(Any) As String
+        Dim n As Integer = SemTupSplit(sig, parts())
+        For p As Integer = 0 To n - 1
+            If Left(UCase(parts(p)), 9) = "FUNCTION(" Then
+                errText = "UXB_TUPLE_ELEMENT_TYPE: a TUPLE element cannot be a function value yet; " & sig & " (S-552)"
+                Return 0
+            End If
+        Next p
+        SemTupRegisterDecl i, sig
+        Dim dummy As Integer = SemTupSigIndex(sig)
+    Next i
+
+    ' 2) sabitler: DIM ilk degeri, atama, RETURN, kullanici yordamina arguman
+    For i As Integer = 0 To originalCount - 1
+        Dim k As String = UCase(ps.ast.nodes(i).kind)
+        If k = "DIM_DECL" Then
+            Dim sig As String = SemTupSigOfDecl(i)
+            If sig <> "" Then
+                Dim ie As Integer = SemLamFindChildKind(ps, i, "INIT_EXPR")
+                If ie >= 0 Then
+                    If SemTupConvertLiteral(ps, ps.ast.nodes(ie).left, sig, errText) = 0 Then Return 0
+                End If
+            End If
+        ElseIf k = "ASSIGN_STMT" Then
+            Dim lhs As Integer = ps.ast.nodes(i).left
+            If lhs >= 0 Then
+                Dim lk As String = UCase(ps.ast.nodes(lhs).kind)
+                Dim lname As String = ""
+                If lk = "IDENT" Or lk = "IDENTIFIER" Or lk = "CALL_EXPR" Then lname = LCase(Trim(ps.ast.nodes(lhs).value))
+                If lk = "FIELD_EXPR" AndAlso ps.ast.nodes(lhs).left >= 0 Then lname = LCase(Trim(ps.ast.nodes(ps.ast.nodes(lhs).left).value))
+                If lname <> "" Then
+                    Dim ld As Integer = SemLamResolve(ps, lhs, lname)
+                    If ld >= 0 Then
+                        Dim lsig As String = SemTupSigOfDecl(ld)
+                        If lsig <> "" Then
+                            If (lk = "CALL_EXPR" AndAlso SemTupDeclHasBounds(ps, ld) = 0) Or lk = "FIELD_EXPR" Then
+                                errText = "UXB_TUPLE_READONLY: TUPLE elements are read-only; assign a whole new value to '" & lname & "' (S-552)"
+                                Return 0
+                            End If
+                            If lk <> "CALL_EXPR" Then
+                                If SemTupConvertLiteral(ps, ps.ast.nodes(i).right, lsig, errText) = 0 Then Return 0
+                            End If
+                        End If
+                    End If
+                End If
+            End If
+        ElseIf k = "RETURN_STMT" Then
+            Dim fnNode As Integer = SemTupEnclosingRoutine(ps, i)
+            If fnNode >= 0 Then
+                Dim rsig As String = SemTupSigOfDecl(fnNode)
+                If rsig <> "" Then
+                    If SemTupConvertLiteral(ps, ps.ast.nodes(i).firstChild, rsig, errText) = 0 Then Return 0
+                    If SemTupConvertLiteral(ps, ps.ast.nodes(i).left, rsig, errText) = 0 Then Return 0
+                End If
+            End If
+        ElseIf k = "CALL_EXPR" Or k = "CALL_STMT" Then
+            Dim cname As String = LCase(Trim(ps.ast.nodes(i).value))
+            If cname <> "" AndAlso Left(cname, 5) <> "_uxb_" Then
+                Dim callee As Integer = SemTupFindRoutine(ps, cname)
+                If callee >= 0 Then
+                    Dim pc As Integer = ps.ast.nodes(callee).firstChild
+                    Dim ac As Integer = ps.ast.nodes(i).firstChild
+                    Do While pc <> -1 AndAlso ac <> -1
+                        If UCase(ps.ast.nodes(pc).kind) = "PARAM_DECL" Then
+                            Dim psig As String = SemTupSigOfDecl(pc)
+                            If psig <> "" Then
+                                If SemTupConvertLiteral(ps, ac, psig, errText) = 0 Then Return 0
+                            End If
+                            ac = ps.ast.nodes(ac).nextSibling
+                        End If
+                        pc = ps.ast.nodes(pc).nextSibling
+                    Loop
+                End If
+            End If
+        End If
+    Next i
+
+    ' 3) erisim t(0) -> t.f0 (sabit sira, aralik denetimli)
+    For i As Integer = 0 To originalCount - 1
+        If UCase(ps.ast.nodes(i).kind) <> "CALL_EXPR" Then Continue For
+        If ps.ast.nodes(i).parent < 0 Then Continue For
+        Dim nm As String = LCase(Trim(ps.ast.nodes(i).value))
+        If nm = "" OrElse Left(nm, 5) = "_uxb_" OrElse nm = "tuple_literal" Then Continue For
+        Dim decl As Integer = SemLamResolve(ps, i, nm)
+        If decl < 0 Then Continue For
+        Dim sig As String = SemTupSigOfDecl(decl)
+        If sig = "" OrElse SemTupDeclHasBounds(ps, decl) <> 0 Then Continue For
+        Dim parts(Any) As String
+        Dim n As Integer = SemTupSplit(sig, parts())
+        Dim idxNode As Integer = ps.ast.nodes(i).firstChild
+        If idxNode < 0 OrElse ps.ast.nodes(idxNode).nextSibling <> -1 Then
+            errText = "UXB_TUPLE_INDEX_CONST: TUPLE element access is " & nm & "(<constant position>) (S-552)"
+            Return 0
+        End If
+        Dim ik As String = UCase(ps.ast.nodes(idxNode).kind)
+        Dim iv As String = Trim(ps.ast.nodes(idxNode).value)
+        If ik <> "NUMBER" OrElse InStr(iv, ".") > 0 Then
+            errText = "UXB_TUPLE_INDEX_CONST: TUPLE position must be a constant whole number, " & nm & "(0) .. " & nm & "(" & LTrim(Str(n - 1)) & ") (S-552)"
+            Return 0
+        End If
+        Dim pos As Integer = ValInt(iv)
+        If pos < 0 OrElse pos >= n Then
+            errText = "UXB_TUPLE_INDEX_RANGE: " & nm & "(" & iv & ") is outside " & sig & ", positions 0.." & LTrim(Str(n - 1)) & " (S-552)"
+            Return 0
+        End If
+        Dim recv As Integer = SemStaticNode(ps, i, "IDENT", nm)
+        ps.ast.nodes(i).kind = "FIELD_EXPR"
+        ps.ast.nodes(i).value = "f" & LTrim(Str(pos))
+        ps.ast.nodes(i).op = "."
+        ps.ast.nodes(i).symbolName = ""
+        ps.ast.nodes(i).firstChild = -1
+        ASTSetLeft ps.ast, i, recv
+    Next i
+
+    ' 4) tur adlari -> uretilen kayit turu
+    For i As Integer = 0 To originalCount - 1
+        If SemTupIsType(ps.ast.nodes(i).typeName) <> 0 Then ps.ast.nodes(i).typeName = SemTupRecordName(UCase(Trim(ps.ast.nodes(i).typeName)))
+        Dim vk As String = UCase(ps.ast.nodes(i).kind)
+        If (vk = "TYPE_REF" Or vk = "RETURN_TYPE") AndAlso SemTupIsType(ps.ast.nodes(i).value) <> 0 Then
+            ps.ast.nodes(i).value = SemTupRecordName(UCase(Trim(ps.ast.nodes(i).value)))
+        End If
+    Next i
+
+    ' 5) kayit turleri + kuruculari (ic ice turler once)
+    Dim nl As String = Chr(10)
+    Dim code As String = ""
+    For s As Integer = 0 To gTupSigCount - 1
+        Dim parts(Any) As String
+        Dim n As Integer = SemTupSplit(gTupSigText(s), parts())
+        Dim rec As String = "_UXB_TUPT_" & LTrim(Str(s))
+        code &= "TYPE " & rec & nl
+        For p As Integer = 0 To n - 1
+            code &= "f" & LTrim(Str(p)) & " AS " & SemTupCodeType(parts(p)) & nl
+        Next p
+        code &= "END TYPE" & nl
+    Next s
+    For s As Integer = 0 To gTupSigCount - 1
+        Dim parts(Any) As String
+        Dim n As Integer = SemTupSplit(gTupSigText(s), parts())
+        Dim rec As String = "_UXB_TUPT_" & LTrim(Str(s))
+        code &= "FUNCTION _uxb_tupn_" & LTrim(Str(s)) & "("
+        For p As Integer = 0 To n - 1
+            If p > 0 Then code &= ", "
+            code &= "_uxb_v" & LTrim(Str(p)) & " AS " & SemTupCodeType(parts(p))
+        Next p
+        code &= ") AS " & rec & nl
+        code &= "DIM _uxb_r AS " & rec & nl
+        For p As Integer = 0 To n - 1
+            code &= "_uxb_r.f" & LTrim(Str(p)) & " = _uxb_v" & LTrim(Str(p)) & nl
+        Next p
+        code &= "RETURN _uxb_r" & nl
+        code &= "END FUNCTION" & nl
+    Next s
+    If SemTupAppendCode(ps, code, errText) = 0 Then Return 0
+    Return 1
+End Function
+#endif

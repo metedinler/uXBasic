@@ -50,6 +50,23 @@ Private Function UXBWebWriteResultReport(ByRef ctx As UXBBackendContext, ByRef r
     Return UXBReportWriteText(ctx.backendReportOutPath, UXBBackendFlatReportJson(ctx, r), errText)
 End Function
 
+Private Function UXBWebWriteExplicitTargetManifest(ByRef ctx As UXBBackendContext, ByRef r As UXBBackendResult, ByRef errText As String) As Integer
+    errText = ""
+    If Trim(ctx.manifestOutPath) = "" Then Return 1
+    Dim q As String = Chr(34)
+    Dim j As String
+    j = "{" & Chr(10)
+    j &= "  " & q & "schema" & q & ": " & q & "uxb.target_manifest.v1" & q & "," & Chr(10)
+    j &= "  " & q & "status" & q & ": " & q & UXBBackendJsonEscape(r.status) & q & "," & Chr(10)
+    j &= "  " & q & "target" & q & ": " & q & UXBBackendJsonEscape(ctx.target) & q & "," & Chr(10)
+    j &= "  " & q & "emitted_path" & q & ": " & q & UXBBackendJsonEscape(r.emittedPath) & q & "," & Chr(10)
+    j &= "  " & q & "js" & q & ": " & q & UXBBackendJsonEscape(ctx.jsOutPath) & q & "," & Chr(10)
+    j &= "  " & q & "wat" & q & ": " & q & UXBBackendJsonEscape(ctx.watOutPath) & q & "," & Chr(10)
+    j &= "  " & q & "wasm" & q & ": " & q & UXBBackendJsonEscape(ctx.wasmOutPath) & q & Chr(10)
+    j &= "}" & Chr(10)
+    Return UXBReportWriteText(ctx.manifestOutPath, j, errText)
+End Function
+
 Private Function UXBWebEmitWatOnly(ByRef m As MIRModule, ByRef ctx As UXBBackendContext, ByRef result As UXBBackendResult) As Integer
     Dim errText As String
     result = UXBBackendResultMake(UXB_TARGET_WAT)
@@ -289,6 +306,13 @@ Function UXBBackendRunWebPipeline( _
         Return 0
     End Select
 
+    If cli.manifestExplicit <> 0 And cli.browserEmitMode = 0 Then
+        If UXBWebWriteExplicitTargetManifest(outResult.context, outResult.result, ctxErr) = 0 Then
+            outResult.errorsText = ctxErr
+            UXBBackendResultFail outResult.result, UXB_BACKEND_E_EMIT, ctxErr
+            Return 0
+        End If
+    End If
     outResult.ok = 1
     UXBWebWriteResultReport outResult.context, outResult.result, ctxErr
     Return 1

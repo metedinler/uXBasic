@@ -404,7 +404,9 @@ Private Function UXBWasmTypedInstruction(ByRef m As MIRModule, ByRef ins As MIRI
         Case "MOD", "UIDIV", "UMOD", "ULT", "ULE", "UGT", "UGE", "AND", "OR", "XOR", "SHL", "SHR", "USHR": handled = 0: Return ""
         End Select
         Dim wideType As String = "F32"
-        If aType = "F64" Or bType = "F64" Or resultType = "F64" Or UXBWasmCarrier(aType) = "i64" Or UXBWasmCarrier(bType) = "i64" Then wideType = "F64"
+        ' S-422: any f64-carried type (F64, F80, F128, BIGF, BIGD, BALL) widens the operation to f64 (before, only the
+        ' literal name F64 did, so BIGF + BIGF was computed in f32 and cut to i32).
+        If UXBWasmCarrier(aType) = "f64" Or UXBWasmCarrier(bType) = "f64" Or UXBWasmCarrier(resultType) = "f64" Or UXBWasmCarrier(aType) = "i64" Or UXBWasmCarrier(bType) = "i64" Then wideType = "F64"
         If isFloat <> 0 Then
             Dim numericInstr As String = LCase(op)
             If Left(numericInstr, 1) = "f" Then numericInstr = Mid(numericInstr, 2)
@@ -528,7 +530,7 @@ Private Function UXBWasmTypedInstruction(ByRef m As MIRModule, ByRef ins As MIRI
         Dim callName As String = UCase(Trim(ins.operands(0)))
         If callName = "INSTANCEOF" Then Return UXBWasmEmitInstanceOf(m, ins, errText)   ' S-547 (host 98)
         Select Case callName
-        Case "OPEN", "CLOSE", "GET", "PUT", "SEEK", "EOF", "LOF", "INPUTF", "FILE_PRINT_BEGIN", "FILE_PRINT_ITEM", "FILE_PRINT_END"
+        Case "OPEN", "CLOSE", "GET", "PUT", "SEEK", "EOF", "LOF", "INPUTF", "FILE_PRINT_BEGIN", "FILE_PRINT_ITEM", "FILE_PRINT_END", "__UXB_KILL", "__UXB_MKDIR", "__UXB_RMDIR", "__UXB_NAME", "__UXB_DIR_FIRST", "__UXB_DIR_NEXT", "__UXB_OPEN_ERROR"
             Dim fileId As Integer = UXBWasmHostCallId(callName)
             Dim fileArgs As Integer = ins.operandCount - 1
             If fileArgs > 4 Then errText = "WASM file service argument count exceeds contract": Return ""
@@ -651,6 +653,13 @@ Private Function UXBWasmTypedInstruction(ByRef m As MIRModule, ByRef ins As MIRI
             If callName = "LEN" Or callName = "CPLEN" Or callName = "CPCOUNT" Or callName = "GRAPHEMECOUNT" Then s &= UXBWasmConvert("I32", resultType)
             If ins.result <> "" Then Return s & UXBWasmEmitVarSet(ins.result)
             Return s & "      drop" & Chr(10)
+        End If
+        ' S-855: STR of a text value is the text itself (all engines). STR(object) reaches here as
+        ' STR(object.MAGIC_TOSTRING()) (type_infer_expr.fbs); before, WASM sent the text pointer to the numeric
+        ' STR service and printed the address (1376304).
+        If (callName = "STR" Or callName = "STR$") AndAlso ins.operandCount = 2 AndAlso UXBWasmIsText(UXBWasmValueType(ins.operands(1))) <> 0 Then
+            If ins.result = "" Then Return ""
+            Return UXBWasmEmitValue(ins.operands(1)) & UXBWasmEmitVarSet(ins.result)
         End If
         ' S-085: one-argument numeric services on a 64-bit integer operand are exact on the i64 lane (no f64 crossing).
         If ins.operandCount = 2 Then

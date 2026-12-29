@@ -1,0 +1,539 @@
+#ifndef UXB_SEMANTIC_LAMBDA_FBS
+#define UXB_SEMANTIC_LAMBDA_FBS
+' S-813 / S-843: lambda `FUNCTION(x AS I32) AS I32 ==> ifade` ve islev degeri turu `FUNCTION(I32) AS I32`.
+'
+' Lambda gercek bir degerdir: atanir, parametreyle aktarilir, yordamdan dondurulur, dongude her olusturma
+' kendi yakalamasini tasir. Uygulama on uctadir; dort motor ayni sade dil yapilarini gorur:
+'   * islev degeri I64 tutamactir: (olusturma yeri numarasi * 2^32) + yakalama kaydi sirasi; 0 = bos lambda.
+'   * her lambda yeri N icin:
+'       _uxb_lambda_N_c_<ad> AS LIST OF T = []      yakalanan her degisken icin bir kayit listesi (genel)
+'       _uxb_lnew_N(<yakalananlar>) AS I64          olusturma: degerleri listelere ekler, tutamaci dondurur
+'       _uxb_lambda_N(_uxb_li AS I32, <param>) AS R govde; yakalanan ad LISTGET(liste, _uxb_li) okur
+'   * her imza K icin _uxb_lcall_K(_uxb_h AS I64, <param>) AS R: tutamactan yeri secip govdeyi cagirir.
+'   * `f(...)` (f islev degeri tasiyan degisken/parametre) -> _uxb_lcall_K(f, ...).
+' D30-24: govde olusturulurken calismaz; yakalamalar olusturma aninda bir kez, soldan saga degerlendirilir.
+' BSS 7 / U075: varsayilan BYVAL yakalama -- olusturmadan sonra degisen dis deger lambdayi etkilemez.
+' Omur: yakalama kayitlari program sonuna dek yasar (BYVAL kopya; kacan lambda asla gecersiz bellege bakmaz).
+
+Dim Shared gLamDeclNode() As Integer
+Dim Shared gLamDeclSig() As String
+Dim Shared gLamDeclCount As Integer
+Dim Shared gLamSiteId() As Integer
+Dim Shared gLamSiteSig() As String
+Dim Shared gLamSiteCount As Integer
+Dim Shared gLamSigText() As String
+Dim Shared gLamSigCount As Integer
+Dim Shared gLamNodeSig() As String
+
+Private Function SemLamIsFnType(ByVal t As String) As Integer
+    Return Left(UCase(Trim(t)), 9) = "FUNCTION("
+End Function
+
+Private Sub SemLamRegisterDecl(ByVal declNode As Integer, ByVal sig As String)
+    ReDim Preserve gLamDeclNode(gLamDeclCount)
+    ReDim Preserve gLamDeclSig(gLamDeclCount)
+    gLamDeclNode(gLamDeclCount) = declNode
+    gLamDeclSig(gLamDeclCount) = sig
+    gLamDeclCount += 1
+End Sub
+
+Private Function SemLamSigOfDecl(ByVal declNode As Integer) As String
+    For i As Integer = 0 To gLamDeclCount - 1
+        If gLamDeclNode(i) = declNode Then Return gLamDeclSig(i)
+    Next i
+    Return ""
+End Function
+
+Private Function SemLamSigIndex(ByVal sig As String) As Integer
+    For i As Integer = 0 To gLamSigCount - 1
+        If gLamSigText(i) = sig Then Return i
+    Next i
+    ReDim Preserve gLamSigText(gLamSigCount)
+    gLamSigText(gLamSigCount) = sig
+    gLamSigCount += 1
+    Return gLamSigCount - 1
+End Function
+
+' "FUNCTION(A,FUNCTION(B) AS C) AS R" -> parts = {"A","FUNCTION(B) AS C"}, ret = "R"
+Private Function SemLamSplitSig(ByVal sig As String, parts() As String, ByRef ret As String) As Integer
+    Dim s As String = Trim(sig)
+    Dim count As Integer = 0
+    Erase parts
+    If SemLamIsFnType(s) = 0 Then Return -1
+    Dim depth As Integer = 0
+    Dim start As Integer = 10
+    Dim i As Integer = 10
+    Dim closeAt As Integer = 0
+    Do While i <= Len(s)
+        Dim ch As String = Mid(s, i, 1)
+        If ch = "(" Then
+            depth += 1
+        ElseIf ch = ")" Then
+            If depth = 0 Then
+                closeAt = i
+                Exit Do
+            End If
+            depth -= 1
+        ElseIf ch = "," AndAlso depth = 0 Then
+            ReDim Preserve parts(count)
+            parts(count) = Trim(Mid(s, start, i - start))
+            count += 1
+            start = i + 1
+        End If
+        i += 1
+    Loop
+    If closeAt = 0 Then Return -1
+    If closeAt > start Then
+        ReDim Preserve parts(count)
+        parts(count) = Trim(Mid(s, start, closeAt - start))
+        count += 1
+    End If
+    Dim rest As String = Trim(Mid(s, closeAt + 1))
+    If UCase(Left(rest, 3)) <> "AS " Then Return -1
+    ret = Trim(Mid(rest, 4))
+    Return count
+End Function
+
+Private Function SemLamCodeType(ByVal t As String) As String
+    If SemLamIsFnType(t) <> 0 Then Return "I64"
+    Return t
+End Function
+
+Private Function SemLamDefaultFor(ByVal t As String) As String
+    Select Case UCase(SemLamCodeType(t))
+    Case "STRING": Return Chr(34) & Chr(34)
+    Case "BOOLEAN": Return "FALSE"
+    End Select
+    Return "0"
+End Function
+
+Private Function SemLamIsCaptureType(ByVal t As String) As Integer
+    If SemLamIsFnType(t) <> 0 Then Return 1
+    Select Case UCase(t)
+    Case "I8", "I16", "I32", "I64", "U8", "U16", "U32", "U64", "F32", "F64", "F80", "BOOLEAN", "STRING"
+        Return 1
+    End Select
+    Return 0
+End Function
+
+Private Function SemLamIsRoutineKind(ByVal k As String) As Integer
+    Select Case k
+    Case "FUNCTION_STMT", "SUB_STMT", "METHOD_STMT", "PROPERTY_STMT", "CONSTRUCTOR_STMT", "DESTRUCTOR_STMT", "OPERATOR_STMT"
+        Return 1
+    End Select
+    Return 0
+End Function
+
+' scope altinda (lambda alt agaclarina ve -- topLevelOnly ise -- yordamlara girmeden) ad bildirimini bulur
+Private Function SemLamFindDeclNode(ByRef ps As ParseState, ByVal scopeNode As Integer, ByVal nameText As String, ByVal topLevelOnly As Integer) As Integer
+    If scopeNode < 0 Then Return -1
+    Dim ch As Integer = ps.ast.nodes(scopeNode).firstChild
+    Do While ch <> -1
+        Dim k As String = UCase(ps.ast.nodes(ch).kind)
+        If (k = "DIM_DECL" Or k = "PARAM_DECL") AndAlso LCase(Trim(ps.ast.nodes(ch).value)) = nameText Then Return ch
+        Dim skip As Integer = 0
+        If k = "LAMBDA_EXPR" Then skip = 1
+        If topLevelOnly <> 0 AndAlso (SemLamIsRoutineKind(k) <> 0 Or k = "CLASS_STMT" Or k = "TYPE_STMT" Or k = "TYPE_DECL") Then skip = 1
+        If skip = 0 Then
+            Dim r As Integer = SemLamFindDeclNode(ps, ch, nameText, topLevelOnly)
+            If r >= 0 Then Return r
+        End If
+        ch = ps.ast.nodes(ch).nextSibling
+    Loop
+    Return -1
+End Function
+
+' fromNode'dan yukari: kapsayan lambdalarin parametreleri, kapsayan yordam, sonra genel bildirimler
+Private Function SemLamResolve(ByRef ps As ParseState, ByVal fromNode As Integer, ByVal nameText As String) As Integer
+    Dim cur As Integer = ps.ast.nodes(fromNode).parent
+    Do While cur >= 0
+        Dim k As String = UCase(ps.ast.nodes(cur).kind)
+        If k = "LAMBDA_EXPR" Then
+            Dim c As Integer = ps.ast.nodes(cur).firstChild
+            Do While c <> -1
+                If UCase(ps.ast.nodes(c).kind) = "PARAM_DECL" AndAlso LCase(Trim(ps.ast.nodes(c).value)) = nameText Then Return c
+                c = ps.ast.nodes(c).nextSibling
+            Loop
+        ElseIf SemLamIsRoutineKind(k) <> 0 Then
+            Dim r As Integer = SemLamFindDeclNode(ps, cur, nameText, 0)
+            If r >= 0 Then Return r
+            Exit Do
+        End If
+        cur = ps.ast.nodes(cur).parent
+    Loop
+    Return SemLamFindDeclNode(ps, ps.rootNode, nameText, 1)
+End Function
+
+Private Function SemLamDeclType(ByRef ps As ParseState, ByVal decl As Integer) As String
+    Dim sig As String = SemLamSigOfDecl(decl)
+    If sig <> "" Then Return sig
+    If UCase(ps.ast.nodes(decl).kind) = "PARAM_DECL" Then Return UCase(Trim(ps.ast.nodes(decl).typeName))
+    Dim t As String = ""
+    Dim c As Integer = ps.ast.nodes(decl).firstChild
+    Do While c <> -1
+        If UCase(ps.ast.nodes(c).kind) = "TYPE_REF" AndAlso t = "" Then t = UCase(Trim(ps.ast.nodes(c).value))
+        If UCase(ps.ast.nodes(c).kind) = "DIM_BOUNDS" Then Return "[]"
+        c = ps.ast.nodes(c).nextSibling
+    Loop
+    Return t
+End Function
+
+Private Function SemLamIsOwnParam(ByRef ps As ParseState, ByVal lambdaNode As Integer, ByVal nameText As String) As Integer
+    Dim c As Integer = ps.ast.nodes(lambdaNode).firstChild
+    Do While c <> -1
+        If UCase(ps.ast.nodes(c).kind) = "PARAM_DECL" AndAlso LCase(Trim(ps.ast.nodes(c).value)) = nameText Then Return 1
+        c = ps.ast.nodes(c).nextSibling
+    Loop
+    Return 0
+End Function
+
+' Uretilen kaynak metni ayristirip agaca ekler: DIM deyimleri program basina, yordamlar sona.
+' (MID atamasi yardimcisindaki yol: tur adi tablolari ayristirma oncesi/sonrasi korunur.)
+Private Function SemLamAppendCode(ByRef ps As ParseState, ByVal code As String, ByRef errText As String) As Integer
+    Dim lx As LexerState
+    Dim helper As ParseState
+    Dim declaredCount As Integer = gDeclaredTypeCount
+    Dim referencedCount As Integer = gReferencedTypeCount
+    Dim declaredNames(Any) As String, referencedNames(Any) As String
+    If declaredCount > 0 Then ReDim declaredNames(declaredCount - 1)
+    If referencedCount > 0 Then ReDim referencedNames(referencedCount - 1)
+    For i As Integer = 0 To declaredCount - 1: declaredNames(i) = gDeclaredTypeNames(i): Next i
+    For i As Integer = 0 To referencedCount - 1: referencedNames(i) = gReferencedTypeNames(i): Next i
+    LexerInit lx, code
+    ParserInit helper, lx
+    Dim parsed As Integer = ParseProgram(helper)
+    gDeclaredTypeCount = declaredCount: gReferencedTypeCount = referencedCount
+    If declaredCount > 0 Then ReDim gDeclaredTypeNames(declaredCount - 1)
+    If referencedCount > 0 Then ReDim gReferencedTypeNames(referencedCount - 1)
+    For i As Integer = 0 To declaredCount - 1: gDeclaredTypeNames(i) = declaredNames(i): Next i
+    For i As Integer = 0 To referencedCount - 1: gReferencedTypeNames(i) = referencedNames(i): Next i
+    If parsed = 0 Then errText = "semantic: lambda helper failed: " & helper.lastError & " | " & code: Return 0
+    Dim offset As Integer = ps.ast.count - 1
+    For i As Integer = 1 To helper.ast.count - 1
+        Dim result As Integer = ASTNewNode(ps.ast, helper.ast.nodes(i).kind, "", "", 0, 0)
+        ps.ast.nodes(result) = helper.ast.nodes(i)
+        With ps.ast.nodes(result)
+            If .left >= 0 Then .left += offset
+            If .right >= 0 Then .right += offset
+            If .firstChild >= 0 Then .firstChild += offset
+            If .nextSibling >= 0 Then .nextSibling += offset
+            If .parent >= 0 Then .parent += offset
+            .lineNo = 0: .colNo = 0: .sourceFile = ""
+        End With
+    Next i
+    Dim top As Integer = helper.ast.nodes(helper.rootNode).firstChild
+    Dim firstRoutine As Integer = -1
+    Do While top <> -1
+        Dim node As Integer = top + offset
+        Dim nextTop As Integer = helper.ast.nodes(top).nextSibling
+        ps.ast.nodes(node).nextSibling = -1
+        If UCase(ps.ast.nodes(node).kind) = "DIM_STMT" Then
+            ps.ast.nodes(node).nextSibling = ps.ast.nodes(ps.rootNode).firstChild
+            ps.ast.nodes(node).parent = ps.rootNode
+            ps.ast.nodes(ps.rootNode).firstChild = node
+        Else
+            ps.ast.nodes(node).parent = -1
+            ASTAddChild ps.ast, ps.rootNode, node
+            If firstRoutine < 0 Then firstRoutine = node
+        End If
+        top = nextTop
+    Loop
+    Return firstRoutine
+End Function
+
+Private Function SemLamFindChildKind(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByVal kindText As String) As Integer
+    Dim c As Integer = ps.ast.nodes(nodeIdx).firstChild
+    Do While c <> -1
+        If UCase(ps.ast.nodes(c).kind) = kindText Then Return c
+        c = ps.ast.nodes(c).nextSibling
+    Loop
+    Return -1
+End Function
+
+Private Sub SemLamPrependChild(ByRef ps As ParseState, ByVal owner As Integer, ByVal child As Integer)
+    ps.ast.nodes(child).nextSibling = ps.ast.nodes(owner).firstChild
+    ps.ast.nodes(child).parent = owner
+    ps.ast.nodes(owner).firstChild = child
+End Sub
+
+' Lambda imzasi: parametre turleri (islev turleri kanonik) + donus turu
+Private Function SemLamSigOfLambda(ByRef ps As ParseState, ByVal lambdaNode As Integer) As String
+    Dim parts As String = ""
+    Dim c As Integer = ps.ast.nodes(lambdaNode).firstChild
+    Do While c <> -1
+        If UCase(ps.ast.nodes(c).kind) = "PARAM_DECL" Then
+            If parts <> "" Then parts &= ","
+            parts &= UCase(Trim(ps.ast.nodes(c).typeName))
+        End If
+        c = ps.ast.nodes(c).nextSibling
+    Loop
+    Dim ret As String = Trim(ps.ast.nodes(lambdaNode).typeName)
+    If ret = "" Then Return ""
+    Return "FUNCTION(" & parts & ") AS " & UCase(ret)
+End Function
+
+' Govdedeki serbest adlar -> LISTGET(_uxb_lambda_N_c_<ad>, _uxb_li); yakalanan islev degerine cagri -> dagitici
+Private Function SemLamCaptureWalk(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByVal lambdaNode As Integer, ByVal prefix As String, capNames() As String, capTypes() As String, ByRef capCount As Integer, ByRef errText As String) As Integer
+    If nodeIdx < 0 Then Return 1
+    Dim k As String = UCase(ps.ast.nodes(nodeIdx).kind)
+    Dim isIdent As Integer = (k = "IDENT" Or k = "IDENTIFIER")
+    Dim isCall As Integer = (k = "CALL_EXPR")
+    If isIdent <> 0 Or isCall <> 0 Then
+        Dim nm As String = LCase(Trim(ps.ast.nodes(nodeIdx).value))
+        If nm <> "" AndAlso Left(nm, 5) <> "_uxb_" AndAlso SemLamIsOwnParam(ps, lambdaNode, nm) = 0 Then
+            Dim decl As Integer = SemLamResolve(ps, lambdaNode, nm)
+            If decl >= 0 Then
+                Dim t As String = SemLamDeclType(ps, decl)
+                Dim isFn As Integer = SemLamIsFnType(t)
+                If isCall <> 0 AndAlso isFn = 0 AndAlso t <> "[]" Then
+                    ' ayni adli yordam cagrisi degil; dizi ogesi de degil -> dokunma
+                ElseIf SemLamIsCaptureType(t) = 0 Then
+                    errText = "UXB_LAMBDA_CAPTURE_TYPE: lambda captures '" & nm & "' of type " & IIf(t = "", "?", t) & "; numbers, BOOLEAN, STRING and function values can be captured BYVAL (S-843)"
+                    Return 0
+                Else
+                    Dim capPos As Integer = -1
+                    For i As Integer = 0 To capCount - 1
+                        If capNames(i) = nm Then capPos = i: Exit For
+                    Next i
+                    If capPos < 0 Then
+                        ReDim Preserve capNames(capCount): ReDim Preserve capTypes(capCount)
+                        capNames(capCount) = nm: capTypes(capCount) = t
+                        capPos = capCount: capCount += 1
+                    End If
+                    Dim readNode As Integer = SemStaticNode(ps, nodeIdx, "CALL_EXPR", "listget")
+                    ASTAddChild ps.ast, readNode, SemStaticNode(ps, nodeIdx, "IDENT", prefix & "_c_" & nm)
+                    ASTAddChild ps.ast, readNode, SemStaticNode(ps, nodeIdx, "IDENT", "_uxb_li")
+                    If isIdent <> 0 Then
+                        ps.ast.nodes(nodeIdx).kind = "CALL_EXPR"
+                        ps.ast.nodes(nodeIdx).value = "listget"
+                        ps.ast.nodes(nodeIdx).symbolName = ""
+                        ps.ast.nodes(nodeIdx).firstChild = -1
+                        Dim moved As Integer = ps.ast.nodes(readNode).firstChild
+                        ps.ast.nodes(readNode).firstChild = -1
+                        Do While moved <> -1
+                            Dim nx As Integer = ps.ast.nodes(moved).nextSibling
+                            ps.ast.nodes(moved).nextSibling = -1
+                            ASTAddChild ps.ast, nodeIdx, moved
+                            moved = nx
+                        Loop
+                        Return 1
+                    End If
+                    ' yakalanan islev degerine cagri: _uxb_lcall_K(LISTGET(...), argumanlar)
+                    ps.ast.nodes(nodeIdx).value = "_uxb_lcall_" & LTrim(Str(SemLamSigIndex(t)))
+                    ps.ast.nodes(nodeIdx).symbolName = ""
+                    SemLamPrependChild ps, nodeIdx, readNode
+                End If
+            End If
+        End If
+    End If
+    If SemLamCaptureWalk(ps, ps.ast.nodes(nodeIdx).left, lambdaNode, prefix, capNames(), capTypes(), capCount, errText) = 0 Then Return 0
+    If SemLamCaptureWalk(ps, ps.ast.nodes(nodeIdx).right, lambdaNode, prefix, capNames(), capTypes(), capCount, errText) = 0 Then Return 0
+    Dim ch As Integer = ps.ast.nodes(nodeIdx).firstChild
+    If isCall <> 0 AndAlso Left(LCase(ps.ast.nodes(nodeIdx).value), 11) = "_uxb_lcall_" AndAlso ch <> -1 AndAlso UCase(ps.ast.nodes(ch).kind) = "CALL_EXPR" AndAlso LCase(ps.ast.nodes(ch).value) = "listget" Then
+        ch = ps.ast.nodes(ch).nextSibling
+    End If
+    Do While ch <> -1
+        If SemLamCaptureWalk(ps, ch, lambdaNode, prefix, capNames(), capTypes(), capCount, errText) = 0 Then Return 0
+        ch = ps.ast.nodes(ch).nextSibling
+    Loop
+    Return 1
+End Function
+
+Private Function SemLamParentAllowsValue(ByRef ps As ParseState, ByVal nodeIdx As Integer) As Integer
+    Dim p As Integer = ps.ast.nodes(nodeIdx).parent
+    If p < 0 Then Return 0
+    Select Case UCase(ps.ast.nodes(p).kind)
+    Case "ASSIGN_STMT", "INIT_EXPR", "CALL_EXPR", "CALL_STMT", "RETURN_STMT"
+        Return 1
+    End Select
+    Return 0
+End Function
+
+Private Function SemNormalizeLambdas(ByRef ps As ParseState, ByRef errText As String) As Integer
+    Dim originalCount As Integer = ps.ast.count
+    Dim any As Integer = 0
+    For i As Integer = 0 To originalCount - 1
+        Dim k As String = UCase(ps.ast.nodes(i).kind)
+        If k = "LAMBDA_EXPR" Then any = 1: Exit For
+        If k = "TYPE_REF" Or k = "RETURN_TYPE" Then
+            If SemLamIsFnType(ps.ast.nodes(i).value) <> 0 Then any = 1: Exit For
+        End If
+    Next i
+    If any = 0 Then Return 1
+    gLamDeclCount = 0: gLamSiteCount = 0: gLamSigCount = 0
+    Erase gLamDeclNode: Erase gLamDeclSig: Erase gLamSiteId: Erase gLamSiteSig: Erase gLamSigText
+    ReDim gLamNodeSig(originalCount - 1)
+
+    ' 1a) lambda imzalari (parametre turleri islev turune donusmeden once)
+    For i As Integer = 0 To originalCount - 1
+        If UCase(ps.ast.nodes(i).kind) <> "LAMBDA_EXPR" Then Continue For
+        gLamNodeSig(i) = SemLamSigOfLambda(ps, i)
+        If gLamNodeSig(i) = "" Then
+            errText = "UXB_LAMBDA_RETURN_TYPE: write the lambda result type, FUNCTION(...) AS <type> ==> ... (S-843)"
+            Return 0
+        End If
+    Next i
+    ' 1b) islev degeri bildirimleri -> I64 tutamac (imza yan tabloda)
+    For i As Integer = 0 To originalCount - 1
+        Dim k As String = UCase(ps.ast.nodes(i).kind)
+        If k = "DIM_DECL" Then
+            If UCase(ps.ast.nodes(i).op) = "LAMBDA" Then
+                Dim initNode As Integer = SemLamFindChildKind(ps, i, "INIT_EXPR")
+                Dim lam As Integer = IIf(initNode >= 0, ps.ast.nodes(initNode).left, -1)
+                If lam < 0 OrElse UCase(ps.ast.nodes(lam).kind) <> "LAMBDA_EXPR" Then errText = "semantic: lambda DIM without lambda value": Return 0
+                SemLamRegisterDecl i, gLamNodeSig(lam)
+                ps.ast.nodes(i).op = ""
+                SemLamPrependChild ps, i, SemStaticNode(ps, i, "TYPE_REF", "I64")
+            Else
+                Dim tr As Integer = SemLamFindChildKind(ps, i, "TYPE_REF")
+                If tr >= 0 AndAlso SemLamIsFnType(ps.ast.nodes(tr).value) <> 0 Then
+                    SemLamRegisterDecl i, UCase(Trim(ps.ast.nodes(tr).value))
+                    ps.ast.nodes(tr).value = "I64"
+                End If
+            End If
+        ElseIf k = "PARAM_DECL" Then
+            If SemLamIsFnType(ps.ast.nodes(i).typeName) <> 0 Then
+                SemLamRegisterDecl i, UCase(Trim(ps.ast.nodes(i).typeName))
+                ps.ast.nodes(i).typeName = "I64"
+                Dim ptr As Integer = SemLamFindChildKind(ps, i, "TYPE_REF")
+                If ptr >= 0 Then ps.ast.nodes(ptr).value = "I64"
+            End If
+        ElseIf k = "RETURN_TYPE" Then
+            If SemLamIsFnType(ps.ast.nodes(i).value) <> 0 Then ps.ast.nodes(i).value = "I64"
+        End If
+    Next i
+
+    ' 2) lambdalar, ic iceler once (sonra ayristirilan dugumun numarasi buyuktur)
+    For i As Integer = originalCount - 1 To 0 Step -1
+        If UCase(ps.ast.nodes(i).kind) <> "LAMBDA_EXPR" Then Continue For
+        Dim sig As String = gLamNodeSig(i)
+        Dim sigParts(Any) As String
+        Dim retType As String = ""
+        Dim paramCount As Integer = SemLamSplitSig(sig, sigParts(), retType)
+        Dim prefix As String = "_uxb_lambda_" & LTrim(Str(i))
+        Dim body As Integer = ps.ast.nodes(i).right
+        Dim capNames(Any) As String, capTypes(Any) As String
+        Dim capCount As Integer = 0
+        If SemLamCaptureWalk(ps, body, i, prefix, capNames(), capTypes(), capCount, errText) = 0 Then Return 0
+
+        Dim nl As String = Chr(10)
+        Dim code As String = ""
+        For c As Integer = 0 To capCount - 1
+            code &= "DIM " & prefix & "_c_" & capNames(c) & " AS LIST OF " & SemLamCodeType(capTypes(c)) & " = []" & nl
+        Next c
+        code &= "FUNCTION _uxb_lnew_" & LTrim(Str(i)) & "("
+        For c As Integer = 0 To capCount - 1
+            If c > 0 Then code &= ", "
+            code &= "_uxb_v" & LTrim(Str(c)) & " AS " & SemLamCodeType(capTypes(c))
+        Next c
+        code &= ") AS I64" & nl
+        For c As Integer = 0 To capCount - 1
+            code &= "LISTADD(" & prefix & "_c_" & capNames(c) & ", _uxb_v" & LTrim(Str(c)) & ")" & nl
+        Next c
+        If capCount > 0 Then
+            code &= "RETURN I64(" & LTrim(Str(i)) & ") * I64(4294967296) + I64(LISTLEN(" & prefix & "_c_" & capNames(0) & ") - 1)" & nl
+        Else
+            code &= "RETURN I64(" & LTrim(Str(i)) & ") * I64(4294967296)" & nl
+        End If
+        code &= "END FUNCTION" & nl
+        code &= "FUNCTION " & prefix & "(_uxb_li AS I32"
+        Dim pIdx As Integer = 0
+        Dim pc As Integer = ps.ast.nodes(i).firstChild
+        Do While pc <> -1
+            If UCase(ps.ast.nodes(pc).kind) = "PARAM_DECL" Then
+                code &= ", " & Trim(ps.ast.nodes(pc).value) & " AS " & SemLamCodeType(sigParts(pIdx))
+                pIdx += 1
+            End If
+            pc = ps.ast.nodes(pc).nextSibling
+        Loop
+        code &= ") AS " & SemLamCodeType(retType) & nl
+        code &= "RETURN " & SemLamDefaultFor(retType) & nl
+        code &= "END FUNCTION" & nl
+        Dim firstRoutine As Integer = SemLamAppendCode(ps, code, errText)
+        If firstRoutine <= 0 Then Return 0
+        Dim helperFn As Integer = ps.ast.nodes(firstRoutine).nextSibling
+        If helperFn < 0 Then errText = "semantic: lambda helper missing": Return 0
+        ' govdeyi yardimcinin RETURN deyimine tasi
+        Dim ret As Integer = SemLamFindChildKind(ps, helperFn, "RETURN_STMT")
+        If ret < 0 Then errText = "semantic: lambda helper RETURN missing": Return 0
+        ps.ast.nodes(i).right = -1
+        ps.ast.nodes(body).nextSibling = -1
+        ps.ast.nodes(ret).firstChild = -1
+        ASTAddChild ps.ast, ret, body
+        ' yardimcinin islev turlu parametreleri yan tabloya
+        Dim hp As Integer = ps.ast.nodes(helperFn).firstChild
+        Dim hIdx As Integer = -1
+        Do While hp <> -1
+            If UCase(ps.ast.nodes(hp).kind) = "PARAM_DECL" Then
+                If hIdx >= 0 AndAlso hIdx < paramCount Then
+                    If SemLamIsFnType(sigParts(hIdx)) <> 0 Then SemLamRegisterDecl hp, sigParts(hIdx)
+                End If
+                hIdx += 1
+            End If
+            hp = ps.ast.nodes(hp).nextSibling
+        Loop
+        ' lambda dugumu yerinde olusturma cagrisina donusur
+        ps.ast.nodes(i).kind = "CALL_EXPR"
+        ps.ast.nodes(i).value = "_uxb_lnew_" & LTrim(Str(i))
+        ps.ast.nodes(i).op = "": ps.ast.nodes(i).typeName = "": ps.ast.nodes(i).symbolName = ""
+        ps.ast.nodes(i).firstChild = -1: ps.ast.nodes(i).left = -1
+        For c As Integer = 0 To capCount - 1
+            ASTAddChild ps.ast, i, SemStaticNode(ps, i, "IDENT", capNames(c))
+        Next c
+        ReDim Preserve gLamSiteId(gLamSiteCount): ReDim Preserve gLamSiteSig(gLamSiteCount)
+        gLamSiteId(gLamSiteCount) = i: gLamSiteSig(gLamSiteCount) = sig
+        gLamSiteCount += 1
+        Dim dummy As Integer = SemLamSigIndex(sig)
+    Next i
+
+    ' 3) islev degeri tasiyan adlara cagri -> dagitici; deger olarak yalniz atama/aktarma/dondurme
+    Dim nowCount As Integer = ps.ast.count
+    For i As Integer = 0 To nowCount - 1
+        Dim k As String = UCase(ps.ast.nodes(i).kind)
+        If k <> "CALL_EXPR" And k <> "CALL_STMT" And k <> "IDENT" And k <> "IDENTIFIER" Then Continue For
+        Dim nm As String = LCase(Trim(ps.ast.nodes(i).value))
+        If nm = "" OrElse Left(nm, 5) = "_uxb_" OrElse nm = "listget" Then Continue For
+        If ps.ast.nodes(i).parent < 0 Then Continue For
+        Dim decl As Integer = SemLamResolve(ps, i, nm)
+        If decl < 0 Then Continue For
+        Dim sig As String = SemLamSigOfDecl(decl)
+        If sig = "" Then Continue For
+        If k = "CALL_EXPR" Or k = "CALL_STMT" Then
+            ps.ast.nodes(i).value = "_uxb_lcall_" & LTrim(Str(SemLamSigIndex(sig)))
+            ps.ast.nodes(i).symbolName = ""
+            SemLamPrependChild ps, i, SemStaticNode(ps, i, "IDENT", nm)
+        ElseIf SemLamParentAllowsValue(ps, i) = 0 Then
+            errText = "UXB_LAMBDA_VALUE_USE: '" & nm & "' holds a function value; call it as " & nm & "(...), or assign, pass or return it (S-843)"
+            Return 0
+        End If
+    Next i
+
+    ' 4) imza basina dagitici
+    For s As Integer = 0 To gLamSigCount - 1
+        Dim sigParts(Any) As String
+        Dim retType As String = ""
+        Dim paramCount As Integer = SemLamSplitSig(gLamSigText(s), sigParts(), retType)
+        If paramCount < 0 Then errText = "semantic: bad function type " & gLamSigText(s): Return 0
+        Dim nl As String = Chr(10)
+        Dim args As String = ""
+        Dim code As String = "FUNCTION _uxb_lcall_" & LTrim(Str(s)) & "(_uxb_h AS I64"
+        For a As Integer = 0 To paramCount - 1
+            code &= ", _uxb_a" & LTrim(Str(a)) & " AS " & SemLamCodeType(sigParts(a))
+            args &= ", _uxb_a" & LTrim(Str(a))
+        Next a
+        code &= ") AS " & SemLamCodeType(retType) & nl
+        code &= "IF _uxb_h = 0 THEN THROW " & Chr(34) & "UXB_LAMBDA_NULL: the function value is empty (no lambda assigned)" & Chr(34) & nl
+        code &= "DIM _uxb_s AS I64 = _uxb_h \ I64(4294967296)" & nl
+        code &= "DIM _uxb_i AS I32 = I32(_uxb_h MOD I64(4294967296))" & nl
+        For t As Integer = 0 To gLamSiteCount - 1
+            If gLamSiteSig(t) <> gLamSigText(s) Then Continue For
+            code &= "IF _uxb_s = " & LTrim(Str(gLamSiteId(t))) & " THEN RETURN _uxb_lambda_" & LTrim(Str(gLamSiteId(t))) & "(_uxb_i" & args & ")" & nl
+        Next t
+        code &= "IF _uxb_s <> 0 THEN THROW " & Chr(34) & "UXB_LAMBDA_SIGNATURE: the function value does not have type " & gLamSigText(s) & Chr(34) & nl
+        code &= "RETURN " & SemLamDefaultFor(retType) & nl
+        code &= "END FUNCTION" & nl
+        If SemLamAppendCode(ps, code, errText) <= 0 Then Return 0
+    Next s
+    Return 1
+End Function
+#endif

@@ -1,13 +1,36 @@
 ' Extracted MIRLowerTopLevelStmt
 #include once "mir_sync_pass.fbs"
 #include once "mir_lower_lock.fbs"
-#include once "mir_exc_pass.fbs"
 #include once "mir_lower_catch.fbs"
+#include once "mir_exc_pass.fbs"
 
 Declare Function MIRIsRoutineBoundaryKind(ByRef kindText As String) As Integer
 
 ' Routine-defining nodes: a RETURN walk (returnMode) never crosses them.
 ' FOR STEP derleme zamani sabitse isareti: 1 pozitif, -1 negatif, 0 bilinmiyor/sifir (genel kosul yolu).
+
+' S-362 (2026-12-29): WRITE [#ch,] a, b ... is PRINT with "," literals between items; an item the parser marked
+' WRITE_ITEM is put in double quotes when it is text (type known only here, after the type pass). The quotes are
+' separate print items (CHR(34), no separator) -- not a "+" node built here, which the web backends would see
+' without the type the type pass records for every expression.
+Function MIRWriteItemIsText(ByRef ps As ParseState, ByVal itemIdx As Integer, ByVal exprIdx As Integer) As Integer
+    If itemIdx < 0 Or exprIdx < 0 Then Return 0
+    If UCase(Trim(ps.ast.nodes(itemIdx).role)) <> "WRITE_ITEM" Then Return 0
+    Dim wt As String, we As String
+    If UXBStep3InferExprType(ps, exprIdx, wt, we) = 0 Then Return 0
+    Return IIf(UXBStep3TypeIsString(wt) <> 0, 1, 0)
+End Function
+
+Function MIRWriteQuoteValue(ByRef module As MIRModule, ByVal fnIdx As Integer, ByVal blkIdx As Integer, ByRef tempSeed As Integer) As String
+    Dim codeName As String = MIRNextTemp(tempSeed)
+    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_LOAD_CONST, codeName, 1, "34"
+    MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "I32"
+    Dim qName As String = MIRNextTemp(tempSeed)
+    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, qName, 2, "CHR", codeName
+    MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "STRING"
+    Return qName
+End Function
+
 Private Function MIRForConstStepSign(ByRef ps As ParseState, ByVal stepExpr As Integer) As Integer
     If stepExpr < 0 Then Return 0
     Dim idx As Integer = stepExpr
@@ -401,11 +424,24 @@ Private Function MIRLowerTopLevelStmtIoConsole(ByRef ps As ParseState, ByVal stm
                     If filePrintPos < printCount - 1 Then filePrintSep = " "
                 End If
                 If filePrintExpr = -1 Then errText = "mir: PRINT# expression missing": Return 0
+                Dim fileWriteText As Integer = MIRWriteItemIsText(ps, filePrintItem, filePrintExpr)
+                If fileWriteText <> 0 Then
+                    Dim fileQ1 As String = MIRWriteQuoteValue(module, fnIdx, blkIdx, tempSeed)
+                    Dim fileQ1Sep As String = MIRNextTemp(tempSeed)
+                    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_LOAD_CONST, fileQ1Sep, 1, Chr(34) & ";" & Chr(34)
+                    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, "", 3, "FILE_PRINT_ITEM", fileQ1, fileQ1Sep
+                End If
                 Dim filePrintValueName As String
                 If MIRLowerExprNode(ps, filePrintExpr, module, fnIdx, blkIdx, tempSeed, filePrintValueName, errText) = 0 Then Return 0
                 Dim filePrintSepName As String
                 filePrintSepName = MIRNextTemp(tempSeed)
                 MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_LOAD_CONST, filePrintSepName, 1, Chr(34) & filePrintSep & Chr(34)
+                If fileWriteText <> 0 Then
+                    Dim fileQ2Sep As String = MIRNextTemp(tempSeed)
+                    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_LOAD_CONST, fileQ2Sep, 1, Chr(34) & ";" & Chr(34)
+                    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, "", 3, "FILE_PRINT_ITEM", filePrintValueName, fileQ2Sep
+                    filePrintValueName = MIRWriteQuoteValue(module, fnIdx, blkIdx, tempSeed)
+                End If
                 MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, "", 3, "FILE_PRINT_ITEM", filePrintValueName, filePrintSepName
             Next filePrintPos
             MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, "", 1, "FILE_PRINT_END"
@@ -432,9 +468,12 @@ Private Function MIRLowerTopLevelStmtIoConsole(ByRef ps As ParseState, ByVal stm
                 If pp < printCount - 1 Then trailingSep = " "
             End If
             If pExpr = -1 Then errText = "mir: PRINT expression missing": Return 0
+            Dim conWriteText As Integer = MIRWriteItemIsText(ps, pItem, pExpr)
+            If conWriteText <> 0 Then MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, "", 2, "PRINT", MIRWriteQuoteValue(module, fnIdx, blkIdx, tempSeed)
             Dim pName As String
             If MIRLowerExprNode(ps, pExpr, module, fnIdx, blkIdx, tempSeed, pName, errText) = 0 Then Return 0
             MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, "", 2, "PRINT", pName
+            If conWriteText <> 0 Then MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, "", 2, "PRINT", MIRWriteQuoteValue(module, fnIdx, blkIdx, tempSeed)
             If trailingSep = "," Then
                 MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, "", 1, "PRINT_SEP_COMMA"
             ElseIf trailingSep = " " Then
@@ -552,7 +591,7 @@ Private Function MIRLowerTopLevelStmtIoConsole(ByRef ps As ParseState, ByVal stm
         Next inputPos
         Return 1
 
-    Case "INPUT_FILE_STMT"
+    Case "INPUT_FILE_STMT", "INPUTF_STMT"   ' S-494: INPUTF [#]k, v ... = INPUT #k, v ...
         Dim inputFileCount As Integer
         inputFileCount = MIRChildCount(ps, stmtIdx)
         If inputFileCount < 2 Then errText = "mir: INPUT# handle/target missing": Return 0
@@ -579,7 +618,16 @@ Private Function MIRLowerTopLevelStmtIoConsole(ByRef ps As ParseState, ByVal stm
             If inputFileTargetType <> "" AndAlso inputFileTargetType <> TYPE_STRING Then
                 Dim inputFileNum As String = MIRNextTemp(tempSeed)
                 MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, inputFileNum, 2, "VAL", inputFileTemp
+                MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "F64"
                 inputFileTemp = inputFileNum
+                ' S-303: VAL is F64; a non-F64 target gets an explicit MIR conversion (native x64 stored the raw F64
+                ' bits into an I32/I64 slot and WASM kept the F64 in an integer local).
+                If UXBStep3TypeIsNumeric(inputFileTargetType) <> 0 AndAlso inputFileTargetType <> TYPE_F64 Then
+                    Dim inputFileCast As String = MIRNextTemp(tempSeed)
+                    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CAST, inputFileCast, 1, inputFileTemp
+                    MIRSetLastInstructionMetadata module, fnIdx, blkIdx, MIRCanonicalTypeName(inputFileTargetType)
+                    inputFileTemp = inputFileCast
+                End If
             End If
             MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_STORE_VAR, ps.ast.nodes(inputFileTarget).value, 1, inputFileTemp
         Next inputFilePos
@@ -2302,6 +2350,19 @@ Private Function MIRLowerTopLevelStmtBody(ByRef ps As ParseState, ByVal stmtIdx 
         If MIRLowerExprNode(ps, startExpr, module, fnIdx, blkIdx, tempSeed, startName, errText) = 0 Then Return 0
         If MIRLowerExprNode(ps, endExpr, module, fnIdx, blkIdx, tempSeed, endName, errText) = 0 Then Return 0
         If MIRLowerExprNode(ps, stepExpr, module, fnIdx, blkIdx, tempSeed, stepName, errText) = 0 Then Return 0
+        ' S-295 (Mete 2026-12-29: BASIC anlami): bitis ve artim dongu basinda BIR KEZ hesaplanir. Ifade duz bir
+        ' degiskense indirgeme degiskenin kendisini verir ve kosul her turda yeniden okurdu (govde `n`'yi degistirince
+        ' dongu uzuyordu, dort motor); anlik kopya gecicisi alinir.
+        If UCase(Trim(ps.ast.nodes(endExpr).kind)) = "IDENT" Then
+            Dim endSnap As String = MIRNextTemp(tempSeed)
+            MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_LOAD_VAR, endSnap, 1, endName
+            endName = endSnap
+        End If
+        If UCase(Trim(ps.ast.nodes(stepExpr).kind)) = "IDENT" Then
+            Dim stepSnap As String = MIRNextTemp(tempSeed)
+            MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_LOAD_VAR, stepSnap, 1, stepName
+            stepName = stepSnap
+        End If
 
         MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_STORE_VAR, st.value, 1, startName
 

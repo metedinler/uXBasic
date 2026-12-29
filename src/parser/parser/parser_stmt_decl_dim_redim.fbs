@@ -343,3 +343,67 @@ Function ParseRedimStmt(ByRef ps As ParseState, ByRef firstTok As Token) As Inte
 
     Return redimNode
 End Function
+
+' S-385 (2026-12-29): ERASE a[, b ...]  /  ERASE(a[, b ...])  ->  expression statement ERASE(a, b ...).
+' One lowering for both spellings (mir_lower_expr.fbs: MIR DIM name 0..-1 UNALLOCATED): the array goes back to
+' the unallocated state of `DIM a() AS T` (R2 memory decision: later access is a bounds error, REDIM allocates
+' again). A name declared here with DIM/REDIM as a scalar is refused (UXB_ERASE_TARGET).
+Function ParseEraseStmt(ByRef ps As ParseState, ByRef firstTok As Token) As Integer
+    Dim callNode As Integer = ASTNewNode(ps.ast, "CALL_EXPR", "ERASE", "", firstTok.lineNo, firstTok.colNo)
+    Dim inParens As Integer = MatchOp(ps, "(")
+    Do
+        Dim nameTok As Token
+        nameTok = CurToken(ps)
+        If nameTok.kind <> "IDENT" Then
+            ps.lastError = "UXB_ERASE_TARGET: ERASE: array name expected"
+            Return -1
+        End If
+        AdvanceTok ps
+        Dim wanted As String = UCase(Trim(nameTok.lexeme))
+        Dim isArray As Integer = 0
+        Dim foundDecl As Integer = 0
+        For di As Integer = ps.ast.count - 1 To 0 Step -1
+            Dim dk As String = UCase(Trim(ps.ast.nodes(di).kind))
+            If (dk = "DIM_DECL" Or dk = "REDIM_DECL") AndAlso UCase(Trim(ps.ast.nodes(di).value)) = wanted Then
+                foundDecl = 1
+                Dim sc As Integer = ps.ast.nodes(di).firstChild
+                Do While sc <> -1
+                    If UCase(Trim(ps.ast.nodes(sc).kind)) = "DIM_BOUNDS" Then
+                        isArray = 1
+                        Dim dimN As Integer = 0
+                        Dim dc As Integer = ps.ast.nodes(sc).firstChild
+                        Do While dc <> -1
+                            dimN += 1
+                            dc = ps.ast.nodes(dc).nextSibling
+                        Loop
+                        ' Multi-dimensional arrays keep ONE compile-time layout (no multi-dimensional REDIM either).
+                        If dimN > 1 Then
+                            ps.lastError = "UXB_ERASE_TARGET: ERASE: " & nameTok.lexeme & " has " & LTrim(Str(dimN)) & " dimensions; ERASE works on one-dimensional arrays (assign the elements instead) [" & LTrim(Str(nameTok.lineNo)) & ":" & LTrim(Str(nameTok.colNo)) & "]"
+                            Return -1
+                        End If
+                    End If
+                    sc = ps.ast.nodes(sc).nextSibling
+                Loop
+                If InStr(UCase(ps.ast.nodes(di).op & " " & ps.ast.nodes(di).role & " " & ps.ast.nodes(di).typeName), "ARRAY") > 0 Then isArray = 1
+                If InStr(ps.ast.nodes(di).typeName, "[") > 0 Then isArray = 1
+                Exit For
+            End If
+        Next di
+        ' A name with no DIM/REDIM here (an array parameter, a module array) is left to the type pass.
+        If foundDecl <> 0 AndAlso isArray = 0 Then
+            ps.lastError = "UXB_ERASE_TARGET: ERASE: " & nameTok.lexeme & " is not a declared array [" & LTrim(Str(nameTok.lineNo)) & ":" & LTrim(Str(nameTok.colNo)) & "]"
+            Return -1
+        End If
+        Dim argNode As Integer = MakeNodeFromToken(ps, "IDENT", nameTok.lexeme, "", nameTok)
+        ASTAddChild ps.ast, callNode, argNode
+        If MatchOp(ps, ",") = 0 Then Exit Do
+    Loop
+    If inParens <> 0 AndAlso MatchOp(ps, ")") = 0 Then
+        ps.lastError = "ERASE: missing )"
+        Return -1
+    End If
+    Dim stmtNode As Integer = MakeNodeFromToken(ps, "EXPR_STMT", "", "", firstTok)
+    ps.ast.nodes(stmtNode).left = callNode
+    ps.ast.nodes(callNode).parent = stmtNode
+    Return stmtNode
+End Function

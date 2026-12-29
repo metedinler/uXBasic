@@ -86,6 +86,14 @@ If cliInitOk = 0 Then
     End 20
 End If
 
+' S-465: --emit-nasm is an old ambiguous spelling. It was registered as a
+' flag but consumed the next CLI token as an output path. Reject it explicitly
+' and direct callers to the unambiguous R2 x64 options.
+If HasArg("--emit-nasm") <> 0 Then
+    UxbError "CLI_OPTION_REMOVED: --emit-nasm yerine --emit-x64-nasm veya --emit-x64-nasm-out <dosya.asm> kullanin"
+    End 30
+End If
+
 'If UXBCliInitFromCommandLine(cliErrText) = 0 Then
 '    UxbError cliErrText
 '
@@ -160,9 +168,7 @@ x64BuildOutPath = ""
 GetArgValue("--build-x64-out", x64BuildOutPath)
 If GetArgValue("--emit-x64-nasm-out", x64OutPath) = 0 Then
     If GetArgValue("--x64gen-out", x64OutPath) = 0 Then
-        If GetArgValue("--emit-nasm", x64OutPath) = 0 Then
-            x64OutPath = ""
-        End If
+        x64OutPath = ""
     End If
 End If
 
@@ -1023,28 +1029,20 @@ If parseOk = 0 Then
         If parseReportMainOk <> 0 Then
             If debugMode Then UxbDebug "wrote parse report: " & parseReportPath
             If gUXBError45.terminalFormat = "json" Then
-                For parseDiagIndex = 0 To frontendDiagnostics.count - 1
-                    If frontendDiagnostics.items(parseDiagIndex).layer = "parser" And frontendDiagnostics.items(parseDiagIndex).severity >= UXB_DIAG_ERROR Then
-                        UXBDiagnosticEmitTerminal45 frontendDiagnostics.items(parseDiagIndex)
-                    End If
-                Next parseDiagIndex
+                UXBDiagnosticEmitTerminalList45 frontendDiagnostics
                 Dim reportInfoEn As String = "Detailed parse errors written to: " & parseReportPath
                 Dim reportInfoTr As String = "Detayli parse hatalari yazildi: " & parseReportPath
-                UXBErrorEmitStructured45 "info", "UXB_PARSE_REPORT_WRITTEN", "report", "write", reportInfoEn, reportInfoTr, sourcePath, 0, 0, 0, parseReportPath, 1
+                UXBErrorEmitStructured45 "info", "UXB_PARSE_REPORT_WRITTEN", "report", "write", reportInfoEn, reportInfoTr, sourcePath, 0, 0, 0, parseReportPath, 0
             Else
                 UxbError IIf(messageLang = "tr", "Ayristirma basarisiz: ", "Parsing failed: ") & LocalizeErrorMessage(ps.lastError)
                 UxbInfo IIf(messageLang = "tr", "Detayli parse hatalari yazildi: ", "Detailed parse errors written to: ") & parseReportPath
             End If
         Else
             If gUXBError45.terminalFormat = "json" Then
-                For parseDiagIndex = 0 To frontendDiagnostics.count - 1
-                    If frontendDiagnostics.items(parseDiagIndex).layer = "parser" And frontendDiagnostics.items(parseDiagIndex).severity >= UXB_DIAG_ERROR Then
-                        UXBDiagnosticEmitTerminal45 frontendDiagnostics.items(parseDiagIndex)
-                    End If
-                Next parseDiagIndex
+                UXBDiagnosticEmitTerminalList45 frontendDiagnostics
                 Dim reportErrEn As String = "Detailed parse report could not be written: " & parseReportPath
                 Dim reportErrTr As String = "Detayli parse raporu yazilamadi: " & parseReportPath
-                UXBErrorEmitStructured45 "error", "UXB_PARSE_REPORT_WRITE_FAILED", "report", "write", reportErrEn, reportErrTr, sourcePath, 0, 0, 0, parseReportPath, 1
+                UXBErrorEmitStructured45 "error", "UXB_PARSE_REPORT_WRITE_FAILED", "report", "write", reportErrEn, reportErrTr, sourcePath, 0, 0, 0, parseReportPath, 0
             Else
                 UxbError IIf(messageLang = "tr", "Ayristirma basarisiz: ", "Parsing failed: ") & LocalizeErrorMessage(ps.lastError)
                 UxbError "Detayli parse raporu yazilamadi: " & parseReportPath
@@ -1057,11 +1055,7 @@ If parseOk = 0 Then
     End If
 
     If gUXBError45.terminalFormat = "json" Then
-        For parseDiagIndex = 0 To frontendDiagnostics.count - 1
-            If frontendDiagnostics.items(parseDiagIndex).layer = "parser" And frontendDiagnostics.items(parseDiagIndex).severity >= UXB_DIAG_ERROR Then
-                UXBDiagnosticEmitTerminal45 frontendDiagnostics.items(parseDiagIndex)
-            End If
-        Next parseDiagIndex
+        UXBDiagnosticEmitTerminalList45 frontendDiagnostics
     Else
         UxbError IIf(messageLang = "tr", "Ayristirma basarisiz: ", "Parsing failed: ") & LocalizeErrorMessage(ps.lastError)
     End If
@@ -1074,6 +1068,16 @@ UXBCliR2Mark "AYRISTIRMA"
 
 ' R2 G5: --stop-after par (par fiili) burada durur; ayristirici AST raporu cikti sozlesmesiyle zaten yazildi.
 If UXBCliR2StopIs("par") <> 0 Then
+    If UXBActiveBindPlanWriteAll(activeBindPlan, outputContractPaths.activeBindPlanJsonOutPath, outputContractErr) = 0 Then
+        UxbError "active_bind_plan.json yazilamadi: " & outputContractErr
+        End 22
+    End If
+    If Trim(outputContractPaths.activeBindPlanTxtOutPath) <> "" Then
+        If UXBReportWriteText(outputContractPaths.activeBindPlanTxtOutPath, UXBActiveBindPlanToText(activeBindPlan), outputContractErr) = 0 Then
+            UxbError "active_bind_plan.txt yazilamadi: " & outputContractErr
+            End 22
+        End If
+    End If
     UxbInfo IIf(messageLang = "tr", "Ayristirma basarili: ", "Parse ok: ") & LTrim(Str(ps.ast.count)) & IIf(messageLang = "tr", " AST dugumu", " AST nodes")
     UxbTraceFinish 0
     End 0
@@ -1126,7 +1130,7 @@ If runSemanticPass <> 0 Then
             End With
         End If
         If gUXBError45.terminalFormat = "json" And semanticDiagIndex >= 0 Then
-            UXBDiagnosticEmitTerminal45 frontendDiagnostics.items(semanticDiagIndex)
+            UXBDiagnosticEmitTerminalList45 frontendDiagnostics
         Else
             UxbError "Semantic gate basarisiz: " & LocalizeErrorMessage(semanticErr)
         End If
@@ -1147,7 +1151,7 @@ If runSemanticPass <> 0 Then
     If watBackendMode <> 0 Then libraryExecutionTarget = "WAT"
     If libraryExecutionTarget <> "" Then
         If UXBLibraryTypeValidateExecutionTarget(libraryExecutionTarget, semanticErr) = 0 Then
-            UxbError semanticErr
+            UxbError UXBOutputContractHumanFailureMessage(semanticErr, messageLang)
             UXBOutputContractPushFailureDiagnostic frontendDiagnostics, "library_type", semanticErr, sourcePath
             If UXBOutputContractWriteDiagnosticList(outputContractPaths, frontendDiagnostics, outputContractErr) = 0 Then
                 UxbError "birlesik library type diagnostics yazilamadi: " & outputContractErr
@@ -1160,6 +1164,14 @@ If runSemanticPass <> 0 Then
     If UXBActiveBindPlanWriteAll(activeBindPlan, outputContractPaths.activeBindPlanJsonOutPath, outputContractErr) = 0 Then
         UxbError "active_bind_plan.json yazilamadi: " & outputContractErr
         End 22
+    End If
+    ' S-463: the explicit text output option is authoritative; the writer's
+    ' default sibling path must not silently replace it.
+    If Trim(outputContractPaths.activeBindPlanTxtOutPath) <> "" Then
+        If UXBReportWriteText(outputContractPaths.activeBindPlanTxtOutPath, UXBActiveBindPlanToText(activeBindPlan), outputContractErr) = 0 Then
+            UxbError "active_bind_plan.txt yazilamadi: " & outputContractErr
+            End 22
+        End If
     End If
 
     If UXBOutputContractAfterSemantic(outputContractPaths, ps, outputContractErr) = 0 Then
@@ -1608,6 +1620,7 @@ If Trim(outputContractPaths.watOutPath) <> "" Then webCli.watOutPath = outputCon
 If Trim(outputContractPaths.wasmOutPath) <> "" Then webCli.wasmOutPath = outputContractPaths.wasmOutPath
 If Trim(outputContractPaths.htmlOutPath) <> "" Then webCli.htmlOutPath = outputContractPaths.htmlOutPath
 If Trim(outputContractPaths.manifestOutPath) <> "" Then webCli.manifestOutPath = outputContractPaths.manifestOutPath
+webCli.manifestExplicit = IIf(HasArg("--manifest-out") <> 0, 1, 0)
 If webCli.browserEmitMode <> 0 Then
     webCli.backendReportOutPath = outputContractPaths.backendMatrixJsonOutPath
 ElseIf webCli.jsEmitMode <> 0 Then

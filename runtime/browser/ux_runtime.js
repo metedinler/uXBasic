@@ -262,10 +262,10 @@ export const ux = {
     switch (n) {
       case "LEN": return s.length;
       case "ASC": return s.length ? s.charCodeAt(0) : 0;
-      case "CHR": return String.fromCharCode(toNumber(args[0]));
+      case "CHR": { const cp = toNumber(args[0]); if (!Number.isInteger(cp) || cp < 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) throw new Error("UXB_CHR_RANGE: CHR code point must be 0..&H10FFFF and not a surrogate"); return String.fromCodePoint(cp); } // S-841
       case "STR": return String(args[0]);
-      case "UCASE": return s.toUpperCase();
-      case "LCASE": return s.toLowerCase();
+      case "UCASE": return s.replace(/[a-z]/g, (c) => c.toUpperCase()); // S-857: ASCII-only, all engines
+      case "LCASE": return s.replace(/[A-Z]/g, (c) => c.toLowerCase());
       case "LTRIM": return s.replace(/^\s+/, "");
       case "RTRIM": return s.replace(/\s+$/, "");
       case "MID": {

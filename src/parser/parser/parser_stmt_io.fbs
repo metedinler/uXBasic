@@ -386,3 +386,153 @@ Function ParseClsStmt(ByRef ps As ParseState, ByRef firstTok As Token) As Intege
 
     Return clsNode
 End Function
+
+' S-362 (2026-12-29): KILL path / MKDIR path / RMDIR path / NAME old AS new.
+' Lowered here to   IF __UXB_xxx(args) = 0 THEN THROW "UXB_FILE_xxx: ..."   so every engine reports a failure
+' through the one THROW path (TRY/CATCH catches it alike; uncaught it stops the program with the same text).
+Function ParseFileSystemStmt(ByRef ps As ParseState, ByRef firstTok As Token) As Integer
+    Dim word As String = UCase(Trim(firstTok.lexeme))
+    Dim callName As String = "__UXB_" & word
+    Dim msg As String
+    Select Case word
+    Case "KILL": msg = "UXB_FILE_KILL: file could not be deleted (missing, a directory, or in use)"
+    Case "MKDIR": msg = "UXB_FILE_MKDIR: directory could not be created (exists, or parent missing)"
+    Case "RMDIR": msg = "UXB_FILE_RMDIR: directory could not be removed (missing, or not empty)"
+    Case Else: msg = "UXB_FILE_NAME: file could not be renamed (source missing, or target exists)"
+    End Select
+    Dim firstArg As Integer = ParseExpression(ps)
+    If firstArg = -1 Then
+        ps.lastError = word & ": path expression expected"
+        Return -1
+    End If
+    Dim callNode As Integer = ASTNewNode(ps.ast, "CALL_EXPR", callName, "", firstTok.lineNo, firstTok.colNo)
+    ASTAddChild ps.ast, callNode, firstArg
+    If word = "NAME" Then
+        If MatchKeyword(ps, "AS") = 0 Then
+            ps.lastError = "NAME: AS expected (NAME old AS new)"
+            Return -1
+        End If
+        Dim secondArg As Integer = ParseExpression(ps)
+        If secondArg = -1 Then
+            ps.lastError = "NAME: new name expression expected"
+            Return -1
+        End If
+        ASTAddChild ps.ast, callNode, secondArg
+    End If
+    Dim zeroNode As Integer = ASTNewNode(ps.ast, "NUMBER", "0", "", firstTok.lineNo, firstTok.colNo)
+    Dim condNode As Integer = ASTNewNode(ps.ast, "BINARY", "", "=", firstTok.lineNo, firstTok.colNo)
+    ps.ast.nodes(condNode).left = callNode
+    ps.ast.nodes(callNode).parent = condNode
+    ps.ast.nodes(condNode).right = zeroNode
+    ps.ast.nodes(zeroNode).parent = condNode
+    Dim throwNode As Integer = ASTNewNode(ps.ast, "THROW_STMT", "", "", firstTok.lineNo, firstTok.colNo)
+    Dim msgNode As Integer = ASTNewNode(ps.ast, "STRING", msg, "", firstTok.lineNo, firstTok.colNo)
+    ASTAddChild ps.ast, throwNode, msgNode
+    Dim ifNode As Integer = MakeNodeFromToken(ps, "IF_STMT", "", "", firstTok)
+    ASTAddChild ps.ast, ifNode, condNode
+    ASTAddChild ps.ast, ifNode, throwNode
+    Return ifNode
+End Function
+
+' S-362 (2026-12-29): LINE INPUT [prompt;] target  /  LINE INPUT #channel, target.
+' INPUT already reads one whole line (every engine: native __uxb_rt_file_input_line, JS/WASM line readers), so
+' LINE INPUT lowers to that same statement.
+Function ParseLineInputStmt(ByRef ps As ParseState, ByRef firstTok As Token) As Integer
+    Dim inTok As Token = CurToken(ps)
+    If UCase(Trim(inTok.lexeme)) <> "INPUT" Then
+        ps.lastError = "LINE: INPUT expected (LINE INPUT [#channel,] target)"
+        Return -1
+    End If
+    AdvanceTok ps
+    Return ParseInputStmt(ps, inTok)
+End Function
+
+' S-362 (2026-12-29): WRITE [#channel,] [item, item ...]  ->  PRINT [#channel,] item; ","; item ...
+' (items separated by a comma, text items in double quotes -- MIRWriteItemIsText / MIRWriteQuoteValue add the
+' quotes once the type is known; the line ends with a newline; WRITE alone writes an empty line).
+Function ParseWriteStmt(ByRef ps As ParseState, ByRef firstTok As Token) As Integer
+    Dim printNode As Integer = MakeNodeFromToken(ps, "PRINT_STMT", "", "", firstTok)
+    Dim isFile As Integer = 0
+    If MatchOp(ps, "#") Then
+        isFile = 1
+        ps.ast.nodes(printNode).op = "FILE"
+        Dim chExpr As Integer = ParseExpression(ps)
+        If chExpr = -1 Then
+            ps.lastError = "WRITE #: channel expected"
+            Return -1
+        End If
+        ASTAddChild ps.ast, printNode, chExpr
+        If MatchOp(ps, ",") = 0 Then
+            Dim tkEnd As Token = CurToken(ps)
+            If tkEnd.kind = "EOF" Or tkEnd.kind = "EOL" Or (tkEnd.kind = "OP" And tkEnd.lexeme = ":") Then
+                Dim emptyItem As Integer = ASTNewNode(ps.ast, "PRINT_ITEM", "", "", firstTok.lineNo, firstTok.colNo)
+                Dim emptyStr As Integer = ASTNewNode(ps.ast, "STRING", "", "", firstTok.lineNo, firstTok.colNo)
+                ps.ast.nodes(emptyItem).left = emptyStr
+                ps.ast.nodes(emptyStr).parent = emptyItem
+                ASTAddChild ps.ast, printNode, emptyItem
+                Return printNode
+            End If
+            ps.lastError = "WRITE #: comma expected after the channel"
+            Return -1
+        End If
+    End If
+    Dim tk As Token = CurToken(ps)
+    If tk.kind = "EOF" Or tk.kind = "EOL" Or (tk.kind = "OP" And tk.lexeme = ":") Then
+        If isFile <> 0 Then
+            ps.lastError = "WRITE #: item expected after the comma"
+            Return -1
+        End If
+        Return printNode
+    End If
+    Do
+        Dim itemExpr As Integer = ParseExpression(ps)
+        If itemExpr = -1 Then
+            ps.lastError = "WRITE: item expression expected"
+            Return -1
+        End If
+        Dim itemNode As Integer = ASTNewNode(ps.ast, "PRINT_ITEM", "", ";", firstTok.lineNo, firstTok.colNo)
+        ps.ast.nodes(itemNode).left = itemExpr
+        ps.ast.nodes(itemExpr).parent = itemNode
+        ps.ast.nodes(itemNode).role = "WRITE_ITEM"
+        ASTAddChild ps.ast, printNode, itemNode
+        If MatchOp(ps, ",") = 0 Then
+            ps.ast.nodes(itemNode).op = ""
+            Exit Do
+        End If
+        Dim commaItem As Integer = ASTNewNode(ps.ast, "PRINT_ITEM", "", ";", firstTok.lineNo, firstTok.colNo)
+        Dim commaStr As Integer = ASTNewNode(ps.ast, "STRING", ",", "", firstTok.lineNo, firstTok.colNo)
+        ps.ast.nodes(commaItem).left = commaStr
+        ps.ast.nodes(commaStr).parent = commaItem
+        ASTAddChild ps.ast, printNode, commaItem
+    Loop
+    Return printNode
+End Function
+
+' S-434 (2026-12-29): OPEN ...  ->  BLOCK(SEQ) { OPEN ... ; IF LEN(__UXB_OPEN_ERROR()) > 0 THEN THROW __UXB_OPEN_ERROR() }.
+' No engine ends the program on a failed OPEN any more: each keeps the message of the last OPEN and this THROW
+' reports it, so TRY/CATCH catches it the same way everywhere and an uncaught one stops with the same text.
+' SemSpliceSeqBlocks (semantic_check_block.fbs) opens the block into its parent list before any other pass.
+Function ParseOpenStmtChecked(ByRef ps As ParseState, ByRef firstTok As Token) As Integer
+    Dim openNode As Integer = ParseOpenStmt(ps, firstTok)
+    If openNode = -1 Then Return -1
+    Dim ln As Integer = firstTok.lineNo, cn As Integer = firstTok.colNo
+    Dim errCall1 As Integer = ASTNewNode(ps.ast, "CALL_EXPR", "__UXB_OPEN_ERROR", "", ln, cn)
+    Dim lenCall As Integer = ASTNewNode(ps.ast, "CALL_EXPR", "LEN", "", ln, cn)
+    ASTAddChild ps.ast, lenCall, errCall1
+    Dim zeroNode As Integer = ASTNewNode(ps.ast, "NUMBER", "0", "", ln, cn)
+    Dim condNode As Integer = ASTNewNode(ps.ast, "BINARY", "", ">", ln, cn)
+    ps.ast.nodes(condNode).left = lenCall
+    ps.ast.nodes(lenCall).parent = condNode
+    ps.ast.nodes(condNode).right = zeroNode
+    ps.ast.nodes(zeroNode).parent = condNode
+    Dim throwNode As Integer = ASTNewNode(ps.ast, "THROW_STMT", "", "", ln, cn)
+    Dim errCall2 As Integer = ASTNewNode(ps.ast, "CALL_EXPR", "__UXB_OPEN_ERROR", "", ln, cn)
+    ASTAddChild ps.ast, throwNode, errCall2
+    Dim ifNode As Integer = MakeNodeFromToken(ps, "IF_STMT", "", "", firstTok)
+    ASTAddChild ps.ast, ifNode, condNode
+    ASTAddChild ps.ast, ifNode, throwNode
+    Dim seqNode As Integer = MakeNodeFromToken(ps, "BLOCK", "SEQ", "", firstTok)
+    ASTAddChild ps.ast, seqNode, openNode
+    ASTAddChild ps.ast, seqNode, ifNode
+    Return seqNode
+End Function

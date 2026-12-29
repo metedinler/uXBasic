@@ -190,6 +190,22 @@
   const rational = (n, d) => { if (d < 0) { n = -n; d = -d; } let a = Math.abs(n), b = Math.abs(d); while (b) { const t = a % b; a = b; b = t; } const g = a || 1; return { __uxbRational: true, n: n / g, d: d / g }; };
   const formatNumber = (value) => value && value.__uxbRational ? `${value.n}/${value.d}` : formatSignificantNumber(value, 16);
 
+  // R2 D-022/D-056/D-057: STRING indexing is UTF-8-byte based, while FOR EACH
+  // and the explicit Unicode selectors remain text/code-point based.  A sliced
+  // byte sequence may be temporarily non-UTF-8, so keep it as an internal
+  // tagged value instead of decoding and silently changing its byte length.
+  const isByteText = (value) => !!(value && value.__uxbTextBytes instanceof Uint8Array);
+  const textBytes = (value) => isByteText(value)
+    ? value.__uxbTextBytes
+    : new TextEncoder().encode(String(value ?? ""));
+  const textString = (value) => isByteText(value)
+    ? new TextDecoder("utf-8", {fatal: false}).decode(value.__uxbTextBytes)
+    : String(value ?? "");
+  const byteText = (bytes) => {
+    const copy = Uint8Array.from(bytes);
+    return { __uxbTextBytes: copy, toString() { return new TextDecoder("utf-8", {fatal: false}).decode(copy); } };
+  };
+
   // S-085: I64/U64 JS tasiyicisi hibrittir: deger |x| <= 2^53-1 ise Number (ayirma yok, hizli yol), disindaysa BigInt
   // (Number 2^53 ustunde kesinligi kaybeder). Tum yardimcilar iki bicimi de kabul eder; sonucu ayni kurala gore dondurur.
   // Number girdi Math.trunc ile kesilir; NaN/Inf eski CAST yolundaki gibi RangeError verir; bos yuva (undefined/null) 0'dir.
@@ -346,6 +362,25 @@ const shiftBig = (v, n, kind, uns) => {
     },
   };
 
+  // S-363: an emitted browser bundle owns its page output surface.  Install
+  // the default DOM sink before the generated entry point can auto-run.  Keep
+  // the legacy `uxb-console` id as a compatibility target for older shells;
+  // Node/QuickJS remain unchanged because they do not expose `document`.
+  if (globalObject.document && typeof globalObject.document.getElementById === "function") {
+    const output = globalObject.document.getElementById("ux-output")
+      || globalObject.document.getElementById("uxb-console");
+    if (output) {
+      uxb.console.setSink({
+        write(text) {
+          output.textContent += String(text);
+        },
+        clear() {
+          output.textContent = "";
+        },
+      });
+    }
+  }
+
   uxb.time = {
     now: () => Date.now(),
     // S-624: TIMER = yerel gece yarisindan beri gecen kesirli saniye (tum motorlarda ayni tanim, src/common/uxb_clock.fbs).
@@ -461,17 +496,18 @@ const shiftBig = (v, n, kind, uns) => {
         case "TIMER": return uxb.time.timer();
         case "CSRLIN": return state.cursor.row;
         case "POS": return state.cursor.col;
-        case "ASC": return String(a[0] || "").charCodeAt(0) || 0;
-        case "CHR": return String.fromCharCode(Number(a[0] || 0));
+        case "ASC": { const s = String(a[0] ?? ""); if (s.length === 0) throw new Error("ASC empty string"); return s.codePointAt(0); } // S-841: ilk kod noktasi
+        case "CHR": { const cp = Number(a[0] || 0); if (!Number.isInteger(cp) || cp < 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) throw new Error("UXB_CHR_RANGE: CHR code point must be 0..&H10FFFF and not a surrogate"); return String.fromCodePoint(cp); } // S-841
         case "STR": return formatNumber(a[0]);
         case "LEN": {
           if (a.length === 1 && Array.isArray(a[0])) return a[0].length;
           const lenSelector = a.length >= 2 ? String(a[0] ?? "UTF8").toUpperCase() : "UTF8";
-          const lenText = String(a.length >= 2 ? (a[1] ?? "") : (a[0] ?? ""));
+          const lenValue = a.length >= 2 ? (a[1] ?? "") : (a[0] ?? "");
+          const lenText = textString(lenValue);
           if (lenSelector === "UTF16") return lenText.length;
           if (lenSelector === "UTF32" || lenSelector === "CODEPOINT" || lenSelector === "GRAPHEME") return Array.from(lenText).length;
           if (lenSelector === "ASCII") { for (const ch of lenText) if (ch.codePointAt(0) > 127) return fail("UXB_LEN_ASCII", "LEN ASCII selector requires ASCII text"); return lenText.length; }
-          if (lenSelector === "UTF8" || lenSelector === "BYTES") return new TextEncoder().encode(lenText).length;
+          if (lenSelector === "UTF8" || lenSelector === "BYTES") return textBytes(lenValue).length;
           return fail("UXB_LEN_SELECTOR", `unknown LEN selector: ${lenSelector}`);
         }
         // S-107: FOR EACH over a STRING walks Unicode CODE POINTS. JS strings are UTF-16, so a code
@@ -517,29 +553,36 @@ const shiftBig = (v, n, kind, uns) => {
         }
         // S-290: konum/uzunluk gecerliligi derleyicide (semantic_text_args.fbs) denetlenir; burada 0 gecerli bir
         // degerdir ve `|| varsayilan` ile yutulmaz (MID(s, i, 0) = "").
-        case "LEFT": return String(a[0] ?? "").substring(0, Number(a[1] ?? 0));
+        case "LEFT": return byteText(textBytes(a[0] ?? "").slice(0, Math.max(0, Number(a[1] ?? 0))));
         case "RIGHT": {
-          const source = String(a[0] ?? "");
+          const source = textBytes(a[0] ?? "");
           const count = Number(a[1] ?? 0);
-          return count <= 0 ? "" : source.substring(Math.max(0, source.length - count));
+          return count <= 0 ? byteText(new Uint8Array(0)) : byteText(source.slice(Math.max(0, source.length - count)));
         }
         case "MID": {
-          const source = String(a[0] ?? "");
+          const source = textBytes(a[0] ?? "");
           const start = Math.max(0, Number(a[1] ?? 1) - 1);
-          return a.length >= 3 ? source.substring(start, start + Number(a[2])) : source.substring(start);
+          return a.length >= 3 ? byteText(source.slice(start, start + Math.max(0, Number(a[2])))) : byteText(source.slice(start));
         }
         case "INSTR": {
           // INSTR(metin, aranan) ya da INSTR(baslangic, metin, aranan); S-247: baslangic eskiden metin sanilip yok sayiliyordu.
           const instrHasStart = a.length >= 3;
           const instrFrom = instrHasStart ? Math.max(1, Number(a[0] || 1)) : 1;
-          const instrHay = String(a[instrHasStart ? 1 : 0] ?? "");
-          const instrNeedle = String(a[instrHasStart ? 2 : 1] ?? "");
+          const instrHay = textBytes(a[instrHasStart ? 1 : 0] ?? "");
+          const instrNeedle = textBytes(a[instrHasStart ? 2 : 1] ?? "");
           // S-292: bos aranan baslangicta eslesir, baslangic > LEN+1 ise 0 (src/common/uxb_text_instr.fbs sozlesmesi).
-          if (instrNeedle === "") return instrFrom <= instrHay.length + 1 ? instrFrom : 0;
-          return instrHay.indexOf(instrNeedle, instrFrom - 1) + 1;
+          if (instrNeedle.length === 0) return instrFrom <= instrHay.length + 1 ? instrFrom : 0;
+          const startByte = instrFrom - 1;
+          for (let i = startByte; i + instrNeedle.length <= instrHay.length; i++) {
+            let equal = true;
+            for (let j = 0; j < instrNeedle.length; j++) if (instrHay[i + j] !== instrNeedle[j]) { equal = false; break; }
+            if (equal) return i + 1;
+          }
+          return 0;
         }
-        case "LCASE": return String(a[0] ?? "").toLowerCase();
-        case "UCASE": return String(a[0] ?? "").toUpperCase();
+        // S-857 (Claude 2026-12-29): ASCII-only case mapping, the same bytes as MIR, x64 and WASM.
+        case "LCASE": return String(a[0] ?? "").replace(/[A-Z]/g, (c) => c.toLowerCase());
+        case "UCASE": return String(a[0] ?? "").replace(/[a-z]/g, (c) => c.toUpperCase());
         // S-824: TRIM ailesi yalniz bosluk (CHR(32)) kirpar; sekme/satir sonu korunur (AST/MIR/native ile ayni).
         case "LTRIM": return String(a[0] ?? "").replace(/^ +/, "");
         case "RTRIM": return String(a[0] ?? "").replace(/ +$/, "");
@@ -651,7 +694,7 @@ const shiftBig = (v, n, kind, uns) => {
     },
     arrayResize(array, length, fill = 0, lower = 0, preserve = false) {
       if (!Array.isArray(array)) return fail("UXB_ARRAY_TARGET_MISSING", "REDIM target is not an array");
-      const { n, lo } = checkedArrayShape(length, lower, false);
+      const { n, lo } = checkedArrayShape(length, lower, true) /* S-385: REDIM a(-1) / ERASE a empties the array */;
       const { lo: oldLo, hi: oldHi } = arrayBounds(array);
       // Construct the replacement before mutating the original descriptor.
       const next = Array(n).fill(fill);
@@ -786,7 +829,11 @@ const shiftBig = (v, n, kind, uns) => {
         if (o === "LEN") return c.value.length;
       } else if (c.kind === "DICT") {
         if (o === "SET") { c.value.set(String(args[0]), args[1]); return -1; }
-        if (o === "GET") return c.value.get(String(args[0]));
+        if (o === "GET") {
+          const key = String(args[0]);
+          if (!c.value.has(key)) return fail("UXB_COLLECTION_KEY", "DICT key not found");
+          return c.value.get(key);
+        }
         if (o === "KEYAT") { const i = Number(args[0]) | 0; const keys = Array.from(c.value.keys()); if (i < 0 || i >= keys.length) return fail("UXB_COLLECTION_INDEX", "DICT key index out of range"); return keys[i]; }
         if (o === "VALUEAT") { const i = Number(args[0]) | 0; const values = Array.from(c.value.values()); if (i < 0 || i >= values.length) return fail("UXB_COLLECTION_INDEX", "DICT value index out of range"); return values[i]; }
         if (o === "HAS") return c.value.has(String(args[0])) ? -1 : 0;   // S-569/S-246: dilde DOGRU = -1 (AST, MIR, x64 ile ayni)
@@ -1299,7 +1346,7 @@ const shiftBig = (v, n, kind, uns) => {
   // separators, INPUT # reads one line, BINARY/RANDOM GET/PUT move 1, 2 or 4 bytes (default 4 or the record
   // length) at 1-based positions, 4-byte values are signed I32, reading past the end is an error.
   // Without a file system (browser) every file statement fails with UXB_FILE_PROVIDER_MISSING.
-  const fileOps = new Set(["OPEN", "CLOSE", "EOF", "LOF", "SEEK", "GET", "PUT", "INPUTF", "FILE_PRINT_BEGIN", "FILE_PRINT_ITEM", "FILE_PRINT_END"]);
+  const fileOps = new Set(["OPEN", "CLOSE", "EOF", "LOF", "SEEK", "GET", "PUT", "INPUTF", "FILE_PRINT_BEGIN", "FILE_PRINT_ITEM", "FILE_PRINT_END", "__UXB_KILL", "__UXB_MKDIR", "__UXB_RMDIR", "__UXB_NAME", "__UXB_DIR_FIRST", "__UXB_DIR_NEXT", "__UXB_OPEN_ERROR"]);
   const nodeFiles = nodeProcess ? {
     files: new Map(),
     printing: [],
@@ -1351,8 +1398,13 @@ const shiftBig = (v, n, kind, uns) => {
       const fs = this.fs();
       switch (name) {
         case "OPEN": {
+          // S-434: a failed OPEN leaves its message for __UXB_OPEN_ERROR(); the statement the parser put after OPEN
+          // throws it (catchable by TRY, same text as the MIR interpreter, native x64 and WASM).
+          this.openError = "";
           const path = String(args[0] ?? ""), raw = String(args[1] ?? "").toUpperCase();
           const mode = ({ I: "INPUT", IN: "INPUT", O: "OUTPUT", A: "APPEND", B: "BINARY", R: "RANDOM", RAND: "RANDOM" })[raw] || raw;
+          const chNum = Math.trunc(Number(args[2]));
+          if (!(chNum >= 1 && chNum <= 255)) { this.openError = `UXB_FILE_OPEN: channel must be in 1..255, not ${Number.isFinite(chNum) ? chNum : 0}`; return 0; }
           const c = this.channel(args[2]);
           if (this.files.has(c)) return fail("UXB_FILE_CHANNEL_IN_USE", `UXB_FILE_CHANNEL_IN_USE: channel ${c} is already open`);
           const flags = { INPUT: "r", OUTPUT: "w", APPEND: "a", BINARY: "r+", RANDOM: "r+" }[mode];
@@ -1365,8 +1417,9 @@ const shiftBig = (v, n, kind, uns) => {
           let fd;
           try { fd = fs.openSync(path, flags); }
           catch (error) {
-            if ((mode !== "BINARY" && mode !== "RANDOM") || error.code !== "ENOENT") return fail("UXB_FILE_OPEN", `UXB_FILE_OPEN: ${path}: ${error.code || error.message}`);
-            fd = fs.openSync(path, "w+");
+            if ((mode !== "BINARY" && mode !== "RANDOM") || error.code !== "ENOENT") { this.openError = `UXB_FILE_OPEN: could not open ${path} (missing, no access, or the folder does not exist)`; return 0; }
+            try { fd = fs.openSync(path, "w+"); }
+            catch { this.openError = `UXB_FILE_OPEN: could not open ${path} (missing, no access, or the folder does not exist)`; return 0; }
           }
           const position = mode === "APPEND" ? fs.fstatSync(fd).size : 0;
           this.files.set(c, { fd, mode, position, recordLength, readable: mode !== "OUTPUT" && mode !== "APPEND", writable: mode !== "INPUT" });
@@ -1406,6 +1459,34 @@ const shiftBig = (v, n, kind, uns) => {
         }
         case "EOF": { const file = this.state(args[0]); return file.position >= this.size(file) ? -1 : 0; }
         case "LOF": return this.size(this.state(args[0]));
+        // S-362: KILL / MKDIR / RMDIR / NAME answer 1 (done) or 0 (failed); the parser turns 0 into THROW "UXB_FILE_...".
+        case "__UXB_KILL": try { if (!fs.statSync(String(args[0] ?? "")).isFile()) return 0; fs.unlinkSync(String(args[0] ?? "")); return 1; } catch { return 0; }
+        case "__UXB_MKDIR": try { fs.mkdirSync(String(args[0] ?? "")); return 1; } catch { return 0; }
+        case "__UXB_RMDIR": try { fs.rmdirSync(String(args[0] ?? "")); return 1; } catch { return 0; }
+        // S-362: DIR(pattern) / DIR() -- plain files matching the last path part (* and ?, case-insensitive, "*.*" = "*"),
+        // sorted with ASCII case folding, the same list the MIR interpreter and the native runtime hand out.
+        case "__UXB_DIR_FIRST": {
+          this.dirList = []; this.dirPos = 0;
+          const pat = String(args[0] ?? "");
+          if (pat === "") return "";
+          const cut = Math.max(pat.lastIndexOf("/"), pat.lastIndexOf("\\"));
+          const dir = cut >= 0 ? pat.slice(0, cut + 1) : "";
+          let mask = cut >= 0 ? pat.slice(cut + 1) : pat;
+          if (mask === "*.*") mask = "*";
+          const re = new RegExp("^" + mask.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$", "i");
+          const fold = (s) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+          try {
+            this.dirList = fs.readdirSync(dir === "" ? "." : dir, { withFileTypes: true })
+              .filter((e) => e.isFile() && re.test(e.name)).map((e) => e.name)
+              .sort((a, b) => { const x = fold(a), y = fold(b); return x < y ? -1 : x > y ? 1 : 0; });
+          } catch { this.dirList = []; }
+          if (this.dirList.length === 0) return "";
+          this.dirPos = 1;
+          return this.dirList[0];
+        }
+        case "__UXB_OPEN_ERROR": return String(this.openError ?? "");
+        case "__UXB_DIR_NEXT": { const l = this.dirList || []; if ((this.dirPos | 0) >= l.length) return ""; return l[this.dirPos++]; }
+        case "__UXB_NAME": try { const from = String(args[0] ?? ""), to = String(args[1] ?? ""); if (from === "" || to === "" || fs.existsSync(to)) return 0; fs.renameSync(from, to); return 1; } catch { return 0; }
         case "SEEK": {
           const file = this.state(args[0]);
           if (args.length >= 2) {

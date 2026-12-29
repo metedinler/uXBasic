@@ -82,8 +82,9 @@ Private Function UXBAdim14WriteWasmRunner(ByRef moduleValue As MIRModule, ByRef 
     runnerText &= "  try { entry(); } catch(error) { if(!error || !error.uxbProgramEnd) failure=error; }" & Chr(10)
     runnerText &= "  finally { try { if(globalThis.uxbWasmCloseFiles) globalThis.uxbWasmCloseFiles(); } catch(error) { failure ??= error; } }" & Chr(10)
     runnerText &= "  if(!failure && globalThis.uxbWasmTasksFinish) { try { globalThis.uxbWasmTasksFinish(); } catch(error) { failure=error; } }" & Chr(10)
+    ' S-438: an uncaught error is written as on JS ("uXBasic runtime error: <text>", exit code 1), never as a raw stack.
     runnerText &= "  if(failure) throw failure;" & Chr(10)
-    runnerText &= "}).catch((error) => { if (error && error.uxbProgramEnd) return; console.error(error); process.exitCode = 1; });" & Chr(10)
+    runnerText &= "}).catch((error) => { if (error && error.uxbProgramEnd) return; const m=(error && error.message !== undefined) ? String(error.message) : String(error); console.error(m.startsWith('uXBasic runtime error: ') ? m : 'uXBasic runtime error: ' + m); process.exitCode = 1; });" & Chr(10)
     Return UXBAdim14WasmWriteText(runnerPath, runnerText, errText)
 End Function
 

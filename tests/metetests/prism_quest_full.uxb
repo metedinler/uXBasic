@@ -1,0 +1,1964 @@
+' Prism Quest: hedef uXBasic BSS1.0, MODULAR production scenario.
+' The imported wrappers are target-capability providers, not compiler keywords.
+INCLUDE "include/modules/uxfs.uxmh"
+INCLUDE "include/modules/uxjson.uxmh"
+INCLUDE "include/modules/uxterminal.uxmh"
+' ---- BEGIN src/00_contract.bas ----
+' Prism Quest BSS 1.0 — hedef uXBasic / korunan kararlar, 09.11.2026.
+' Hedef dilin bütün özelliklerinin uygulandigi varsayilir. Bu kaynak derlenmis/test edilmis iddiasi degildir.
+' Her anahtar ve silah oyuncu durumunda fiziksel bir esyadir. Oda 0 oyun-sonu, 1..25 oyun haritasidir.
+CONST SON_ODA AS I32 = 25
+CONST SON_ESYA AS I32 = 30
+CONST DOLAP AS I32 = 13
+CONST HEDEF_PRIZMA AS I32 = 19
+CONST ILK_SILAH AS I32 = 15
+CONST KAPALI AS I32 = 0
+CONST ACIK AS I32 = 1
+CONST KILIT AS I32 = -2
+
+ENUM YonKodu AS I32
+    Yok = 0
+    Kuzey = 1
+    Guney = 2
+    Dogu = 3
+    Bati = 4
+END ENUM
+
+ENUM KomutTuru AS I32
+    Belirsiz = 0
+    Git = 1
+    Bak = 2
+    Al = 3
+    Birak = 4
+    Saldir = 5
+    Kullan = 6
+    Incele = 7
+    Konus = 8
+    Envanter = 9
+    Harita = 10
+    Yardim = 11
+    Kaydet = 12
+    Yukle = 13
+    Cik = 14
+    Durum = 15
+    Hile = 16
+    Gecmis = 17
+    Rota = 18
+END ENUM
+
+ENUM EsyaTuru AS I32
+    Anahtar = 1
+    Trol = 2
+    Silah = 3
+    Dekor = 4
+    Kisi = 5
+    Diger = 6
+END ENUM
+
+TYPE Oda
+    Kuzey AS I32
+    Guney AS I32
+    Dogu AS I32
+    Bati AS I32
+    Goruldu AS BOOLEAN
+END TYPE
+
+TYPE Esya
+    Ad AS STRING
+    OdaNo AS I32        ' -1: cantada; 0: oyun disi; 1..25: oda
+    Renk AS I32
+    Alinabilir AS BOOLEAN
+    Gizli AS BOOLEAN
+    Silah AS BOOLEAN
+    Tur AS EsyaTuru     ' ENUM: anahtar/trol/silah/dekor/kisi/diger
+END TYPE
+
+TYPE Soru
+    Metin AS STRING
+    SecenekA AS STRING
+    SecenekB AS STRING
+    SecenekC AS STRING
+    SecenekD AS STRING
+    Kabul AS STRING     ' or. "ad": iki secenek de dogru
+END TYPE
+
+TYPE Komut
+    Kod AS KomutTuru
+    Nesne AS STRING
+    Yon AS YonKodu
+    Ham AS STRING
+END TYPE
+
+PIPE Temizle(girdi AS STRING) AS STRING
+    RETURN LCASE(TRIM(girdi))
+END PIPE
+
+FUNCTION Sayiyazi(n AS I32) AS STRING
+    RETURN LTRIM(STR(n))
+END FUNCTION
+
+FUNCTION Baslar(metin AS STRING, onek AS STRING) AS BOOLEAN
+    IF LEN(metin) < LEN(onek) THEN RETURN FALSE
+    RETURN LEFT(metin, LEN(onek)) == onek
+END FUNCTION
+
+FUNCTION SonrasiniAl(metin AS STRING, onek AS STRING) AS STRING
+    IF LEN(metin) <= LEN(onek) THEN RETURN ""
+    RETURN TRIM(MID(metin, LEN(onek) + 1))
+END FUNCTION
+
+MODULE PrismRenk
+    FUNCTION Ad(kod AS I32) AS STRING
+        SELECT CASE kod
+            CASE 12
+                RETURN "RED"
+            CASE 6
+                RETURN "ORANGE"
+            CASE 14
+                RETURN "YELLOW"
+            CASE 10
+                RETURN "GREEN"
+            CASE 9
+                RETURN "BLUE"
+            CASE 1
+                RETURN "INDIGO"
+            CASE 5
+                RETURN "VIOLET"
+            CASE 8
+                RETURN "SKELETON"
+            CASE ELSE
+                RETURN "COLOR " + Sayiyazi(kod)
+        END SELECT
+    END FUNCTION
+END MODULE
+
+FUNCTION YonAdi(yon AS YonKodu) AS STRING
+    SELECT CASE yon
+        CASE YonKodu.Kuzey
+            RETURN "NORTH"
+        CASE YonKodu.Guney
+            RETURN "SOUTH"
+        CASE YonKodu.Dogu
+            RETURN "EAST"
+        CASE YonKodu.Bati
+            RETURN "WEST"
+    END SELECT
+    RETURN "UNKNOWN"
+END FUNCTION
+
+FUNCTION YonOku(metin AS STRING) AS YonKodu
+    SELECT CASE Temizle(metin)
+        CASE "north", "n", "kuzey", "k"
+            RETURN YonKodu.Kuzey
+        CASE "south", "s", "guney", "g"
+            RETURN YonKodu.Guney
+        CASE "east", "e", "dogu", "d"
+            RETURN YonKodu.Dogu
+        CASE "west", "w", "bati", "b"
+            RETURN YonKodu.Bati
+    END SELECT
+    RETURN YonKodu.Yok
+END FUNCTION
+
+FUNCTION EsyaGorunur(e AS Esya) AS BOOLEAN
+    RETURN e.OdaNo > 0 AND e.Gizli == FALSE
+END FUNCTION
+
+
+TYPE OyunOzet
+    OdaNo AS I32
+    SilahNo AS I32
+    Hamle AS I32
+    YenilenTrol AS I32
+    Kazandi AS BOOLEAN
+    Bitti AS BOOLEAN
+    Hileli AS BOOLEAN
+END TYPE
+' ---- END src/00_contract.bas ----
+' ---- BEGIN src/05_uxcommand.bas ----
+' uxcommand — application/library layer, NOT new BASIC keywords.
+' The constructor registers aliases; parser logic is not repeated for every verb.
+' U014 nominal ENUM, U066 typed RESULT, and target DICT are exercised here.
+TYPE KomutOneki
+    Metin AS STRING
+    Tip AS KomutTuru
+END TYPE
+
+CLASS KomutSozluk
+PRIVATE:
+    DIM Kesin AS DICT
+    DIM Onekler(31) AS KomutOneki
+    DIM OnekSayisi AS I32
+
+    METHOD Duz(kelime AS STRING, tur AS KomutTuru)
+        DICTSET(Kesin, kelime, I32(tur))
+    END METHOD
+
+    METHOD Ek(onek AS STRING, tur AS KomutTuru)
+        IF OnekSayisi >= 32 THEN RETURN
+        Onekler(OnekSayisi).Metin = onek
+        Onekler(OnekSayisi).Tip = tur
+        OnekSayisi = OnekSayisi + 1
+    END METHOD
+
+PUBLIC:
+    CONSTRUCTOR()
+        Kesin = DICT_NEW()
+        OnekSayisi = 0
+        ME.Duz("look", KomutTuru.Bak)
+        ME.Duz("bak", KomutTuru.Bak)
+        ME.Duz("l", KomutTuru.Bak)
+        ME.Duz("inventory", KomutTuru.Envanter)
+        ME.Duz("inv", KomutTuru.Envanter)
+        ME.Duz("i", KomutTuru.Envanter)
+        ME.Duz("envanter", KomutTuru.Envanter)
+        ME.Duz("map", KomutTuru.Harita)
+        ME.Duz("harita", KomutTuru.Harita)
+        ME.Duz("m", KomutTuru.Harita)
+        ME.Duz("help", KomutTuru.Yardim)
+        ME.Duz("yardim", KomutTuru.Yardim)
+        ME.Duz("?", KomutTuru.Yardim)
+        ME.Duz("save", KomutTuru.Kaydet)
+        ME.Duz("kaydet", KomutTuru.Kaydet)
+        ME.Duz("load", KomutTuru.Yukle)
+        ME.Duz("yukle", KomutTuru.Yukle)
+        ME.Duz("quit", KomutTuru.Cik)
+        ME.Duz("exit", KomutTuru.Cik)
+        ME.Duz("cik", KomutTuru.Cik)
+        ME.Duz("status", KomutTuru.Durum)
+        ME.Duz("durum", KomutTuru.Durum)
+        ME.Duz("history", KomutTuru.Gecmis)
+        ME.Duz("gecmis", KomutTuru.Gecmis)
+        ME.Duz("warp here", KomutTuru.Hile)
+        ME.Duz("see all", KomutTuru.Hile)
+        ' Longest-first is not required: all prefixes terminate in a space.
+        ME.Ek("pick up ", KomutTuru.Al)
+        ME.Ek("get ", KomutTuru.Al)
+        ME.Ek("take ", KomutTuru.Al)
+        ME.Ek("al ", KomutTuru.Al)
+        ME.Ek("drop ", KomutTuru.Birak)
+        ME.Ek("birak ", KomutTuru.Birak)
+        ME.Ek("attack ", KomutTuru.Saldir)
+        ME.Ek("saldir ", KomutTuru.Saldir)
+        ME.Ek("use ", KomutTuru.Kullan)
+        ME.Ek("kullan ", KomutTuru.Kullan)
+        ME.Ek("look at ", KomutTuru.Incele)
+        ME.Ek("examine ", KomutTuru.Incele)
+        ME.Ek("incele ", KomutTuru.Incele)
+        ME.Ek("talk to ", KomutTuru.Konus)
+        ME.Ek("speak with ", KomutTuru.Konus)
+        ME.Ek("konus ", KomutTuru.Konus)
+        ME.Ek("go ", KomutTuru.Git)
+        ME.Ek("git ", KomutTuru.Git)
+        ME.Ek("route ", KomutTuru.Rota)
+        ME.Ek("rota ", KomutTuru.Rota)
+        ME.Ek("warp ", KomutTuru.Hile)
+        ME.Ek("give me ", KomutTuru.Hile)
+    END CONSTRUCTOR
+
+    METHOD Oku(ham AS STRING) AS RESULT OF Komut, STRING
+        DIM s AS STRING = Temizle(ham)
+        DIM c AS Komut
+        DIM i AS I32
+        DIM kelime AS STRING
+        c.Ham = s
+        c.Kod = KomutTuru.Belirsiz
+        c.Yon = YonKodu.Yok
+        c.Nesne = ""
+        IF s == "" THEN RETURN Err("Empty command. Type HELP.")
+        IF LEN(s) > 256 THEN RETURN Err("Command exceeds 256 characters.")
+        c.Yon = YonOku(s)
+        IF c.Yon <> YonKodu.Yok THEN
+            c.Kod = KomutTuru.Git
+            RETURN Ok(c)
+        END IF
+        IF DICTHAS(Kesin, s) THEN
+            c.Kod = KomutTuru(I32(DICTGET(Kesin, s)))
+            IF c.Kod == KomutTuru.Hile THEN c.Nesne = s
+            RETURN Ok(c)
+        END IF
+        FOR i = 0 TO OnekSayisi - 1
+            kelime = Onekler(i).Metin
+            IF Baslar(s, kelime) THEN
+                c.Kod = Onekler(i).Tip
+                c.Nesne = SonrasiniAl(s, kelime)
+                IF c.Nesne == "" THEN RETURN Err("An argument is required for " + TRIM(kelime))
+                IF c.Kod == KomutTuru.Git THEN
+                    c.Yon = YonOku(c.Nesne)
+                    IF c.Yon == YonKodu.Yok THEN RETURN Err("Unknown direction: " + c.Nesne)
+                END IF
+                IF c.Kod == KomutTuru.Hile THEN c.Nesne = s
+                RETURN Ok(c)
+            END IF
+        NEXT i
+        SELECT CASE s
+            CASE "get", "take", "al", "drop", "birak", "attack", "saldir", "use", "kullan", "examine", "incele", "talk to", "konus", "go", "git", "route", "rota", "warp", "give me"
+                RETURN Err("Command argument is missing.")
+        END SELECT
+        RETURN Err("Unknown command: " + s + ". Type HELP.")
+    END METHOD
+END CLASS
+
+' Compatibility function for old tests. Production engine owns one dictionary.
+FUNCTION KomutOku(ham AS STRING) AS RESULT OF Komut, STRING
+    DIM parser AS KomutSozluk = NEW KomutSozluk()
+    DIM sonuc AS RESULT OF Komut, STRING = parser.Oku(ham)
+    DELETE parser
+    RETURN sonuc
+END FUNCTION
+' ---- END src/05_uxcommand.bas ----
+' ---- BEGIN src/10_world.bas ----
+
+' Veriler 18.11.2026 tarihli oyunun roomsitems() tablosundan aktarıldı.
+' Tek merkezli veri modeli; yinelenen olay/oda IF'leri azaltildi.
+CLASS OyunDurumu
+PUBLIC:
+    DIM Odalar(SON_ODA) AS Oda
+    DIM Esyalar(SON_ESYA) AS Esya
+    DIM Sorular(14) AS Soru
+    DIM Bulunulan AS I32
+    DIM TakiliSilah AS I32
+    DIM TurSayisi AS I32
+    DIM Hile AS BOOLEAN
+    DIM Bitti AS BOOLEAN
+    DIM Kazanildi AS BOOLEAN
+    DIM OyuncuAdi AS STRING
+    DIM Gunluk AS LIST
+    DIM Basarimlar AS SET
+
+    ' BSS U081: pure boundary invariant. Stronger semantic checks remain in Dogrula.
+    INVARIANT Bulunulan >= 1 AND Bulunulan <= SON_ODA
+    INVARIANT TakiliSilah >= 0 AND TakiliSilah <= SON_ESYA
+    INVARIANT TurSayisi >= 0
+
+    CONSTRUCTOR()
+        ME.Sifirla()
+    END CONSTRUCTOR
+
+    METHOD EsyaKur(id AS I32, ad AS STRING, oda AS I32, renk AS I32, tur AS EsyaTuru, alinabilir AS BOOLEAN, gizli AS BOOLEAN, silah AS BOOLEAN)
+        Esyalar(id).Ad = ad
+        Esyalar(id).OdaNo = oda
+        Esyalar(id).Renk = renk
+        Esyalar(id).Tur = tur
+        Esyalar(id).Alinabilir = alinabilir
+        Esyalar(id).Gizli = gizli
+        Esyalar(id).Silah = silah
+    END METHOD
+
+    METHOD Sifirla()
+        DIM i AS I32
+        Bulunulan = 7
+        TakiliSilah = 0
+        TurSayisi = 0
+        OyuncuAdi = ""
+        Gunluk = ()
+        Basarimlar = {}
+        Hile = FALSE
+        Bitti = FALSE
+        Kazanildi = FALSE
+        FOR i = 0 TO SON_ODA
+            Odalar(i).Kuzey = KAPALI
+            Odalar(i).Guney = KAPALI
+            Odalar(i).Dogu = KAPALI
+            Odalar(i).Bati = KAPALI
+            Odalar(i).Goruldu = FALSE
+        NEXT i
+        FOR i = 0 TO SON_ESYA
+            EsyaKur(i, "", 0, 7, EsyaTuru.Diger, FALSE, TRUE, FALSE)
+        NEXT i
+        ' Kaynak oyundaki 26 tanimli nesne: 0..25
+        EsyaKur(0, "yourself", -1, 15, EsyaTuru.Diger, FALSE, TRUE, FALSE)
+        EsyaKur(1, "red key", 10, 12, EsyaTuru.Anahtar, FALSE, TRUE, FALSE)
+        EsyaKur(2, "orange key", 20, 6, EsyaTuru.Anahtar, FALSE, TRUE, FALSE)
+        EsyaKur(3, "yellow key", 14, 14, EsyaTuru.Anahtar, FALSE, TRUE, FALSE)
+        EsyaKur(4, "green key", 1, 10, EsyaTuru.Anahtar, FALSE, TRUE, FALSE)
+        EsyaKur(5, "blue key", 12, 9, EsyaTuru.Anahtar, FALSE, TRUE, FALSE)
+        EsyaKur(6, "indigo key", 24, 1, EsyaTuru.Anahtar, FALSE, TRUE, FALSE)
+        EsyaKur(7, "violet key", 8, 5, EsyaTuru.Anahtar, FALSE, TRUE, FALSE)
+        EsyaKur(8, "troll", 10, 12, EsyaTuru.Trol, FALSE, FALSE, FALSE)
+        EsyaKur(9, "troll", 20, 6, EsyaTuru.Trol, FALSE, FALSE, FALSE)
+        EsyaKur(10, "troll", 14, 14, EsyaTuru.Trol, FALSE, FALSE, FALSE)
+        EsyaKur(11, "troll", 1, 10, EsyaTuru.Trol, FALSE, FALSE, FALSE)
+        EsyaKur(12, "troll", 12, 9, EsyaTuru.Trol, FALSE, FALSE, FALSE)
+        EsyaKur(13, "troll", 24, 1, EsyaTuru.Trol, FALSE, FALSE, FALSE)
+        EsyaKur(14, "troll", 8, 5, EsyaTuru.Trol, FALSE, FALSE, FALSE)
+        EsyaKur(15, "laser pointer", 6, 12, EsyaTuru.Silah, TRUE, FALSE, TRUE)
+        EsyaKur(16, "gamma knife", 5, 13, EsyaTuru.Silah, TRUE, FALSE, TRUE)
+        EsyaKur(17, "photon gun", 24, 11, EsyaTuru.Silah, TRUE, FALSE, TRUE)
+        EsyaKur(18, "spectral prism", 16, 12, EsyaTuru.Dekor, FALSE, FALSE, FALSE)
+        EsyaKur(19, "prism", 16, 15, EsyaTuru.Diger, TRUE, TRUE, FALSE)
+        EsyaKur(20, "alex", 2, 12, EsyaTuru.Kisi, FALSE, FALSE, FALSE)
+        EsyaKur(21, "mirror", 17, 15, EsyaTuru.Diger, TRUE, FALSE, FALSE)
+        EsyaKur(22, "sun", 7, 14, EsyaTuru.Silah, TRUE, FALSE, TRUE)
+        EsyaKur(23, "flask", 7, 13, EsyaTuru.Diger, FALSE, FALSE, FALSE)
+        EsyaKur(24, "keys", 9, 14, EsyaTuru.Diger, TRUE, FALSE, FALSE)
+        EsyaKur(25, "skeleton key", 4, 8, EsyaTuru.Anahtar, TRUE, FALSE, FALSE)
+        ' Ham labirent kenarlari; kilit kodu -2 - renk indexidir.
+        Odalar(1).Guney = ACIK
+        Odalar(2).Guney = ACIK
+        Odalar(2).Dogu = ACIK
+        Odalar(3).Guney = ACIK
+        Odalar(3).Bati = ACIK
+        Odalar(4).Dogu = ACIK
+        Odalar(5).Guney = ACIK
+        Odalar(5).Bati = ACIK
+        Odalar(6).Kuzey = KILIT - 6
+        Odalar(6).Dogu = ACIK
+        Odalar(6).Guney = ACIK
+        Odalar(7).Kuzey = ACIK
+        Odalar(7).Bati = ACIK
+        Odalar(8).Kuzey = ACIK
+        Odalar(8).Dogu = ACIK
+        Odalar(9).Bati = ACIK
+        Odalar(9).Dogu = ACIK
+        Odalar(10).Kuzey = KILIT - 14
+        Odalar(10).Bati = ACIK
+        Odalar(11).Kuzey = ACIK
+        Odalar(11).Dogu = ACIK
+        Odalar(12).Guney = ACIK
+        Odalar(12).Bati = ACIK
+        Odalar(13).Guney = KILIT - 8
+        Odalar(14).Guney = ACIK
+        Odalar(15).Guney = KILIT - 8
+        Odalar(16).Guney = ACIK
+        Odalar(17).Kuzey = ACIK
+        Odalar(17).Dogu = ACIK
+        Odalar(18).Bati = ACIK
+        Odalar(18).Dogu = ACIK
+        Odalar(19).Kuzey = KILIT - 12
+        Odalar(19).Bati = ACIK
+        Odalar(19).Dogu = ACIK
+        Odalar(20).Guney = KILIT - 10
+        Odalar(20).Bati = ACIK
+        Odalar(21).Kuzey = KILIT - 5
+        Odalar(21).Dogu = ACIK
+        Odalar(22).Bati = KILIT - 1
+        Odalar(22).Dogu = ACIK
+        Odalar(23).Bati = KILIT - 9
+        Odalar(23).Dogu = ACIK
+        Odalar(24).Bati = ACIK
+        Odalar(24).Dogu = ACIK
+        Odalar(25).Kuzey = ACIK
+        Odalar(25).Bati = ACIK
+        ME.SorulariKur()
+        Odalar(Bulunulan).Goruldu = TRUE
+        LISTADD(Gunluk, "New game")
+    END METHOD
+
+    METHOD SorulariKur()
+        Sorular(8).Metin = "Which of the above are the primary colors of light?"
+        Sorular(8).SecenekA = "red, yellow, blue"
+        Sorular(8).SecenekB = "red, green, blue"
+        Sorular(8).SecenekC = "red, white, blue"
+        Sorular(8).SecenekD = "cyan, magenta, yellow"
+        Sorular(8).Kabul = "b"
+        Sorular(9).Metin = "Which of the above can cause sunburn?"
+        Sorular(9).SecenekA = "radio waves"
+        Sorular(9).SecenekB = "infrared light"
+        Sorular(9).SecenekC = "ultraviolet light"
+        Sorular(9).SecenekD = "gamma rays"
+        Sorular(9).Kabul = "c"
+        Sorular(10).Metin = "Which of the above has a longer wavelength than orange light?"
+        Sorular(10).SecenekA = "red light"
+        Sorular(10).SecenekB = "green light"
+        Sorular(10).SecenekC = "yellow light"
+        Sorular(10).SecenekD = "blue light"
+        Sorular(10).Kabul = "a"
+        Sorular(11).Metin = "Which of the above is used in microwaves to cook food?"
+        Sorular(11).SecenekA = "radio waves"
+        Sorular(11).SecenekB = "microwaves"
+        Sorular(11).SecenekC = "visible light"
+        Sorular(11).SecenekD = "x-rays"
+        Sorular(11).Kabul = "b"
+        Sorular(12).Metin = "Which of the above is used for night vision?"
+        Sorular(12).SecenekA = "microwaves"
+        Sorular(12).SecenekB = "gamma rays"
+        Sorular(12).SecenekC = "visible light"
+        Sorular(12).SecenekD = "infrared light"
+        Sorular(12).Kabul = "d"
+        Sorular(13).Metin = "Which of the above are used in fiber optics?"
+        Sorular(13).SecenekA = "total internal refraction"
+        Sorular(13).SecenekB = "total internal confusion"
+        Sorular(13).SecenekC = "total internal reflection"
+        Sorular(13).SecenekD = "your mom"
+        Sorular(13).Kabul = "c"
+        Sorular(14).Metin = "Which of the above is the speed of light in a vacuum?"
+        Sorular(14).SecenekA = "186,282.4 miles per second"
+        Sorular(14).SecenekB = "136646 miles per second"
+        Sorular(14).SecenekC = "670.57 million miles per hour"
+        Sorular(14).SecenekD = "299,792,458 meters per second"
+        Sorular(14).Kabul = "ad"
+    END METHOD
+
+    METHOD Cikis(odaNo AS I32, yon AS YonKodu) AS I32
+        IF odaNo < 1 OR odaNo > SON_ODA THEN RETURN KAPALI
+        SELECT CASE yon
+            CASE YonKodu.Kuzey
+                RETURN Odalar(odaNo).Kuzey
+            CASE YonKodu.Guney
+                RETURN Odalar(odaNo).Guney
+            CASE YonKodu.Dogu
+                RETURN Odalar(odaNo).Dogu
+            CASE YonKodu.Bati
+                RETURN Odalar(odaNo).Bati
+        END SELECT
+        RETURN KAPALI
+    END METHOD
+
+    METHOD CikisKur(odaNo AS I32, yon AS YonKodu, deger AS I32)
+        IF odaNo < 1 OR odaNo > SON_ODA THEN RETURN
+        SELECT CASE yon
+            CASE YonKodu.Kuzey
+                Odalar(odaNo).Kuzey = deger
+            CASE YonKodu.Guney
+                Odalar(odaNo).Guney = deger
+            CASE YonKodu.Dogu
+                Odalar(odaNo).Dogu = deger
+            CASE YonKodu.Bati
+                Odalar(odaNo).Bati = deger
+        END SELECT
+    END METHOD
+
+    METHOD Komsu(odaNo AS I32, yon AS YonKodu) AS I32
+        DIM h AS I32 = odaNo
+        SELECT CASE yon
+            CASE YonKodu.Kuzey
+                h = odaNo - 5
+            CASE YonKodu.Guney
+                h = odaNo + 5
+            CASE YonKodu.Dogu
+                IF odaNo MOD 5 == 0 THEN RETURN 0
+                h = odaNo + 1
+            CASE YonKodu.Bati
+                IF odaNo MOD 5 == 1 THEN RETURN 0
+                h = odaNo - 1
+            CASE ELSE
+                RETURN 0
+        END SELECT
+        IF h < 1 OR h > SON_ODA THEN RETURN 0
+        RETURN h
+    END METHOD
+
+    METHOD EsyaBul(ad AS STRING, nerede AS I32) AS I32
+        ' nerede: -1 canta, 1 yer (mevcut oda), 2 iki konumdan biri.
+        ' Eski Prism Quest'te odadaki gorunen 18 ve gizli kazanilan 19 ayri nesnelerdir.
+        DIM i AS I32
+        DIM aranan AS STRING = Temizle(ad)
+        IF aranan == "prism" AND Bulunulan == 16 AND nerede <> -1 THEN RETURN HEDEF_PRIZMA
+        FOR i = 0 TO SON_ESYA
+            IF Temizle(Esyalar(i).Ad) == aranan THEN
+                IF (nerede == -1 AND Esyalar(i).OdaNo == -1) OR (nerede == 1 AND Esyalar(i).OdaNo == Bulunulan) OR (nerede == 2 AND (Esyalar(i).OdaNo == Bulunulan OR Esyalar(i).OdaNo == -1)) THEN
+                    RETURN i
+                END IF
+            END IF
+        NEXT i
+        RETURN -1
+    END METHOD
+
+    METHOD SilahVarmi() AS BOOLEAN
+        IF TakiliSilah <> 15 AND TakiliSilah <> 16 AND TakiliSilah <> 17 AND TakiliSilah <> 22 THEN RETURN FALSE
+        IF Esyalar(TakiliSilah).OdaNo <> -1 THEN RETURN FALSE
+        RETURN Esyalar(TakiliSilah).Silah
+    END METHOD
+
+    METHOD TumTrollarGitti() AS BOOLEAN
+        DIM i AS I32
+        FOR i = 8 TO 14
+            IF Esyalar(i).OdaNo > 0 THEN RETURN FALSE
+        NEXT i
+        RETURN TRUE
+    END METHOD
+
+    METHOD BasarimlariYenile()
+        DIM i AS I32
+        Basarimlar = {}
+        FOR i = 8 TO 14
+            IF Esyalar(i).OdaNo == 0 THEN SETADD(Basarimlar, "troll-" + Sayiyazi(i))
+        NEXT i
+        IF Kazanildi THEN SETADD(Basarimlar, "prism")
+    END METHOD
+
+    METHOD Dogrula() AS BOOLEAN
+        DIM i AS I32
+        DIM eldekiSilah AS I32 = 0
+        IF Bulunulan < 1 OR Bulunulan > SON_ODA THEN RETURN FALSE
+        IF TurSayisi < 0 THEN RETURN FALSE
+        IF TakiliSilah <> 0 AND TakiliSilah <> 15 AND TakiliSilah <> 16 AND TakiliSilah <> 17 AND TakiliSilah <> 22 THEN RETURN FALSE
+        IF TakiliSilah <> 0 THEN
+            IF NOT ME.SilahVarmi() THEN RETURN FALSE
+        END IF
+        IF Kazanildi AND Esyalar(HEDEF_PRIZMA).OdaNo <> -1 THEN RETURN FALSE
+        IF Esyalar(0).OdaNo <> -1 THEN RETURN FALSE
+        IF Bitti AND Kazanildi AND Hile == FALSE AND Esyalar(19).OdaNo <> -1 THEN RETURN FALSE
+        FOR i = 0 TO SON_ESYA
+            IF Esyalar(i).OdaNo < -1 OR Esyalar(i).OdaNo > SON_ODA THEN RETURN FALSE
+            IF Esyalar(i).Silah AND Esyalar(i).OdaNo == -1 THEN eldekiSilah = eldekiSilah + 1
+        NEXT i
+        IF eldekiSilah > 1 THEN RETURN FALSE
+        IF eldekiSilah == 1 AND TakiliSilah == 0 THEN RETURN FALSE
+        IF eldekiSilah == 0 AND TakiliSilah <> 0 THEN RETURN FALSE
+        RETURN TRUE
+    END METHOD
+END CLASS
+' ---- END src/10_world.bas ----
+' ---- BEGIN src/15_uxadventure.bas ----
+' uxadventure — reusable game rules and graph navigation, not new core commands.
+' No raw PTR/PEEK: 25 nodes fit a bounded queue, each node is visited once.
+MODULE UxAdventure
+    FUNCTION SilahSeviyesi(id AS I32) AS I32
+        SELECT CASE id
+            CASE 15
+                RETURN 1
+            CASE 16
+                RETURN 2
+            CASE 17
+                RETURN 3
+            CASE 22
+                RETURN 4
+        END SELECT
+        RETURN 0
+    END FUNCTION
+
+    FUNCTION GerekenSeviye(trol AS I32) AS I32
+        IF trol >= 8 AND trol <= 10 THEN RETURN 1
+        IF trol >= 11 AND trol <= 12 THEN RETURN 2
+        IF trol >= 13 AND trol <= 14 THEN RETURN 3
+        RETURN 100
+    END FUNCTION
+
+    FUNCTION SilahYeterli(durum AS OyunDurumu, trol AS I32) AS BOOLEAN
+        IF NOT durum.SilahVarmi() THEN RETURN FALSE
+        RETURN SilahSeviyesi(durum.TakiliSilah) >= GerekenSeviye(trol)
+    END FUNCTION
+
+    SUB GunlukEkle(durum AS OyunDurumu, aciklama AS STRING)
+        IF LISTLEN(durum.Gunluk) >= 200 THEN LISTREMOVE(durum.Gunluk, 0)
+        LISTADD(durum.Gunluk, aciklama)
+    END SUB
+
+    FUNCTION KapiAc(durum AS OyunDurumu, anahtar AS I32) AS RESULT OF STRING, STRING
+        DIM n AS I32
+        DIM renk AS I32
+        DIM kilit AS I32
+        IF anahtar < 1 OR anahtar > SON_ESYA THEN RETURN Err("Invalid key ID")
+        IF durum.Esyalar(anahtar).Tur <> EsyaTuru.Anahtar THEN RETURN Err("This is not a key")
+        IF durum.Esyalar(anahtar).OdaNo <> -1 THEN RETURN Err("Key is not carried")
+        renk = durum.Esyalar(anahtar).Renk
+        FOR n = 1 TO 4
+            kilit = durum.Cikis(durum.Bulunulan, YonKodu(n))
+            IF kilit == KILIT - renk THEN
+                durum.CikisKur(durum.Bulunulan, YonKodu(n), ACIK)
+                durum.Esyalar(anahtar).OdaNo = 0
+                durum.TurSayisi = durum.TurSayisi + 1
+                RETURN Ok(YonAdi(YonKodu(n)))
+            END IF
+        NEXT n
+        RETURN Err("No matching locked exit in this room")
+    END FUNCTION
+
+    FUNCTION YolBul(durum AS OyunDurumu, baslangic AS I32, hedef AS I32) AS RESULT OF STRING, STRING
+        DIM kuyruk(SON_ODA) AS I32
+        DIM gelen(SON_ODA) AS I32
+        DIM yonler(SON_ODA) AS STRING
+        DIM ilk AS I32 = 0
+        DIM son AS I32 = 1
+        DIM oda AS I32
+        DIM komsu AS I32
+        DIM yon AS I32
+        DIM i AS I32
+        DIM yol AS STRING = ""
+        DIM adim AS STRING
+        IF baslangic < 1 OR baslangic > SON_ODA OR hedef < 1 OR hedef > SON_ODA THEN
+            RETURN Err("Room must be between 1 and 25")
+        END IF
+        FOR i = 0 TO SON_ODA
+            gelen(i) = -1
+        NEXT i
+        gelen(baslangic) = baslangic
+        kuyruk(0) = baslangic
+        DO WHILE ilk < son
+            oda = kuyruk(ilk)
+            ilk = ilk + 1
+            IF oda == hedef THEN EXIT DO
+            FOR yon = 1 TO 4
+                IF durum.Cikis(oda, YonKodu(yon)) == ACIK THEN
+                    komsu = durum.Komsu(oda, YonKodu(yon))
+                    IF komsu > 0 THEN
+                        IF gelen(komsu) == -1 THEN
+                            gelen(komsu) = oda
+                            yonler(komsu) = YonAdi(YonKodu(yon))
+                            kuyruk(son) = komsu
+                            son = son + 1
+                        END IF
+                    END IF
+                END IF
+            NEXT yon
+        LOOP
+        IF gelen(hedef) == -1 THEN RETURN Err("No open route to room " + Sayiyazi(hedef))
+        oda = hedef
+        DO WHILE oda <> baslangic
+            adim = yonler(oda)
+            IF yol == "" THEN
+                yol = adim
+            ELSE
+                yol = adim + " -> " + yol
+            END IF
+            oda = gelen(oda)
+        LOOP
+        IF yol == "" THEN yol = "You are already there"
+        RETURN Ok(yol)
+    END FUNCTION
+END MODULE
+' ---- END src/15_uxadventure.bas ----
+' ---- BEGIN src/20_view.bas ----
+' Basit-kutuphane ile zengin terminal gorunumu: oyun mantigi bu sinifi bilmez.
+INTERFACE IOyunArayuzu
+    METHOD Acilis()
+    METHOD Yardim()
+    METHOD Yaz(metin AS STRING)
+    METHOD Sor(istem AS STRING) AS STRING
+    METHOD OdaGoster(durum AS OyunDurumu)
+    METHOD HaritaGoster(durum AS OyunDurumu)
+    METHOD EnvanterGoster(durum AS OyunDurumu)
+END INTERFACE
+
+CLASS KonsolArayuzu IMPLEMENTS IOyunArayuzu
+PUBLIC:
+    CONSTRUCTOR()
+        ' Terminal provider hedefte bulundu varsayilir, kod bagimsiz STDIN/OUT ile devam eder.
+        uxterminal.EnableAnsi()
+    END CONSTRUCTOR
+
+    METHOD Yaz(metin AS STRING)
+        PRINT metin
+    END METHOD
+
+    METHOD Sor(istem AS STRING) AS STRING
+        DIM yanit AS STRING
+        INPUT istem, yanit
+        RETURN yanit
+    END METHOD
+
+    METHOD Acilis()
+        CLS
+        PRINT "                                                            .   ."
+        PRINT "                WHITE LIGHT       /\\              / RED       "
+        PRINT "         ----------------------->/  \\------------/ ORANGE    "
+        PRINT "                               /____\\-----------/ YELLOW     "
+        PRINT "                                   \\---------/ GREEN         "
+        PRINT "                                    \\-------/ BLUE           "
+        PRINT "                                     \\-----/ INDIGO          "
+        PRINT "                                      \\---/ VIOLET           "
+        PRINT
+        PRINT "                  P R I S M    Q U E S T"
+        PRINT "             Mindless / uXBasic BSS 1.0 Edition"
+        PRINT
+        PRINT "   You must find the prism beyond a maze of spectral locks."
+        PRINT "   Seven trolls test your knowledge of light and science."
+        PRINT "   Type HELP for commands; SAVE and LOAD are supported."
+        PRINT
+        DIM bos AS STRING = ME.Sor(" Press enter to begin")
+        CLS
+        PRINT "You awake to find yourself in a dark room."
+    END METHOD
+
+    METHOD OdaGoster(durum AS OyunDurumu)
+        DIM i AS I32
+        DIM c AS I32
+        DIM yon AS I32
+        DIM cikis AS I32
+        DIM cikisYazi AS STRING = ""
+        DIM kilitYazi AS STRING = ""
+        DIM gorunen AS STRING = ""
+        PRINT
+        IF durum.Bulunulan == DOLAP THEN
+            PRINT "You are in the CLOSET. The exit is locked."
+            PRINT "A skeleton key, if you already carry one, might help."
+        ELSE
+            PRINT "You are in room "; durum.Bulunulan; "."
+        END IF
+        FOR i = 1 TO SON_ESYA
+            IF durum.Esyalar(i).OdaNo == durum.Bulunulan AND NOT durum.Esyalar(i).Gizli THEN
+                IF gorunen <> "" THEN gorunen = gorunen + ", "
+                gorunen = gorunen + UCASE(durum.Esyalar(i).Ad)
+            END IF
+        NEXT i
+        IF gorunen == "" THEN
+            PRINT "There are no visible items."
+        ELSE
+            PRINT "In the room you see: "; gorunen; "."
+        END IF
+        FOR yon = 1 TO 4
+            cikis = durum.Cikis(durum.Bulunulan, YonKodu(yon))
+            IF cikis == ACIK THEN
+                IF cikisYazi <> "" THEN cikisYazi = cikisYazi + ", "
+                cikisYazi = cikisYazi + YonAdi(YonKodu(yon))
+            ELSEIF cikis <= KILIT THEN
+                IF kilitYazi <> "" THEN kilitYazi = kilitYazi + ", "
+                kilitYazi = kilitYazi + YonAdi(YonKodu(yon)) + " (" + PrismRenk.Ad(-cikis - 2) + ")"
+            END IF
+        NEXT yon
+        IF cikisYazi == "" THEN cikisYazi = "none"
+        PRINT "Exits: "; cikisYazi
+        IF kilitYazi <> "" THEN PRINT "Locked: "; kilitYazi
+    END METHOD
+
+    METHOD HaritaGoster(durum AS OyunDurumu)
+        DIM y AS I32
+        DIM x AS I32
+        DIM r AS I32
+        DIM line AS STRING
+        DIM link AS STRING
+        PRINT
+        PRINT "            PRISM QUEST — VISITED ROOMS"
+        FOR y = 0 TO 4
+            line = "  "
+            FOR x = 1 TO 5
+                r = x + 5 * y
+                IF r == durum.Bulunulan THEN
+                    line = line + "[" + RIGHT("0" + Sayiyazi(r), 2) + "]"
+                ELSEIF durum.Odalar(r).Goruldu THEN
+                    line = line + " " + RIGHT("0" + Sayiyazi(r), 2) + " "
+                ELSE
+                    line = line + " ?? "
+                END IF
+                IF x < 5 THEN
+                    IF durum.Cikis(r, YonKodu.Dogu) == ACIK AND durum.Cikis(r + 1, YonKodu.Bati) == ACIK AND (durum.Odalar(r).Goruldu OR durum.Odalar(r + 1).Goruldu) THEN
+                        line = line + "=="
+                    ELSEIF durum.Cikis(r, YonKodu.Dogu) <= KILIT AND durum.Odalar(r).Goruldu THEN
+                        line = line + "##"
+                    ELSEIF durum.Cikis(r + 1, YonKodu.Bati) <= KILIT AND durum.Odalar(r + 1).Goruldu THEN
+                        line = line + "##"
+                    ELSE
+                        line = line + "  "
+                    END IF
+                END IF
+            NEXT x
+            PRINT line
+            IF y < 4 THEN
+                line = "  "
+                ' vertical map connectors
+                FOR x = 1 TO 5
+                    r = x + 5 * y
+                    IF durum.Cikis(r, YonKodu.Guney) == ACIK AND durum.Cikis(r + 5, YonKodu.Kuzey) == ACIK AND (durum.Odalar(r).Goruldu OR durum.Odalar(r + 5).Goruldu) THEN
+                        line = line + " ||   "
+                    ELSEIF (durum.Cikis(r, YonKodu.Guney) <= KILIT AND durum.Odalar(r).Goruldu) OR (durum.Cikis(r + 5, YonKodu.Kuzey) <= KILIT AND durum.Odalar(r + 5).Goruldu) THEN
+                        line = line + " ##   "
+                    ELSE
+                        line = line + "      "
+                    END IF
+                NEXT x
+                PRINT line
+            END IF
+        NEXT y
+        PRINT "  [nn] = current room, ## = locked gate, ?? = unexplored."
+    END METHOD
+
+    METHOD EnvanterGoster(durum AS OyunDurumu)
+        DIM i AS I32
+        DIM adet AS I32 = 0
+        PRINT "You are currently carrying:"
+        FOR i = 1 TO SON_ESYA
+            IF durum.Esyalar(i).OdaNo == -1 THEN
+                PRINT "  - "; UCASE(durum.Esyalar(i).Ad);
+                IF i == durum.TakiliSilah THEN
+                    PRINT " [EQUIPPED]"
+                ELSE
+                    PRINT
+                END IF
+                adet = adet + 1
+            END IF
+        NEXT i
+        IF adet == 0 THEN PRINT "  nothing"
+    END METHOD
+
+    METHOD Yardim()
+        PRINT "Commands (English / Turkish):"
+        PRINT "  NORTH/SOUTH/EAST/WEST     GO NORTH / GIT KUZEY"
+        PRINT "  LOOK / BAK                MAP / HARITA"
+        PRINT "  GET <item> / AL <esya>    DROP <item> / BIRAK <esya>"
+        PRINT "  USE <item> / KULLAN ...   ATTACK <item> / SALDIR ..."
+        PRINT "  EXAMINE <item> / INCELE   TALK TO <person> / KONUS ..."
+        PRINT "  INVENTORY / ENVANTER     STATUS / DURUM"
+        PRINT "  HISTORY / GECMIS         snapshot command journal"
+        PRINT "  ROUTE <room> / ROTA <oda>  shortest route through open exits"
+        PRINT "  SAVE / KAYDET            LOAD / YUKLE"
+        PRINT "  HELP / YARDIM            QUIT / CIK"
+        PRINT "Advanced original cheats: WARP <room>, WARP HERE, GIVE ME <item>, SEE ALL"
+    END METHOD
+END CLASS
+' ---- END src/20_view.bas ----
+' ---- BEGIN src/30_persistence.bas ----
+' uxsave-style schema adapter, not a core SAVEGAME statement.
+' v2 stores player name and journal, reads v1 for backward compatibility.
+' Use strictly typed checks BEFORE GetI64, not its ambiguous fallback zero.
+' This handwritten nested-array adapter coexists with BSS DERIVE JSON metadata.
+CONST UXJ_NUMBER AS I32 = 4   ' yyjson major type NUM: target binding must preserve this code
+CONST UXJ_STRING AS I32 = 5   ' yyjson major type STR
+CONST UXJ_ARRAY AS I32 = 6    ' yyjson major type ARR
+CONST UXJ_OBJECT AS I32 = 7   ' yyjson major type OBJ
+CONST KAYIT_SURUM AS I32 = 2
+
+CLAZZ DATA KayitBasligi
+    Format AS I32
+    Room AS I32
+    Weapon AS I32
+    Turns AS I32
+    Cheated AS BOOLEAN
+    Finished AS BOOLEAN
+    Won AS BOOLEAN
+    PlayerName AS STRING
+    DERIVE EQ
+    DERIVE CLONE
+    DERIVE JSON
+END CLAZZ
+
+MODULE UxSave
+    FUNCTION JSONKacis(metin AS STRING) AS STRING
+        DIM sonuc AS STRING = """"
+        DIM i AS I32
+        DIM n AS I32
+        DIM h AS STRING
+        FOR i = 1 TO LEN(metin)
+            n = ASC(MID(metin, i, 1))
+            SELECT CASE n
+                CASE 34
+                    sonuc = sonuc + CHR(92) + CHR(34)
+                CASE 92
+                    sonuc = sonuc + CHR(92) + CHR(92)
+                CASE 10
+                    sonuc = sonuc + CHR(92) + "n"
+                CASE 13
+                    sonuc = sonuc + CHR(92) + "r"
+                CASE 9
+                    sonuc = sonuc + CHR(92) + "t"
+                CASE ELSE
+                    IF n < 32 THEN
+                        h = HEX(n)
+                        IF LEN(h) == 1 THEN h = "0" + h
+                        sonuc = sonuc + CHR(92) + "u00" + h
+                    ELSE
+                        sonuc = sonuc + MID(metin, i, 1)
+                    END IF
+            END SELECT
+        NEXT i
+        RETURN sonuc + """"
+    END FUNCTION
+
+    FUNCTION Bayrak(deger AS BOOLEAN) AS STRING
+        IF deger THEN RETURN "1"
+        RETURN "0"
+    END FUNCTION
+
+    FUNCTION Kodla(durum AS OyunDurumu) AS STRING
+        DIM s AS STRING
+        DIM i AS I32
+        DIM satir AS STRING
+        ' BSS CLAZZ DATA is the nominal, derivable header schema.
+        ' Nested game arrays are currently encoded by this explicit codec.
+        DIM baslik AS KayitBasligi = NEW KayitBasligi()
+        baslik.Format = KAYIT_SURUM
+        baslik.Room = durum.Bulunulan
+        baslik.Weapon = durum.TakiliSilah
+        baslik.Turns = durum.TurSayisi
+        baslik.Cheated = durum.Hile
+        baslik.Finished = durum.Bitti
+        baslik.Won = durum.Kazanildi
+        baslik.PlayerName = durum.OyuncuAdi
+        s = "{""format"":" + Sayiyazi(baslik.Format)
+        s = s + ",""room"":" + Sayiyazi(baslik.Room)
+        s = s + ",""weapon"":" + Sayiyazi(baslik.Weapon)
+        s = s + ",""turns"":" + Sayiyazi(baslik.Turns)
+        s = s + ",""cheated"":" + Bayrak(baslik.Cheated)
+        s = s + ",""finished"":" + Bayrak(baslik.Finished)
+        s = s + ",""won"":" + Bayrak(baslik.Won)
+        s = s + ",""player_name"":" + JSONKacis(baslik.PlayerName)
+        DELETE baslik
+        s = s + ",""rooms"":["
+        FOR i = 1 TO SON_ODA
+            IF i > 1 THEN s = s + ","
+            s = s + "[" + Sayiyazi(durum.Odalar(i).Kuzey)
+            s = s + "," + Sayiyazi(durum.Odalar(i).Guney)
+            s = s + "," + Sayiyazi(durum.Odalar(i).Dogu)
+            s = s + "," + Sayiyazi(durum.Odalar(i).Bati)
+            s = s + "," + Bayrak(durum.Odalar(i).Goruldu) + "]"
+        NEXT i
+        s = s + "],""items"":["
+        FOR i = 0 TO SON_ESYA
+            IF i > 0 THEN s = s + ","
+            s = s + "[" + Sayiyazi(durum.Esyalar(i).OdaNo)
+            s = s + "," + Bayrak(durum.Esyalar(i).Alinabilir)
+            s = s + "," + Bayrak(durum.Esyalar(i).Gizli) + "]"
+        NEXT i
+        s = s + "],""journal"":["
+        i = 0
+        FOR EACH satir IN durum.Gunluk
+            IF i > 0 THEN s = s + ","
+            s = s + JSONKacis(satir)
+            i = i + 1
+        NEXT
+        RETURN s + "]}"
+    END FUNCTION
+
+    FUNCTION Sayisal(doc AS U64, yol AS STRING, min AS I64, max AS I64) AS RESULT OF I64, STRING
+        DIM v AS U64 = uxjson.PointerGet(doc, yol)
+        DIM n AS I64
+        IF v == 0 THEN RETURN Err("Missing field: " + yol)
+        IF uxjson.ValueType(v) <> UXJ_NUMBER THEN RETURN Err("Expected JSON integer: " + yol)
+        n = uxjson.GetI64(v)
+        IF n < min OR n > max THEN RETURN Err("Numeric range error: " + yol)
+        IF uxjson.GetF64(v) <> F64(n) THEN RETURN Err("Expected an integral number: " + yol)
+        RETURN Ok(n)
+    END FUNCTION
+
+    FUNCTION Metin(doc AS U64, yol AS STRING, maxUzunluk AS I32) AS RESULT OF STRING, STRING
+        DIM v AS U64 = uxjson.PointerGet(doc, yol)
+        DIM s AS STRING
+        IF v == 0 THEN RETURN Err("Missing field: " + yol)
+        IF uxjson.ValueType(v) <> UXJ_STRING THEN RETURN Err("Expected string: " + yol)
+        s = uxjson.GetString(v)
+        IF LEN(s) > maxUzunluk THEN RETURN Err("String too long: " + yol)
+        RETURN Ok(s)
+    END FUNCTION
+
+    FUNCTION Dizi(doc AS U64, yol AS STRING, boyut AS I32) AS RESULT OF U64, STRING
+        DIM v AS U64 = uxjson.PointerGet(doc, yol)
+        IF v == 0 THEN RETURN Err("Missing array: " + yol)
+        IF uxjson.ValueType(v) <> UXJ_ARRAY THEN RETURN Err("Expected array: " + yol)
+        IF uxjson.ArraySize(v) <> U64(boyut) THEN RETURN Err("Wrong array length: " + yol)
+        RETURN Ok(v)
+    END FUNCTION
+
+    FUNCTION SayiOku(doc AS U64, yol AS STRING, min AS I64, max AS I64) AS I64
+        ' Read only after a successful Sayisal guard (not a substitute for validation).
+        RETURN uxjson.GetI64(uxjson.PointerGet(doc, yol))
+    END FUNCTION
+
+    FUNCTION GuvenliYaz(yol AS STRING, icerik AS STRING) AS RESULT OF BOOLEAN, STRING
+        ' The provider may use copy fallback; this is RESTORABLE, not guaranteed atomic/durable.
+        DIM tmp AS STRING = yol + ".tmp"
+        DIM bak AS STRING = yol + ".bak"
+        DIM eski AS BOOLEAN = (uxfs.FileExists(yol) == 1)
+        IF uxfs.CreateDirectories("save") <> 1 THEN RETURN Err("Could not create save directory: " + uxfs.ErrorText())
+        IF uxfs.WriteAllText(tmp, icerik) <> 1 THEN RETURN Err("Temporary save write failed: " + uxfs.ErrorText())
+        IF eski THEN
+            IF uxfs.CopyFile(yol, bak, 1) <> 1 THEN
+                uxfs.DeleteFile(tmp)
+                RETURN Err("Could not create backup: " + uxfs.ErrorText())
+            END IF
+        END IF
+        IF uxfs.Move(tmp, yol, 1) <> 1 THEN
+            uxfs.DeleteFile(tmp)
+            IF eski THEN
+                IF uxfs.CopyFile(bak, yol, 1) <> 1 THEN
+                    RETURN Err("Save installation AND rollback failed; backup at " + bak)
+                END IF
+            END IF
+            RETURN Err("Save installation failed; previous save restored")
+        END IF
+        RETURN Ok(TRUE)
+    END FUNCTION
+
+    FUNCTION Kaydet(durum AS OyunDurumu, yol AS STRING) AS RESULT OF BOOLEAN, STRING
+        DIM satir AS STRING
+        IF NOT durum.Dogrula() THEN RETURN Err("Invalid game state; save refused")
+        IF LEN(durum.OyuncuAdi) > 80 THEN RETURN Err("Player name too long for save format")
+        IF LISTLEN(durum.Gunluk) > 200 THEN RETURN Err("Journal exceeds save format capacity")
+        FOR EACH satir IN durum.Gunluk
+            IF LEN(satir) > 512 THEN RETURN Err("Journal entry exceeds 512 characters")
+        NEXT
+        RETURN GuvenliYaz(yol, Kodla(durum))
+    END FUNCTION
+
+    FUNCTION Yukle(durum AS OyunDurumu, yol AS STRING) AS RESULT OF BOOLEAN, STRING
+        DIM doc AS U64
+        DIM rooms AS U64
+        DIM items AS U64
+        DIM journal AS U64
+        DIM row AS U64
+        DIM node AS U64
+        DIM ana AS STRING
+        DIM i AS I32
+        DIM j AS I32
+        DIM surum AS I64
+        DIM gecici AS OyunDurumu = NEW OyunDurumu()
+        DIM sonuc AS RESULT OF I64, STRING
+        DIM dizisonucu AS RESULT OF U64, STRING
+        DIM metinsonucu AS RESULT OF STRING, STRING
+        DIM gecerli AS BOOLEAN = TRUE
+        DIM hata AS STRING = ""
+        DIM deger AS I64
+        DIM esas AS I32
+        IF uxfs.FileExists(yol) <> 1 THEN
+            DELETE gecici
+            RETURN Err("Save file not found: " + yol)
+        END IF
+        ana = uxfs.ReadAllText(yol)
+        doc = uxjson.Parse(ana)
+        IF doc == 0 THEN
+            DELETE gecici
+            RETURN Err("Invalid JSON: " + uxjson.ErrorText())
+        END IF
+        TRY
+            IF uxjson.ValueType(uxjson.Root(doc)) <> UXJ_OBJECT THEN
+                hata = "Save root must be a JSON object"
+                gecerli = FALSE
+            END IF
+            IF gecerli THEN
+                sonuc = Sayisal(doc, "/format", 1, KAYIT_SURUM)
+                MATCH sonuc
+                    CASE Ok(n)
+                        surum = n
+                    CASE Err(e)
+                        hata = e
+                        gecerli = FALSE
+                END MATCH
+            END IF
+            IF gecerli THEN
+                dizisonucu = Dizi(doc, "/rooms", SON_ODA)
+                MATCH dizisonucu
+                    CASE Ok(v)
+                        rooms = v
+                    CASE Err(e)
+                        hata = e
+                        gecerli = FALSE
+                END MATCH
+            END IF
+            IF gecerli THEN
+                dizisonucu = Dizi(doc, "/items", SON_ESYA + 1)
+                MATCH dizisonucu
+                    CASE Ok(v)
+                        items = v
+                    CASE Err(e)
+                        hata = e
+                        gecerli = FALSE
+                END MATCH
+            END IF
+            ' Scalars are validated with RESULT before conversion or indexing.
+            IF gecerli THEN
+                FOR i = 1 TO 6
+                    SELECT CASE i
+                        CASE 1
+                            ana = "/room"
+                        CASE 2
+                            ana = "/weapon"
+                        CASE 3
+                            ana = "/turns"
+                        CASE 4
+                            ana = "/cheated"
+                        CASE 5
+                            ana = "/finished"
+                        CASE 6
+                            ana = "/won"
+                    END SELECT
+                    SELECT CASE i
+                        CASE 1
+                            sonuc = Sayisal(doc, ana, 1, SON_ODA)
+                        CASE 2
+                            sonuc = Sayisal(doc, ana, 0, SON_ESYA)
+                        CASE 3
+                            sonuc = Sayisal(doc, ana, 0, 2147483647)
+                        CASE ELSE
+                            sonuc = Sayisal(doc, ana, 0, 1)
+                    END SELECT
+                    MATCH sonuc
+                        CASE Ok(n)
+                            SELECT CASE i
+                                CASE 1
+                                    gecici.Bulunulan = I32(n)
+                                CASE 2
+                                    gecici.TakiliSilah = I32(n)
+                                CASE 3
+                                    gecici.TurSayisi = I32(n)
+                                CASE 4
+                                    gecici.Hile = (n == 1)
+                                CASE 5
+                                    gecici.Bitti = (n == 1)
+                                CASE 6
+                                    gecici.Kazanildi = (n == 1)
+                            END SELECT
+                        CASE Err(e)
+                            hata = e
+                            gecerli = FALSE
+                    END MATCH
+                    IF NOT gecerli THEN EXIT FOR
+                NEXT i
+            END IF
+            IF gecerli THEN
+                IF gecici.TakiliSilah <> 0 AND gecici.TakiliSilah <> 15 AND gecici.TakiliSilah <> 16 AND gecici.TakiliSilah <> 17 AND gecici.TakiliSilah <> 22 THEN
+                    hata = "Invalid weapon ID"
+                    gecerli = FALSE
+                END IF
+            END IF
+            IF gecerli THEN
+                FOR i = 1 TO SON_ODA
+                    row = uxjson.ArrayGet(rooms, U64(i - 1))
+                    IF row == 0 THEN
+                        hata = "Missing room row"
+                        gecerli = FALSE
+                        EXIT FOR
+                    END IF
+                    IF uxjson.ValueType(row) <> UXJ_ARRAY OR uxjson.ArraySize(row) <> 5 THEN
+                        hata = "Malformed room row"
+                        gecerli = FALSE
+                        EXIT FOR
+                    END IF
+                    FOR j = 0 TO 4
+                        node = uxjson.ArrayGet(row, U64(j))
+                        IF node == 0 OR uxjson.ValueType(node) <> UXJ_NUMBER THEN
+                            hata = "Non-integer room cell"
+                            gecerli = FALSE
+                            EXIT FOR
+                        END IF
+                        deger = uxjson.GetI64(node)
+                        IF uxjson.GetF64(node) <> F64(deger) THEN
+                            hata = "Non-integral room cell"
+                            gecerli = FALSE
+                            EXIT FOR
+                        END IF
+                        IF j < 4 THEN
+                            IF deger <> 0 AND deger <> 1 AND (deger > -2 OR deger < -20) THEN
+                                hata = "Invalid exit code"
+                                gecerli = FALSE
+                                EXIT FOR
+                            END IF
+                            ' The original labyrinth graph is immutable except locked -> open.
+                            ' Note: we have not written this direction yet, so the value is canonical.
+                            esas = gecici.Cikis(i, YonKodu(j + 1))
+                            IF esas == KAPALI AND deger <> KAPALI THEN
+                                hata = "Save creates an impossible new exit"
+                                gecerli = FALSE
+                                EXIT FOR
+                            END IF
+                            IF esas == ACIK AND deger <> ACIK THEN
+                                hata = "Save closes an original open exit"
+                                gecerli = FALSE
+                                EXIT FOR
+                            END IF
+                            IF esas <= KILIT AND deger <> esas AND deger <> ACIK THEN
+                                hata = "Save changes the color of a locked exit"
+                                gecerli = FALSE
+                                EXIT FOR
+                            END IF
+                        ELSE
+                            IF deger <> 0 AND deger <> 1 THEN
+                                hata = "Invalid visit flag"
+                                gecerli = FALSE
+                                EXIT FOR
+                            END IF
+                        END IF
+                        SELECT CASE j
+                            CASE 0
+                                gecici.Odalar(i).Kuzey = I32(deger)
+                            CASE 1
+                                gecici.Odalar(i).Guney = I32(deger)
+                            CASE 2
+                                gecici.Odalar(i).Dogu = I32(deger)
+                            CASE 3
+                                gecici.Odalar(i).Bati = I32(deger)
+                            CASE 4
+                                gecici.Odalar(i).Goruldu = (deger == 1)
+                        END SELECT
+                    NEXT j
+                    IF NOT gecerli THEN EXIT FOR
+                NEXT i
+            END IF
+            IF gecerli THEN
+                FOR i = 0 TO SON_ESYA
+                    row = uxjson.ArrayGet(items, U64(i))
+                    IF row == 0 THEN
+                        hata = "Missing item row"
+                        gecerli = FALSE
+                        EXIT FOR
+                    END IF
+                    IF uxjson.ValueType(row) <> UXJ_ARRAY OR uxjson.ArraySize(row) <> 3 THEN
+                        hata = "Malformed item row"
+                        gecerli = FALSE
+                        EXIT FOR
+                    END IF
+                    FOR j = 0 TO 2
+                        node = uxjson.ArrayGet(row, U64(j))
+                        IF node == 0 OR uxjson.ValueType(node) <> UXJ_NUMBER THEN
+                            hata = "Non-integer item cell"
+                            gecerli = FALSE
+                            EXIT FOR
+                        END IF
+                        deger = uxjson.GetI64(node)
+                        IF uxjson.GetF64(node) <> F64(deger) THEN
+                            hata = "Non-integral item cell"
+                            gecerli = FALSE
+                            EXIT FOR
+                        END IF
+                        SELECT CASE j
+                            CASE 0
+                                IF deger < -1 OR deger > SON_ODA THEN
+                                    hata = "Invalid item location"
+                                    gecerli = FALSE
+                                ELSE
+                                    gecici.Esyalar(i).OdaNo = I32(deger)
+                                END IF
+                            CASE 1
+                                IF deger <> 0 AND deger <> 1 THEN
+                                    hata = "Invalid pickup flag"
+                                    gecerli = FALSE
+                                ELSE
+                                    gecici.Esyalar(i).Alinabilir = (deger == 1)
+                                END IF
+                            CASE 2
+                                IF deger <> 0 AND deger <> 1 THEN
+                                    hata = "Invalid hidden flag"
+                                    gecerli = FALSE
+                                ELSE
+                                    gecici.Esyalar(i).Gizli = (deger == 1)
+                                END IF
+                        END SELECT
+                        IF NOT gecerli THEN EXIT FOR
+                    NEXT j
+                    IF NOT gecerli THEN EXIT FOR
+                NEXT i
+            END IF
+            ' No array access with a user-controlled weapon ID until it is fully guarded.
+            IF gecerli THEN
+                IF gecici.TakiliSilah <> 0 THEN
+                    IF NOT gecici.SilahVarmi() THEN
+                        hata = "Equipped weapon is not owned"
+                        gecerli = FALSE
+                    END IF
+                END IF
+                IF gecici.Kazanildi AND gecici.Esyalar(HEDEF_PRIZMA).OdaNo <> -1 THEN
+                    hata = "Victory without prism"
+                    gecerli = FALSE
+                END IF
+                IF gecici.Esyalar(0).OdaNo <> -1 THEN
+                    hata = "Player object is not carried"
+                    gecerli = FALSE
+                END IF
+            END IF
+            IF gecerli AND surum == 2 THEN
+                metinsonucu = Metin(doc, "/player_name", 80)
+                MATCH metinsonucu
+                    CASE Ok(value)
+                        gecici.OyuncuAdi = value
+                    CASE Err(e)
+                        hata = e
+                        gecerli = FALSE
+                END MATCH
+            END IF
+            IF gecerli AND surum == 2 THEN
+                journal = uxjson.PointerGet(doc, "/journal")
+                IF journal == 0 THEN
+                    hata = "Missing journal"
+                    gecerli = FALSE
+                ELSEIF uxjson.ValueType(journal) <> UXJ_ARRAY THEN
+                    hata = "Invalid journal type"
+                    gecerli = FALSE
+                ELSEIF uxjson.ArraySize(journal) > 200 THEN
+                    hata = "Journal exceeds 200 entries"
+                    gecerli = FALSE
+                END IF
+            END IF
+            IF gecerli AND surum == 2 THEN
+                gecici.Gunluk = ()
+                FOR i = 0 TO I32(uxjson.ArraySize(journal)) - 1
+                    node = uxjson.ArrayGet(journal, U64(i))
+                    IF node == 0 OR uxjson.ValueType(node) <> UXJ_STRING THEN
+                        hata = "Invalid journal entry"
+                        gecerli = FALSE
+                        EXIT FOR
+                    END IF
+                    ana = uxjson.GetString(node)
+                    IF LEN(ana) > 512 THEN
+                        hata = "Journal entry too long"
+                        gecerli = FALSE
+                        EXIT FOR
+                    END IF
+                    LISTADD(gecici.Gunluk, ana)
+                NEXT i
+            END IF
+            IF gecerli THEN
+                gecici.Odalar(gecici.Bulunulan).Goruldu = TRUE
+                IF NOT gecici.Dogrula() THEN
+                    hata = "Game state invariant failed"
+                    gecerli = FALSE
+                END IF
+            END IF
+        FINALLY
+            uxjson.Free(doc)
+        END TRY
+        IF NOT gecerli THEN
+            DELETE gecici
+            RETURN Err(hata)
+        END IF
+        ' Commit only after complete validation; no partial updates to the live game.
+        FOR i = 1 TO SON_ODA
+            durum.Odalar(i) = gecici.Odalar(i)
+        NEXT i
+        FOR i = 0 TO SON_ESYA
+            durum.Esyalar(i) = gecici.Esyalar(i)
+        NEXT i
+        durum.Bulunulan = gecici.Bulunulan
+        durum.TakiliSilah = gecici.TakiliSilah
+        durum.TurSayisi = gecici.TurSayisi
+        durum.Hile = gecici.Hile
+        durum.Bitti = gecici.Bitti
+        durum.Kazanildi = gecici.Kazanildi
+        durum.OyuncuAdi = gecici.OyuncuAdi
+        ' Transfer values, not an owned temporary LIST handle.
+        durum.Gunluk = ()
+        FOR EACH ana IN gecici.Gunluk
+            LISTADD(durum.Gunluk, ana)
+        NEXT
+        durum.BasarimlariYenile()
+        DELETE gecici
+        RETURN Ok(TRUE)
+    END FUNCTION
+END MODULE
+
+' Preserves the earlier public API while sharing a single codec policy.
+FUNCTION KayitOlustur(durum AS OyunDurumu) AS STRING
+    RETURN UxSave.Kodla(durum)
+END FUNCTION
+FUNCTION Kaydet(durum AS OyunDurumu, yol AS STRING) AS RESULT OF BOOLEAN, STRING
+    RETURN UxSave.Kaydet(durum, yol)
+END FUNCTION
+FUNCTION Yukle(durum AS OyunDurumu, yol AS STRING) AS RESULT OF BOOLEAN, STRING
+    RETURN UxSave.Yukle(durum, yol)
+END FUNCTION
+' ---- END src/30_persistence.bas ----
+' ---- BEGIN src/35_uxscore.bas ----
+' uxscores: observable synchronous Result; EVENT cannot be used as an error return.
+MODULE UxScore
+    FUNCTION Ekle(ad AS STRING, hamle AS I32, hileli AS BOOLEAN) AS RESULT OF BOOLEAN, STRING
+        DIM etiket AS STRING = "normal"
+        DIM metin AS STRING
+        IF hileli THEN etiket = "cheater"
+        IF uxfs.CreateDirectories("save") <> 1 THEN RETURN Err("Score folder: " + uxfs.ErrorText())
+        metin = ad + " | " + Sayiyazi(hamle) + " turns | " + etiket + CHR(10)
+        IF uxfs.AppendText("save/scores.txt", metin) <> 1 THEN RETURN Err("Score append: " + uxfs.ErrorText())
+        RETURN Ok(TRUE)
+    END FUNCTION
+END MODULE
+' ---- END src/35_uxscore.bas ----
+' ---- BEGIN src/40_engine.bas ----
+' Olay ve PIPE, OOP ve RESULT/MATCH bir arada, BSS 1.0 hedef dili.
+PIPE GerekliSilah(trol AS I32) AS I32
+    IF trol <= 10 THEN RETURN 15
+    IF trol <= 12 THEN RETURN 16
+    RETURN 17
+END PIPE
+
+EVENT GorevTamamlandi(durum AS OyunDurumu, ad AS STRING, hamle AS I32, hileli AS BOOLEAN)
+    ' Notification has no hidden disk I/O. Score is a checked RESULT in Zafer.
+    UxAdventure.GunlukEkle(durum, "EVENT: completed by " + ad + " on turn " + Sayiyazi(hamle))
+END EVENT
+
+EVENT OdaZiyaretEdildi(durum AS OyunDurumu, eski AS I32, yeni AS I32)
+    UxAdventure.GunlukEkle(durum, "EVENT: moved " + Sayiyazi(eski) + " -> " + Sayiyazi(yeni))
+END EVENT
+
+CLASS OyunMotoru
+PRIVATE:
+    DIM durum AS OyunDurumu
+    DIM arayuz AS IOyunArayuzu
+    DIM parser AS KomutSozluk
+
+PUBLIC:
+    CONSTRUCTOR()
+        durum = NEW OyunDurumu()
+        arayuz = NEW KonsolArayuzu()
+        parser = NEW KomutSozluk()
+    END CONSTRUCTOR
+
+    DESTRUCTOR()
+        DELETE parser
+        DELETE arayuz
+        DELETE durum
+    END DESTRUCTOR
+
+    ' Ownership transfer: caller must not DELETE the injected UI afterwards.
+    METHOD ArayuzBagla(yeni AS IOyunArayuzu)
+        IF yeni == NULL THEN RETURN
+        DELETE arayuz
+        arayuz = yeni
+    END METHOD
+
+    METHOD OzetAl() AS OyunOzet
+        DIM o AS OyunOzet
+        DIM i AS I32
+        o.OdaNo = durum.Bulunulan
+        o.SilahNo = durum.TakiliSilah
+        o.Hamle = durum.TurSayisi
+        o.Hileli = durum.Hile
+        o.Kazandi = durum.Kazanildi
+        o.Bitti = durum.Bitti
+        o.YenilenTrol = 0
+        FOR i = 8 TO 14
+            IF durum.Esyalar(i).OdaNo == 0 THEN o.YenilenTrol = o.YenilenTrol + 1
+        NEXT i
+        RETURN o
+    END METHOD
+
+    METHOD Baslat(standartIntro AS BOOLEAN)
+        DIM satir AS STRING
+        IF standartIntro THEN
+            arayuz.Acilis()
+        ELSE
+            arayuz.Yaz("You awake to find yourself in a dark room.")
+        END IF
+        arayuz.OdaGoster(durum)
+        DO WHILE NOT durum.Bitti
+            satir = arayuz.Sor(" >")
+            ME.KomutIsle(satir)
+            IF durum.Kazanildi THEN
+                ME.Zafer()
+            END IF
+        LOOP
+        arayuz.Yaz("Thank you for playing Prism Quest.")
+    END METHOD
+
+    METHOD KomutIsle(satir AS STRING)
+        DIM sonuc AS RESULT OF Komut, STRING = parser.Oku(satir)
+        MATCH sonuc
+            CASE Ok(cozulen)
+                ME.Uygula(cozulen)
+            CASE Err(hata)
+                arayuz.Yaz(hata)
+        END MATCH
+    END METHOD
+
+    METHOD Uygula(c AS Komut)
+        ' Bir komut yalnizca kendi secilen eylemine gider; eski WTD'nin
+        ' ayni satirda birkac farkli komutu calistirmasi ortadan kalkar.
+        SELECT CASE c.Kod
+            CASE KomutTuru.Git
+                ME.Git(c.Yon)
+            CASE KomutTuru.Bak
+                arayuz.OdaGoster(durum)
+            CASE KomutTuru.Al
+                ME.Al(c.Nesne)
+            CASE KomutTuru.Birak
+                ME.Birak(c.Nesne)
+            CASE KomutTuru.Saldir
+                ME.Saldir(c.Nesne)
+            CASE KomutTuru.Kullan
+                ME.Kullan(c.Nesne)
+            CASE KomutTuru.Incele
+                ME.Incele(c.Nesne)
+            CASE KomutTuru.Konus
+                ME.Konus(c.Nesne)
+            CASE KomutTuru.Envanter
+                arayuz.EnvanterGoster(durum)
+            CASE KomutTuru.Harita
+                arayuz.HaritaGoster(durum)
+            CASE KomutTuru.Yardim
+                arayuz.Yardim()
+            CASE KomutTuru.Kaydet
+                ME.KaydetKomutu()
+            CASE KomutTuru.Yukle
+                ME.YukleKomutu()
+            CASE KomutTuru.Durum
+                ME.DurumGoster()
+            CASE KomutTuru.Gecmis
+                ME.GecmisGoster()
+            CASE KomutTuru.Rota
+                ME.RotaGoster(c.Nesne)
+            CASE KomutTuru.Cik
+                arayuz.Yaz("You are a coward to shy away from such a simple task.")
+                durum.Bitti = TRUE
+            CASE KomutTuru.Hile
+                ME.HileYap(c.Nesne)
+            CASE ELSE
+                arayuz.Yaz("Command not supported.")
+        END SELECT
+        UxAdventure.GunlukEkle(durum, c.Ham)
+        IF durum.Esyalar(24).OdaNo == 2 AND durum.Esyalar(20).OdaNo == 2 THEN
+            arayuz.Yaz("ALEX: Thanks! My keys are back!")
+            durum.Esyalar(24).OdaNo = 0
+        END IF
+        IF NOT durum.Bitti AND NOT durum.Dogrula() THEN
+            arayuz.Yaz("Internal invariant error; ending session safely.")
+            durum.Bitti = TRUE
+        END IF
+    END METHOD
+
+    METHOD Git(yon AS YonKodu)
+        DIM eski AS I32 = durum.Bulunulan
+        DIM kap AS I32 = durum.Cikis(durum.Bulunulan, yon)
+        DIM hedef AS I32
+        IF kap == KAPALI THEN
+            arayuz.Yaz("There is no " + YonAdi(yon) + " exit.")
+            RETURN
+        END IF
+        IF kap <= KILIT THEN
+            arayuz.Yaz("The " + YonAdi(yon) + " exit is locked (" + PrismRenk.Ad(-kap - 2) + ").")
+            RETURN
+        END IF
+        hedef = durum.Komsu(durum.Bulunulan, yon)
+        IF hedef == 0 THEN
+            arayuz.Yaz("Invalid map edge blocked by the world invariant.")
+            RETURN
+        END IF
+        durum.Bulunulan = hedef
+        durum.Odalar(hedef).Goruldu = TRUE
+        durum.TurSayisi = durum.TurSayisi + 1
+        TRIGGER EVENT OdaZiyaretEdildi, durum, eski, hedef
+        arayuz.OdaGoster(durum)
+    END METHOD
+
+    METHOD Al(ad AS STRING)
+        DIM id AS I32 = durum.EsyaBul(ad, 1)
+        IF id < 0 THEN
+            arayuz.Yaz("You can't see or reach a " + ad + " here.")
+            RETURN
+        END IF
+        IF id >= 8 AND id <= 14 THEN
+            arayuz.Yaz("You cannot carry a troll. Attack it instead.")
+            RETURN
+        END IF
+        IF id == 23 THEN
+            arayuz.Yaz("You can't get ye FLASK. Graphics, shmaphics...")
+            RETURN
+        END IF
+        IF NOT durum.Esyalar(id).Alinabilir THEN
+            arayuz.Yaz("You can't get " + UCASE(durum.Esyalar(id).Ad) + ".")
+            RETURN
+        END IF
+        IF durum.Esyalar(id).Silah AND durum.SilahVarmi() THEN
+            arayuz.Yaz("You can only carry one equipped weapon. Drop yours first.")
+            RETURN
+        END IF
+        durum.Esyalar(id).OdaNo = -1
+        durum.TurSayisi = durum.TurSayisi + 1
+        IF durum.Esyalar(id).Silah THEN durum.TakiliSilah = id
+        arayuz.Yaz("You got " + UCASE(durum.Esyalar(id).Ad) + ".")
+        IF id == 22 THEN
+            durum.Hile = TRUE
+            arayuz.Yaz("You captured the SUN. ** You cheated **")
+        END IF
+        IF id == HEDEF_PRIZMA THEN
+            durum.Kazanildi = TRUE
+            SETADD(durum.Basarimlar, "prism")
+        END IF
+    END METHOD
+
+    METHOD Birak(ad AS STRING)
+        DIM id AS I32 = durum.EsyaBul(ad, -1)
+        IF id < 0 THEN
+            arayuz.Yaz("You are not carrying " + ad + ".")
+            RETURN
+        END IF
+        IF id == 0 THEN
+            arayuz.Yaz("You cannot drop yourself.")
+            RETURN
+        END IF
+        durum.Esyalar(id).OdaNo = durum.Bulunulan
+        durum.Esyalar(id).Alinabilir = TRUE
+        durum.Esyalar(id).Gizli = FALSE
+        IF id == durum.TakiliSilah THEN durum.TakiliSilah = 0
+        durum.TurSayisi = durum.TurSayisi + 1
+        arayuz.Yaz("You dropped " + UCASE(durum.Esyalar(id).Ad) + ".")
+    END METHOD
+
+    METHOD Saldir(ad AS STRING)
+        DIM id AS I32 = durum.EsyaBul(ad, 1)
+        DIM gereken AS I32
+        IF Temizle(ad) == "yourself" THEN
+            arayuz.Yaz("You attacked and killed yourself. Game over.")
+            durum.Bitti = TRUE
+            RETURN
+        END IF
+        IF id < 0 THEN
+            arayuz.Yaz("There is no " + ad + " to attack here.")
+            RETURN
+        END IF
+        IF id == 20 THEN
+            arayuz.Yaz("ALEX kicks you in the shins. Ouch!")
+            RETURN
+        END IF
+        IF id < 8 OR id > 14 THEN
+            arayuz.Yaz("Attacking " + durum.Esyalar(id).Ad + " achieves nothing.")
+            RETURN
+        END IF
+        gereken = GerekliSilah(id)
+        IF NOT UxAdventure.SilahYeterli(durum, id) THEN
+            ME.DolabaGonder("The troll overpowers you without a suitable weapon.")
+            RETURN
+        END IF
+        IF ME.TrolBilmecesi(id) THEN
+            durum.Esyalar(id).OdaNo = 0
+            SETADD(durum.Basarimlar, "troll-" + Sayiyazi(id))
+            durum.Esyalar(id - 7).Alinabilir = TRUE
+            durum.Esyalar(id - 7).Gizli = FALSE
+            durum.TurSayisi = durum.TurSayisi + 1
+            arayuz.Yaz("The troll disintegrates, leaving behind " + UCASE(durum.Esyalar(id - 7).Ad) + ".")
+        ELSE
+            ME.DolabaGonder("Wrong answer. The troll banishes you to the closet.")
+        END IF
+    END METHOD
+
+    METHOD TrolBilmecesi(id AS I32) AS BOOLEAN
+        DIM q AS Soru = durum.Sorular(id)
+        DIM cevap AS STRING
+        arayuz.Yaz("SCIENCE CHALLENGE:")
+        arayuz.Yaz("  a) " + q.SecenekA)
+        arayuz.Yaz("  b) " + q.SecenekB)
+        arayuz.Yaz("  c) " + q.SecenekC)
+        arayuz.Yaz("  d) " + q.SecenekD)
+        arayuz.Yaz(q.Metin)
+        cevap = Temizle(arayuz.Sor(" Answer [a/b/c/d]"))
+        ' A scripted test may send "answer b"; a human may enter just "b".
+        IF Baslar(cevap, "answer ") THEN cevap = SonrasiniAl(cevap, "answer ")
+        IF LEN(cevap) <> 1 THEN RETURN FALSE
+        RETURN INSTR(q.Kabul, cevap) > 0
+    END METHOD
+
+    METHOD DolabaGonder(mesaj AS STRING)
+        arayuz.Yaz(mesaj)
+        durum.Bulunulan = DOLAP
+        durum.Odalar(DOLAP).Goruldu = TRUE
+        durum.TurSayisi = durum.TurSayisi + 1
+        TRIGGER EVENT OdaZiyaretEdildi, durum, eski, hedef
+        arayuz.OdaGoster(durum)
+    END METHOD
+
+    METHOD Kullan(ad AS STRING)
+        DIM id AS I32 = durum.EsyaBul(ad, -1)
+        IF id < 0 THEN
+            arayuz.Yaz("You have no " + ad + " to use.")
+            RETURN
+        END IF
+        IF (id >= 1 AND id <= 7) OR id == 25 THEN
+            ME.AnahtariKullan(id)
+            RETURN
+        END IF
+        SELECT CASE id
+            CASE 15
+                arayuz.Yaz("You shine your LASER POINTER.")
+            CASE 16
+                arayuz.Yaz("You swing your GAMMA KNIFE at the air.")
+            CASE 17
+                arayuz.Yaz("You shoot your PHOTON GUN at the wall.")
+            CASE 22
+                arayuz.Yaz("Using a captured sun is rather unfair. ** You cheated **")
+                durum.Hile = TRUE
+            CASE ELSE
+                arayuz.Yaz("You used " + UCASE(durum.Esyalar(id).Ad) + ", but nothing happened.")
+        END SELECT
+    END METHOD
+
+    METHOD AnahtariKullan(id AS I32)
+        DIM sonuc AS RESULT OF STRING, STRING = UxAdventure.KapiAc(durum, id)
+        MATCH sonuc
+            CASE Ok(yonAdi)
+                arayuz.Yaz("You used " + UCASE(durum.Esyalar(id).Ad) + " to unlock the " + yonAdi + " exit.")
+            CASE Err(hata)
+                arayuz.Yaz(UCASE(durum.Esyalar(id).Ad) + ": " + hata)
+        END MATCH
+    END METHOD
+
+    METHOD Incele(ad AS STRING)
+        DIM id AS I32 = durum.EsyaBul(ad, 2)
+        IF Temizle(ad) == "yourself" THEN
+            IF durum.Esyalar(21).OdaNo == -1 THEN
+                arayuz.Yaz("You look beautiful today.")
+            ELSE
+                arayuz.Yaz("You could use a MIRROR to examine yourself.")
+            END IF
+            RETURN
+        END IF
+        IF id < 0 THEN
+            arayuz.Yaz("You can't examine " + ad + ".")
+            RETURN
+        END IF
+        SELECT CASE id
+            CASE 8 TO 14
+                arayuz.Yaz("This troll holds " + UCASE(durum.Esyalar(id - 7).Ad) + ".")
+                IF durum.TakiliSilah < GerekliSilah(id) THEN arayuz.Yaz("You need a more powerful weapon.")
+            CASE 20
+                arayuz.Yaz("ALEX is redheaded and Irish. He claims to be a leprechaun, and needs his keys.")
+            CASE 21
+                arayuz.Yaz("In the shiny MIRROR, you see yourself.")
+            CASE 24
+                arayuz.Yaz("These are probably the keys ALEX is looking for.")
+            CASE 25
+                arayuz.Yaz("A skeleton key to a CLOSET.")
+            CASE 19
+                arayuz.Yaz("The legendary PRISM, capable of splitting white light.")
+            CASE ELSE
+                arayuz.Yaz("It looks like a " + UCASE(durum.Esyalar(id).Ad) + ".")
+        END SELECT
+    END METHOD
+
+    METHOD Konus(ad AS STRING)
+        DIM id AS I32 = durum.EsyaBul(ad, 2)
+        IF Temizle(ad) == "yourself" THEN
+            arayuz.Yaz("Talking to yourself is the first sign of insanity...")
+            RETURN
+        END IF
+        IF id == 20 THEN
+            IF durum.Esyalar(24).OdaNo == 0 THEN
+                arayuz.Yaz("ALEX: Thanks again for bringing back my keys!")
+            ELSE
+                arayuz.Yaz("ALEX: The TROLLS stole my keys!!! Help me get them back, please!")
+            END IF
+        ELSEIF id >= 8 AND id <= 14 THEN
+            arayuz.Yaz("The troll challenges you to ATTACK it to answer a science question.")
+        ELSEIF id >= 0 THEN
+            arayuz.Yaz(UCASE(durum.Esyalar(id).Ad) + " won't talk to you.")
+        ELSE
+            arayuz.Yaz("Nobody called " + ad + " is here.")
+        END IF
+    END METHOD
+
+    METHOD HileYap(metin AS STRING)
+        DIM i AS I32
+        DIM ad AS STRING
+        DIM sayi AS STRING
+        IF metin == "see all" THEN
+            FOR i = 1 TO SON_ODA
+                durum.Odalar(i).Goruldu = TRUE
+            NEXT i
+            durum.Hile = TRUE
+            arayuz.Yaz("** You cheated: all rooms explored **")
+            RETURN
+        END IF
+        IF metin == "warp here" THEN
+            FOR i = 1 TO SON_ESYA
+                IF durum.Esyalar(i).OdaNo > 0 AND durum.Esyalar(i).OdaNo <= SON_ODA THEN
+                    durum.Esyalar(i).OdaNo = durum.Bulunulan
+                END IF
+            NEXT i
+            durum.Hile = TRUE
+            arayuz.Yaz("** You cheated: all items warped here **")
+            arayuz.OdaGoster(durum)
+            RETURN
+        END IF
+        IF Baslar(metin, "give me ") THEN
+            ad = SonrasiniAl(metin, "give me ")
+            FOR i = 1 TO SON_ESYA
+                IF Temizle(durum.Esyalar(i).Ad) == ad THEN
+                    IF durum.Esyalar(i).Silah AND durum.SilahVarmi() THEN
+                        durum.Esyalar(durum.TakiliSilah).OdaNo = durum.Bulunulan
+                    END IF
+                    durum.Esyalar(i).OdaNo = -1
+                    durum.Esyalar(i).Alinabilir = TRUE
+                    IF durum.Esyalar(i).Silah THEN durum.TakiliSilah = i
+                    IF i == HEDEF_PRIZMA THEN
+                        durum.Kazanildi = TRUE
+                        SETADD(durum.Basarimlar, "prism")
+                    END IF
+                    durum.Hile = TRUE
+                    arayuz.Yaz("** You cheated: " + ad + " given **")
+                    RETURN
+                END IF
+            NEXT i
+            arayuz.Yaz("Unknown item.")
+            RETURN
+        END IF
+        sayi = SonrasiniAl(metin, "warp ")
+        FOR i = 1 TO SON_ODA
+            IF sayi == Sayiyazi(i) THEN
+                durum.Bulunulan = i
+                durum.Odalar(i).Goruldu = TRUE
+                durum.Hile = TRUE
+                arayuz.Yaz("** You cheated: teleported **")
+                arayuz.OdaGoster(durum)
+                RETURN
+            END IF
+        NEXT i
+        arayuz.Yaz("WARP expects a valid room number 1..25.")
+    END METHOD
+
+    METHOD RotaGoster(hedefMetin AS STRING)
+        DIM hedef AS I32 = 0
+        DIM i AS I32
+        DIM sonuc AS RESULT OF STRING, STRING
+        FOR i = 1 TO SON_ODA
+            IF hedefMetin == Sayiyazi(i) THEN hedef = i
+        NEXT i
+        IF hedef == 0 THEN
+            arayuz.Yaz("ROUTE needs a room number 1..25.")
+            RETURN
+        END IF
+        sonuc = UxAdventure.YolBul(durum, durum.Bulunulan, hedef)
+        MATCH sonuc
+            CASE Ok(yol)
+                arayuz.Yaz("Route to room " + Sayiyazi(hedef) + ": " + yol)
+            CASE Err(hata)
+                arayuz.Yaz("Route unavailable: " + hata)
+        END MATCH
+    END METHOD
+
+    METHOD GecmisGoster()
+        DIM eylem AS STRING
+        arayuz.Yaz("Command history (snapshot iterator):")
+        FOR EACH eylem IN durum.Gunluk
+            arayuz.Yaz("  " + eylem)
+        NEXT
+    END METHOD
+
+    METHOD DurumGoster()
+        DIM kalan AS I32 = 0
+        DIM i AS I32
+        FOR i = 8 TO 14
+            IF durum.Esyalar(i).OdaNo > 0 THEN kalan = kalan + 1
+        NEXT i
+        arayuz.Yaz("Turns: " + Sayiyazi(durum.TurSayisi) + " | Room: " + Sayiyazi(durum.Bulunulan) + " | Trolls left: " + Sayiyazi(kalan))
+        IF durum.Hile THEN arayuz.Yaz("Cheat flag: ON")
+        arayuz.Yaz("Achievements: " + Sayiyazi(SETLEN(durum.Basarimlar)))
+        IF durum.SilahVarmi() THEN
+            arayuz.Yaz("Weapon: " + UCASE(durum.Esyalar(durum.TakiliSilah).Ad))
+        ELSE
+            arayuz.Yaz("Weapon: none")
+        END IF
+    END METHOD
+
+    METHOD KaydetKomutu()
+        DIM sonucu AS RESULT OF BOOLEAN, STRING = Kaydet(durum, "save/prismquest.json")
+        MATCH sonucu
+            CASE Ok(deger)
+                arayuz.Yaz("Game saved: save/prismquest.json")
+            CASE Err(hata)
+                arayuz.Yaz("SAVE ERROR: " + hata)
+        END MATCH
+    END METHOD
+
+    METHOD YukleKomutu()
+        DIM sonucu AS RESULT OF BOOLEAN, STRING = Yukle(durum, "save/prismquest.json")
+        MATCH sonucu
+            CASE Ok(deger)
+                durum.BasarimlariYenile()
+                arayuz.Yaz("Game loaded.")
+                arayuz.OdaGoster(durum)
+            CASE Err(hata)
+                arayuz.Yaz("LOAD ERROR: " + hata)
+        END MATCH
+    END METHOD
+
+    METHOD Zafer()
+        DIM ad AS STRING
+        DIM sonuc AS RESULT OF BOOLEAN, STRING
+        arayuz.Yaz("")
+        arayuz.Yaz("CONGRATULATIONS! You have found the PRISM!")
+        arayuz.Yaz("Seven colors of light have finally led you to victory.")
+        ad = TRIM(arayuz.Sor(" What is your name"))
+        IF ad == "" THEN ad = "Anonymous"
+        IF LEN(ad) > 80 THEN ad = LEFT(ad, 80)
+        durum.OyuncuAdi = ad
+        sonuc = UxScore.Ekle(ad, durum.TurSayisi, durum.Hile)
+        MATCH sonuc
+            CASE Ok(ok)
+                arayuz.Yaz("High score recorded.")
+            CASE Err(hata)
+                arayuz.Yaz("WARNING: You won, but the score could not be saved: " + hata)
+        END MATCH
+        TRIGGER EVENT GorevTamamlandi, durum, ad, durum.TurSayisi, durum.Hile
+        durum.Bitti = TRUE
+    END METHOD
+END CLASS
+' ---- END src/40_engine.bas ----
+MAIN
+    DIM oyun AS OyunMotoru = NEW OyunMotoru()
+    oyun.Baslat(TRUE)
+    DELETE oyun
+END MAIN

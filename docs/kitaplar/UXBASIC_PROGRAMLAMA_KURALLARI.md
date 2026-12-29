@@ -324,12 +324,16 @@ PRINT (3 = 3); " "; (3 <> 3); " "; (2 < 3); " "; (2 > 3); " "; (3 <= 3); " "; (4
 -1 0 -1 0 -1 -1
 ```
 
+`AND`, `OR`, `XOR` ve `NOT` mantıksaldır: işlenenler BOOLEAN olmalıdır, sonuç BOOLEAN'dır (R2 v5, 19 Aralık kararı). Bit bit işlem `&`, `|`, `^`, `~` simgeleriyle yazılır. Tamsayıya `AND`/`OR`/`XOR` yazmak derleme hatasıdır (`UXB_WORDOP_INTEGER`); hata iletisi hangi simgenin yazılacağını söyler. Kısa devre için `ANDALSO`/`ORELSE` kullanılır.
+
 ```basic
-PRINT 6 AND 5; " "; 6 OR 5; " "; 6 XOR 5; " "; NOT 0
+PRINT 6 & 5; " "; 6 | 5; " "; 6 ^ 5; " "; ~5
+PRINT (1 > 2) AND (2 > 1); " "; (1 > 2) OR (2 > 1); " "; (1 > 2) XOR (2 > 1); " "; NOT (1 > 2)
 ```
-Çıktı **[DOĞRULANDI: AST, MIR, native x64]**:
+Çıktı **[DOĞRULANDI: MIR, native x64, JS, WASM — 2026-12-29, aday uxb_claude_a18p]**:
 ```text
-4 7 3 -1
+4 7 3 -6
+0 -1 -1 -1
 ```
 
 ```basic

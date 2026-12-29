@@ -1333,4 +1333,99 @@ Private Function SemNormalizeRecordDimInits(ByRef ps As ParseState, ByRef errTex
     Next i
     Return 1
 End Function
+' S-837 (R2 D-067 / K-LIT): bos `{}` varsayilan olarak DICT'tir, hedef SET ise bos SET; parantezli seri `(a, b)` hedef
+' LIST ise LIST, SET ise SET kurar. Ayristirici bunu yalniz DIM ilk degerinde yapabiliyordu (hedef tur orada yazili);
+' atamada (`s = {}`, `l = (1, 2)`) ve RETURN'de hedef tur bildirimden / islevin donus turunden okunur.
+Private Function SemCollLitTargetKind(ByRef typeRaw As String) As String
+    Dim tn As String = UCase(Trim(typeRaw))
+    If tn = "SET" OrElse Left(tn, 7) = "SET OF " Then Return "SET"
+    If tn = "LIST" OrElse Left(tn, 8) = "LIST OF " Then Return "LIST"
+    Return ""
+End Function
+
+Private Sub SemCollLitRetarget(ByRef ps As ParseState, ByVal valueNode As Integer, ByRef targetKind As String)
+    If valueNode < 0 Or targetKind = "" Then Exit Sub
+    If UCase(Trim(ps.ast.nodes(valueNode).kind)) <> "CALL_EXPR" Then Exit Sub
+    Dim v As String = UCase(Trim(ps.ast.nodes(valueNode).value))
+    If v = "DICT_LITERAL" AndAlso targetKind = "SET" AndAlso ps.ast.nodes(valueNode).firstChild = -1 Then
+        ps.ast.nodes(valueNode).value = "SET_LITERAL"
+    ElseIf v = "TUPLE_LITERAL" Then
+        ps.ast.nodes(valueNode).value = targetKind & "_LITERAL"
+    End If
+End Sub
+
+' Ad bir LIST/SET/DICT degiskeniyse koleksiyon turu ("LIST", "SET", "DICT"), degilse "".
+Private Function SemCollKindOfIdent(ByRef ps As ParseState, ByVal expr As Integer) As String
+    If expr < 0 Then Return ""
+    If UCase(Trim(ps.ast.nodes(expr).kind)) <> "IDENT" Then Return ""
+    Dim decl As Integer = SemVcDeclOf(ps, expr, ps.ast.nodes(expr).value)
+    If decl < 0 Then Return ""
+    If SemVcDimBounds(ps, decl) >= 0 Then Return ""
+    Dim tn As String = UCase(Trim(ps.ast.nodes(decl).typeName))
+    If tn = "DICT" OrElse Left(tn, 8) = "DICT OF " Then Return "DICT"
+    Return SemCollLitTargetKind(tn)
+End Function
+
+Private Function SemNormalizeCollectionLiteralTargets(ByRef ps As ParseState, ByRef errText As String) As Integer
+    For i As Integer = 0 To ps.ast.count - 1
+        Dim k As String = UCase(Trim(ps.ast.nodes(i).kind))
+        ' S-848: LEN(koleksiyon) MIR'de "LEN expects an array value", JS'te yanlis sayi veriyordu; turun kendi
+        ' uzunluk yerlesigine yonlendirilir (LISTLEN / SETLEN / DICTLEN), dort motor ayni yoldan gecer.
+        If k = "CALL_EXPR" AndAlso UCase(Trim(ps.ast.nodes(i).value)) = "LEN" Then
+            Dim a0 As Integer = ps.ast.nodes(i).firstChild
+            If a0 >= 0 AndAlso ps.ast.nodes(a0).nextSibling = -1 Then
+                Dim ck As String = SemCollKindOfIdent(ps, a0)
+                If ck <> "" Then ps.ast.nodes(i).value = ck & "LEN"
+            End If
+        End If
+        ' S-849: koleksiyon degiskeni islev gibi cagrilamaz (`l(1)`): MIR/JS calisma aninda, x64/WASM derlemede farkli
+        ' hatalarla dusuyordu; erisim LISTGET / DICTGET / SETHAS ile yazilir.
+        If k = "CALL_EXPR" Then
+            Dim callDecl As Integer = SemVcDeclOf(ps, i, ps.ast.nodes(i).value)
+            If callDecl >= 0 AndAlso UCase(Trim(ps.ast.nodes(callDecl).kind)) = "DIM_DECL" AndAlso SemVcDimBounds(ps, callDecl) < 0 Then
+                Dim ctn As String = UCase(Trim(ps.ast.nodes(callDecl).typeName))
+                Dim cck As String = SemCollLitTargetKind(ctn)
+                If ctn = "DICT" OrElse Left(ctn, 8) = "DICT OF " Then cck = "DICT"
+                If cck <> "" Then
+                    errText = "UXB_COLLECTION_CALL: '" & ps.ast.nodes(i).value & "' is a " & cck & ", not a routine; read an element with " & IIf(cck = "LIST", "LISTGET(" & ps.ast.nodes(i).value & ", i) (0-based)", IIf(cck = "SET", "SETHAS(" & ps.ast.nodes(i).value & ", x)", "DICTGET(" & ps.ast.nodes(i).value & ", key)")) & " @" & ps.ast.nodes(i).lineNo & ":" & ps.ast.nodes(i).colNo
+                    Return 0
+                End If
+            End If
+        End If
+        ' S-849: koleksiyonu PRINT etmek ic tutamaci basiyordu (MIR ARRAY#n, x64/WASM sayi, JS cN); icerik basimi
+        ' tasarlanana kadar acik derleme hatasi.
+        If k = "PRINT_ITEM" Then
+            Dim pe As Integer = ps.ast.nodes(i).left
+            If pe < 0 Then pe = ps.ast.nodes(i).firstChild
+            Dim pk As String = SemCollKindOfIdent(ps, pe)
+            If pk <> "" Then
+                errText = "UXB_PRINT_COLLECTION: PRINT cannot print a " & pk & " value ('" & ps.ast.nodes(pe).value & "'); print its elements with FOR EACH or " & IIf(pk = "LIST", "LISTGET", IIf(pk = "SET", "SETHAS", "DICTGET")) & " @" & ps.ast.nodes(pe).lineNo & ":" & ps.ast.nodes(pe).colNo
+                Return 0
+            End If
+        End If
+        If k = "ASSIGN_STMT" AndAlso Trim(ps.ast.nodes(i).op) = "=" Then
+            Dim lhs As Integer = ps.ast.nodes(i).left
+            If lhs >= 0 AndAlso UCase(Trim(ps.ast.nodes(lhs).kind)) = "IDENT" Then
+                Dim decl As Integer = SemVcDeclOf(ps, i, ps.ast.nodes(lhs).value)
+                If decl >= 0 Then SemCollLitRetarget ps, ps.ast.nodes(i).right, SemCollLitTargetKind(ps.ast.nodes(decl).typeName)
+            End If
+        ElseIf k = "RETURN_STMT" Then
+            Dim fn As Integer = ps.ast.nodes(i).parent
+            Do While fn >= 0
+                If UCase(Trim(ps.ast.nodes(fn).kind)) = "FUNCTION_STMT" Then Exit Do
+                fn = ps.ast.nodes(fn).parent
+            Loop
+            If fn >= 0 Then
+                Dim rtk As String = ""
+                Dim c As Integer = ps.ast.nodes(fn).firstChild
+                Do While c <> -1
+                    If UCase(Trim(ps.ast.nodes(c).kind)) = "RETURN_TYPE" Then rtk = SemCollLitTargetKind(ps.ast.nodes(c).value): Exit Do
+                    c = ps.ast.nodes(c).nextSibling
+                Loop
+                SemCollLitRetarget ps, ps.ast.nodes(i).firstChild, rtk
+            End If
+        End If
+    Next i
+    Return 1
+End Function
 #endif

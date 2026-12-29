@@ -363,14 +363,36 @@ Private Function UXBSemanticMIRInstructionToCanonical(ByRef src As MIRModule, By
     ' recovering the exact aggregate contract. resultType remains the existing
     ' execution carrier; this metadata does not change CLASS runtime behavior.
     outInst.declaredResultType = declaredResultType
+    ' STORE_VAR result names are destination variables, not expression
+    ' temporaries. Recover their exact declaration here so lossy carriers
+    ' (especially PTR TO T) survive the canonical bridge into the interpreter
+    ' variable cell and can participate in later pointer arithmetic.
+    If Trim(inst.result) <> "" Then
+        Dim declaredDestinationType As String
+        declaredDestinationType = UXBSemanticMIRDeclaredOperandType(src, fnIdx, inst.result)
+        If declaredDestinationType <> "" Then outInst.declaredResultType = declaredDestinationType
+    End If
     Dim i As Integer
     For i = 0 To inst.operandCount - 1
         If i >= 0 And i <= 15 Then
             outInst.operands(i) = inst.operands(i)
             outInst.operandTypes(i) = UXBSemanticMIROperandTypeGuess(inst.operands(i))
             outInst.declaredOperandTypes(i) = UXBSemanticMIRDeclaredOperandType(src, fnIdx, inst.operands(i))
+            If UXBStep3TypeIsTypedPointer(outInst.declaredOperandTypes(i)) <> 0 Then outInst.operandTypes(i) = outInst.declaredOperandTypes(i)
         End If
     Next i
+    ' PTR TO T is normalized to the PTR carrier.  Preserve the pointee
+    ' declaration on a pointer-producing ADD/SUB result as well, because the
+    ' interpreter receives the canonical record and must still scale a later
+    ' pointer difference by T's byte width.
+    If canonicalResultType = "PTR" And (op = "ADD" Or op = "SUB") Then
+        For i = 0 To inst.operandCount - 1
+            If UXBStep3TypeIsTypedPointer(outInst.declaredOperandTypes(i)) <> 0 Then
+                outInst.declaredResultType = outInst.declaredOperandTypes(i)
+                Exit For
+            End If
+        Next i
+    End If
     outInst.blockId = inst.blockId
     outInst.sourceFile = inst.srcLoc.filePath
     outInst.sourceLine = inst.srcLoc.lineNo

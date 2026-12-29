@@ -32,6 +32,29 @@ Private Function MIRExcProgramUsesThrow(ByRef ps As ParseState) As Integer
     Return 0
 End Function
 
+' S-301: a program with TRY traps run-time errors: every instruction that can fail at run time is followed by
+' the same exception check as a user call. The engines then turn a failing instruction into the exception
+' state and go on with the next instruction (MIR: UXBMIRInterpTrapRuntimeError; x64/JS/WASM likewise).
+Private Function MIRExcProgramUsesTry(ByRef ps As ParseState) As Integer
+    Dim i As Integer
+    For i = 0 To ps.ast.count - 1
+        If UCase(Trim(ps.ast.nodes(i).kind)) = "TRY_STMT" Then Return 1
+    Next i
+    Return 0
+End Function
+
+Private Function MIRExcIsFallible(ByRef ins As MIRIRInstruction) As Integer
+    Select Case UCase(Trim(ins.opcode))
+    Case "LOAD_INDEXED", "STORE_INDEXED", "MIR_LOAD_INDEXED", "MIR_STORE_INDEXED", _
+         "IDIV", "MOD", "UIDIV", "UMOD", "MIR_IDIV", "MIR_MOD", _
+         "MIR_FIELD_LOAD", "MIR_FIELD_STORE", "FIELD_LOAD", "FIELD_STORE", "REDIM", "MIR_REDIM"
+        Return 1
+    Case "CALL", "MIR_CALL"
+        Return 1
+    End Select
+    Return 0
+End Function
+
 Private Function MIRExcIsUserCall(ByRef ins As MIRIRInstruction, ByRef userFns As String) As Integer
     Select Case UCase(Trim(ins.opcode))
     Case "METHOD_CALL", "MIR_METHOD_CALL", "MIR_VIRTUAL_CALL", "MIR_OBJECT_NEW"
@@ -74,9 +97,12 @@ Private Sub MIRExcMake(ByRef ins As MIRIRInstruction, ByRef tmpl As MIRIRInstruc
     If nOps > 1 Then ins.operands(1) = op1
 End Sub
 
+Declare Sub MIRExcMarkRuntimeTrap(ByRef m As MIRModule, ByRef tempSeed As Integer)
+
 Function MIRExcPassModule(ByRef ps As ParseState, ByRef m As MIRModule, ByRef tempSeed As Integer, ByRef errText As String) As Integer
     errText = ""
-    If MIRExcProgramUsesThrow(ps) = 0 Then Return 1
+    Dim trapRuntime As Integer = MIRExcProgramUsesTry(ps)
+    If MIRExcProgramUsesThrow(ps) = 0 AndAlso trapRuntime = 0 Then Return 1
     Dim userFns As String = "|"
     Dim fi As Integer
     For fi = 0 To m.functionCount - 1
@@ -92,6 +118,7 @@ Function MIRExcPassModule(ByRef ps As ParseState, ByRef m As MIRModule, ByRef te
             Dim splitAt As Integer = -1
             For i = 0 To n - 1
                 If MIRExcIsUserCall(m.functions(fi).blocks(bi).instructions(i), userFns) <> 0 Then splitAt = i: Exit For
+                If trapRuntime <> 0 AndAlso MIRExcIsFallible(m.functions(fi).blocks(bi).instructions(i)) <> 0 Then splitAt = i: Exit For
             Next i
             If splitAt < 0 Then
                 bi += 1
@@ -191,6 +218,20 @@ Function MIRExcPassModule(ByRef ps As ParseState, ByRef m As MIRModule, ByRef te
             bp->instructions(exceptionCheckStart) = ld
             bp->instructions(exceptionCheckStart + 1) = jz
             bp->instructionCount = headPrefixCount
+            ' S-806: a run-time error caught here (not a user call: the callee already filled it) gets e.Source = its line.
+            If trapRuntime <> 0 AndAlso MIRCatchSourceFieldUsed() <> 0 AndAlso MIRExcIsUserCall(callIns, userFns) = 0 Then
+                Dim srcConst As MIRIRInstruction, srcStore As MIRIRInstruction
+                Dim tSrc As String = MIRNextTemp(tempSeed)
+                MIRExcMake srcConst, callIns, "LOAD_CONST", tSrc, 1, Chr(34) & MIRCatchSourceLineText(ps, callIns.srcLoc.lineNo) & Chr(34)
+                srcConst.resultType = "STRING"
+                MIRExcMake srcStore, callIns, "STORE_VAR", MIRCatchSourceFieldName(), 1, tSrc
+                srcStore.resultType = "STRING"
+                srcConst.blockId = bi : srcStore.blockId = bi
+                ReDim Preserve bp->instructions(bp->instructionCount + 1)
+                bp->instructions(bp->instructionCount) = srcConst
+                bp->instructions(bp->instructionCount + 1) = srcStore
+                bp->instructionCount += 2
+            End If
             If callIns.tryTargetPlus1 <= 0 Then
                 MIRAppendManagedFunctionDrops m, fi, bi
             End If
@@ -200,7 +241,41 @@ Function MIRExcPassModule(ByRef ps As ParseState, ByRef m As MIRModule, ByRef te
             bi += 1
         Loop
     Next fi
+    If trapRuntime <> 0 Then MIRExcMarkRuntimeTrap m, tempSeed
     Return 1
 End Function
+
+' S-301: `__mir_rt_trap = 1` at the very start of MAIN tells every engine that run-time errors become exceptions.
+Sub MIRExcMarkRuntimeTrap(ByRef m As MIRModule, ByRef tempSeed As Integer)
+    Dim fi As Integer
+    For fi = 0 To m.functionCount - 1
+        If UCase(Trim(m.functions(fi).name)) <> "MAIN" Then Continue For
+        If m.functions(fi).blockCount <= 0 Then Exit Sub
+        Dim bp As MIRBasicBlock Ptr = @m.functions(fi).blocks(0)
+        Dim tmpl As MIRIRInstruction
+        If bp->instructionCount > 0 Then tmpl = bp->instructions(0)
+        tmpl.tryTargetPlus1 = 0
+        Dim ldc As MIRIRInstruction, stv As MIRIRInstruction
+        Dim tOne As String = MIRNextTemp(tempSeed)
+        MIRExcMake ldc, tmpl, "LOAD_CONST", tOne, 1, "1"
+        ldc.resultType = "I64"
+        MIRExcMake stv, tmpl, "STORE_VAR", "__mir_rt_trap", 1, tOne
+        ldc.blockId = 0 : stv.blockId = 0
+        Dim oldCount As Integer = bp->instructionCount
+        Dim at As Integer = 0
+        Do While at < oldCount AndAlso InStr(UCase(Trim(bp->instructions(at).opcode)), "LABEL") > 0
+            at += 1
+        Loop
+        ReDim Preserve bp->instructions(oldCount + 1)
+        Dim k As Integer
+        For k = oldCount - 1 To at Step -1
+            bp->instructions(k + 2) = bp->instructions(k)
+        Next k
+        bp->instructions(at) = ldc
+        bp->instructions(at + 1) = stv
+        bp->instructionCount = oldCount + 2
+        Exit Sub
+    Next fi
+End Sub
 
 #endif

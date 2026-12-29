@@ -184,7 +184,7 @@ Private Function IsKeyword(ByVal word As String) As Integer
         Return 1
     Case "defint", "deflng", "defsng", "defdbl", "defext", "defstr", "defbyt"
         Return 1
-    Case "print", "input", "open", "close", "get", "put", "seek", "data", "read", "restore"
+    Case "print", "input", "open", "close", "get", "put", "seek", "data", "read", "restore", "erase", "kill", "mkdir", "rmdir", "name", "line", "write", "inputf"
         Return 1
     Case "cls", "color", "locate"
         Return 1
@@ -229,7 +229,41 @@ Private Function ShouldTreatAsKeyword(ByRef st As LexerState, ByRef identCanonic
     ' reserved identifiers. Preserve existing `data = ...`, member names and
     ' declaration parameters while recognizing the command at a new line (or
     ' after a label). The parser still validates the command grammar.
-    If identCanonical = "data" Or identCanonical = "read" Or identCanonical = "restore" Then
+    ' S-362 (2026-12-29): KILL / MKDIR / RMDIR / NAME are statement-head words too, and stay identifiers when the
+    ' next non-blank character is = . ( , ) : or the line ends (`name = "x"`, `name.length`, `name(1)`).
+    ' S-362: LINE is a keyword only as the head of LINE INPUT (`line = 3` and `line.x` stay identifiers).
+    If identCanonical = "line" Then
+        Dim lnAhead As Integer = 0
+        Do While PeekChEx(st, lnAhead) = " " Or PeekChEx(st, lnAhead) = Chr(9)
+            lnAhead += 1
+        Loop
+        If LCase(Mid(st.sourceText, st.cursor + lnAhead, 5)) <> "input" Then Return 0
+        Dim lnAfter As String = PeekChEx(st, lnAhead + 5)
+        If (lnAfter >= "a" And lnAfter <= "z") Or (lnAfter >= "A" And lnAfter <= "Z") Or (lnAfter >= "0" And lnAfter <= "9") Or lnAfter = "_" Then Return 0
+        If st.tokens.count > 0 Then
+            Dim prevLn As Token = st.tokens.items(st.tokens.count - 1)
+            If prevLn.kind <> "EOL" And Not (prevLn.kind = "OP" And prevLn.lexeme = ":") And Not (prevLn.kind = "KEYWORD" And (UCase(prevLn.lexeme) = "THEN" Or UCase(prevLn.lexeme) = "ELSE")) Then Return 0
+        End If
+        Return 1
+    End If
+    If identCanonical = "kill" Or identCanonical = "mkdir" Or identCanonical = "rmdir" Or identCanonical = "name" Or identCanonical = "write" Or identCanonical = "inputf" Then
+        Dim fsAhead As Integer = 0
+        Dim fsCh As String = PeekChEx(st, fsAhead)
+        Do While fsCh = " " Or fsCh = Chr(9)
+            fsAhead += 1
+            fsCh = PeekChEx(st, fsAhead)
+        Loop
+        ' A bare WRITE line (an empty record) is a statement; for the other words a lone name stays an identifier.
+        Dim fsLineEnd As Integer = IIf(fsCh = "" Or fsCh = ":" Or fsCh = Chr(10) Or fsCh = Chr(13) Or fsCh = "'", 1, 0)
+        If fsCh = "=" Or fsCh = "." Or fsCh = "(" Or fsCh = "," Or fsCh = ")" Then Return 0
+        If fsLineEnd <> 0 AndAlso identCanonical <> "write" Then Return 0
+        If st.tokens.count > 0 Then
+            Dim prevFs As Token = st.tokens.items(st.tokens.count - 1)
+            If prevFs.kind <> "EOL" And Not (prevFs.kind = "OP" And prevFs.lexeme = ":") And Not (prevFs.kind = "KEYWORD" And (UCase(prevFs.lexeme) = "THEN" Or UCase(prevFs.lexeme) = "ELSE")) Then Return 0
+        End If
+        Return 1
+    End If
+    If identCanonical = "data" Or identCanonical = "read" Or identCanonical = "restore" Or identCanonical = "erase" Then
         Dim nextChA2 As String = PeekCh(st)
         If nextChA2 = "=" Or nextChA2 = "." Then Return 0
         If st.tokens.count > 0 Then

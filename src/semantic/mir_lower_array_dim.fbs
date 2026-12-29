@@ -77,7 +77,8 @@ Private Function MIRArrayDimConstBound(ByRef ps As ParseState, ByVal boundNode A
         lowerOut = 0
         upperOut = ValInt(Trim(ps.ast.nodes(boundNode).value))
     End If
-    If upperOut < lowerOut Then errText = "mir: array upper bound is smaller than lower bound": Return 0
+    ' S-385: upper = lower - 1 is the empty (unallocated) array of REDIM a(-1) / ERASE a.
+    If upperOut < lowerOut - 1 Then errText = "mir: array upper bound is smaller than lower bound": Return 0
     Return 1
 End Function
 
@@ -102,7 +103,7 @@ Private Function MIRComputeArrayDimLayout(ByRef ps As ParseState, ByVal boundsNo
         If MIRArrayDimConstBound(ps, bNode, lo, hi, errText) = 0 Then Return 0
         lowerArr(k) = lo
         extentArr(k) = hi - lo + 1
-        If extentArr(k) <= 0 Then errText = "mir: invalid array bounds": Return 0
+        If extentArr(k) < 0 Then errText = "mir: invalid array bounds": Return 0   ' S-385: extent 0 = empty (ERASE / REDIM a(-1))
         k += 1
         bNode = ps.ast.nodes(bNode).nextSibling
     Loop
@@ -112,14 +113,14 @@ Private Function MIRComputeArrayDimLayout(ByRef ps As ParseState, ByVal boundsNo
     strideArr(dimCountOut - 1) = 1
     Dim si As Integer
     For si = dimCountOut - 2 To 0 Step -1
-        If strideArr(si + 1) > 0 And extentArr(si + 1) > 2147483647 \ strideArr(si + 1) Then
+        If strideArr(si + 1) > 0 AndAlso extentArr(si + 1) > 2147483647 \ strideArr(si + 1) Then
             errText = "mir: array size overflow"
             Return 0
         End If
         strideArr(si) = strideArr(si + 1) * extentArr(si + 1)
     Next si
 
-    If strideArr(0) > 0 And extentArr(0) > 2147483647 \ strideArr(0) Then
+    If strideArr(0) > 0 AndAlso extentArr(0) > 2147483647 \ strideArr(0) Then
         errText = "mir: array size overflow"
         Return 0
     End If
@@ -289,6 +290,19 @@ Function MIRLowerArrayBoundsCall(ByRef ps As ParseState, ByVal nodeIdx As Intege
         If dimCount = 0 And ps.ast.nodes(firstBounds).op = "UNALLOCATED_ARRAY" Then
             dimCount = 1
             runtimeForm = 1
+        End If
+        ' S-385: an array that is ERASEd somewhere changes its bounds at run time (0..-1 after ERASE).
+        If dimCount = 1 AndAlso runtimeForm = 0 Then
+            Dim ei As Integer
+            For ei = 0 To ps.ast.count - 1
+                If UCase(Trim(ps.ast.nodes(ei).kind)) = "CALL_EXPR" AndAlso UCase(Trim(ps.ast.nodes(ei).value)) = "ERASE" Then
+                    Dim ea As Integer = ps.ast.nodes(ei).firstChild
+                    Do While ea <> -1
+                        If UCase(Trim(ps.ast.nodes(ea).value)) = arrayKey Then runtimeForm = 1
+                        ea = ps.ast.nodes(ea).nextSibling
+                    Loop
+                End If
+            Next ei
         End If
         If dimNo > dimCount Then
             errText = "mir: " & callName & " dimension " & LTrim(Str(dimNo)) & " is out of range: array " & arrayName & " has " & LTrim(Str(dimCount)) & " dimension(s)"

@@ -27,7 +27,13 @@ def diag_records(row):
     program's own output channel and must carry no diagnostic record."""
     if '"code"' in row["stdout"] and ('"message_en"' in row["stdout"] or '"severity"' in row["stdout"]):
         raise ValueError("diagnostic record found on stdout (S-781: diagnostics belong on stderr)")
-    return json_records(row["stderr"])
+    documents = json_records(row["stderr"])
+    if len(documents) != 1:
+        raise ValueError("diagnostic JSON must be one document (S-457)")
+    document = documents[0]
+    if isinstance(document, dict) and isinstance(document.get("diagnostics"), list):
+        return document["diagnostics"]
+    return [document]
 
 
 def main():

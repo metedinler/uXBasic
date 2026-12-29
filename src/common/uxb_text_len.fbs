@@ -3,6 +3,24 @@
 
 #include once "uxb_grapheme_table_generated.fbs"
 
+' S-841 (Mete 2026-12-29: kod noktasi): CHR(n) U+n kod noktasinin UTF-8 kodlamasidir (0..127 tek bayt, degismedi);
+' ASC(s) ilk kod noktasidir. Gecersiz kod noktasi (eksi, > U+10FFFF, vekil U+D800..DFFF) icin 0 doner (cagiran hata verir).
+Private Function UXBTextUtf8Encode(ByVal cp As LongInt, ByRef textOut As String) As Integer
+    textOut = ""
+    If cp < 0 Or cp > &H10FFFF Then Return 0
+    If cp >= &HD800 And cp <= &HDFFF Then Return 0
+    If cp < &H80 Then
+        textOut = Chr(CInt(cp))
+    ElseIf cp < &H800 Then
+        textOut = Chr(&HC0 Or CInt(cp Shr 6)) & Chr(&H80 Or CInt(cp And &H3F))
+    ElseIf cp < &H10000 Then
+        textOut = Chr(&HE0 Or CInt(cp Shr 12)) & Chr(&H80 Or CInt((cp Shr 6) And &H3F)) & Chr(&H80 Or CInt(cp And &H3F))
+    Else
+        textOut = Chr(&HF0 Or CInt(cp Shr 18)) & Chr(&H80 Or CInt((cp Shr 12) And &H3F)) & Chr(&H80 Or CInt((cp Shr 6) And &H3F)) & Chr(&H80 Or CInt(cp And &H3F))
+    End If
+    Return 1
+End Function
+
 ' D30-11 / R2 A-04: one implementation of LEN selectors for interpreter paths.
 ' The default and UTF8 selector are byte lengths; Unicode selectors count decoded
 ' scalar values, UTF16 counts surrogate pairs as two code units, and ASCII is a

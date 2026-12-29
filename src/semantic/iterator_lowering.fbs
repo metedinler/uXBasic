@@ -1235,6 +1235,9 @@ Private Function MIRLowerSetEachLoopLegacy(ByRef ps As ParseState, ByVal stmtIdx
 
         Dim copyMember As String = MIRNextTemp(tempSeed)
         MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, copyMember, 3, "SETMEMBERAT", srcHandle, copyIdx
+        ' S-853: a SET member is text; without the type the snapshot SETADD below was emitted with the integer
+        ' value kind on WASM and stored the member's text HANDLE as a number (FOR EACH ... RETURN v gave 1310720).
+        MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "STRING"
         Dim copyAddResult As String = MIRNextTemp(tempSeed)
         MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, copyAddResult, 3, "SETADD", snapHandle, copyMember
 
@@ -1264,6 +1267,7 @@ Private Function MIRLowerSetEachLoopLegacy(ByRef ps As ParseState, ByVal stmtIdx
     MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_JZ, "", 2, mainCmp, LTrim(Str(endBlock))
     Dim memberVal As String = MIRNextTemp(tempSeed)
     MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, memberVal, 3, "SETMEMBERAT", enumHandle, mainIdx
+    MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "STRING"   ' S-853
     ' A SET member is a STRING. The interpreters convert it when it is stored into a numeric
     ' variable (their declared-type coercion), native x64 does not: `FOR EACH x IN s` with
     ' `x AS I32` stored the member's string POINTER into x and printed garbage

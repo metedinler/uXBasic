@@ -130,6 +130,8 @@ Test-Case 'olmayan --runtime-dir'         -Argv @('run', 'ornek.uxb', '--runtime
 Test-Case 'olmayan --assembler'           -Argv @('bld', 'ornek.uxb', '--assembler', 'C:\yok_boyle_klasor_r2\nasm.exe') -Code 2 -Has @('UXB_TOOLCHAIN_PATH')
 Test-Case 'ayristirma hatasi (1)'         -Argv @('run', 'bozuk.uxb')                    -Code 1 -Not '(?m)^merhaba'
 Test-Case 'sozcuk hatasi (2)'             -Argv @('run', 'bozuk_sozcuk.uxb')             -Code 2 -Has @('LEX_UNTERMINATED_STRING')
+Test-Case 'S-452 kaynak dosyasi yok'      -Argv @('run', 'missing_s452.uxb')            -Code 2 -Has @('Source file not found', 'missing_s452.uxb')
+Test-Case 'S-462 calistirmayan fiilde program output' -Argv @('ast', 'ornek.uxb', '--program-output-out', 's462.txt') -Code 20 -Has @('program-output', 'calistiran')
 Test-Case 'par fiili de hatayi bildirir'  -Argv @('par', 'bozuk.uxb')                    -Code 1
 Test-Case 'S-476 yazim hatali fiil'       -Argv @('rnu', 'ornek.uxb')                    -Code 20 -Has @('CLI_UNKNOWN_VERB') -Not '(?m)^merhaba'
 Test-Case 'S-455 gecersiz --diag-format'  -Argv @('run', 'ornek.uxb', '--diag-format', 'xyz') -Code 2 -Has @('UXB_INVALID_DIAG_FORMAT')

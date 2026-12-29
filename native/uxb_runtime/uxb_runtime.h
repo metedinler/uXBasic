@@ -204,6 +204,14 @@ UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_file_lof(int64_t channel);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_file_get(int64_t channel, int64_t position, int64_t bytes);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_file_put(int64_t channel, int64_t position, int64_t bytes, int64_t value);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_file_delete(const char* path);
+/* S-362: KILL / MKDIR / RMDIR / NAME -- 1 done, 0 failed (UTF-8 paths) */
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_fs_kill(const char* path);
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_fs_mkdir(const char* path);
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_fs_rmdir(const char* path);
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_fs_name(const char* old_path, const char* new_path);
+UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_fs_dir_first(const char* pattern);
+UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_fs_dir_next(void);
+UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_file_open_error(void);
 /* S-146 adim 2: metin dosyasi PRINT # / INPUT # */
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_file_print_begin(int64_t channel);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_file_print_text(const char* text, const char* sep);

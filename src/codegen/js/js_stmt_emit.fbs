@@ -571,7 +571,7 @@ Private Function UXBJsIsRuntimeBuiltinName(ByRef callName As String) As Integer
     Select Case callName
     Case "CSRLIN", "POS"
         Return 1
-    Case "ABS", "SQR", "SQRT", "SIN", "COS", "TAN", "ATN", "LOG", "EXP", "FIX", "INT", "ROUND", "ROUND_EVEN", "ROUND_AWAY", "ROUND_TRUNC", "ROUND_FLOOR", "ROUND_CEIL", "SGN", "RND", "TIMER", "ISNAN", "ISINF", "ISFINITE"
+    Case "ABS", "SQR", "SQRT", "SIN", "COS", "TAN", "ATN", "LOG", "EXP", "FIX", "INT", "ROUND", "ROUND_EVEN", "ROUND_AWAY", "ROUND_TRUNC", "ROUND_FLOOR", "ROUND_CEIL", "SGN", "RND", "RANDOMIZE", "TIMER", "ISNAN", "ISINF", "ISFINITE"
         Return 1
     Case "_UXB_VAL_STATUS", "_UXB_VALI8_VALUE", "_UXB_VALU8_VALUE", "_UXB_VALI16_VALUE", "_UXB_VALU16_VALUE", "_UXB_VALI32_VALUE", "_UXB_VALU32_VALUE", "_UXB_VALI64_VALUE", "_UXB_VALU64_VALUE", "_UXB_VALF32_VALUE", "_UXB_VALF64_VALUE"   ' TIP-P2b
         Return 1
@@ -585,6 +585,8 @@ Private Function UXBJsEmitRuntimeBuiltin(ByRef ins As MIRIRInstruction, ByRef ou
     Select Case callName
     Case "CSRLIN", "POS"
         If Trim(ins.result) <> "" Then outText &= "      " & UXBJsAssignTarget(ins.result) & " = ux.builtin(" & UXBJsQuote(callName) & ", []);" & Chr(10)
+    Case "RANDOMIZE"
+        outText &= "      ux.randomize(" & args & ");" & Chr(10)
     Case "ABS", "SQR", "SQRT", "SIN", "COS", "TAN", "ATN", "LOG", "EXP", "FIX", "INT", "ROUND", "ROUND_EVEN", "ROUND_AWAY", "ROUND_TRUNC", "ROUND_FLOOR", "ROUND_CEIL", "SGN", "RND", "TIMER", "ISNAN", "ISINF", "ISFINITE", "_UXB_VAL_STATUS", "_UXB_VALI8_VALUE", "_UXB_VALU8_VALUE", "_UXB_VALI16_VALUE", "_UXB_VALU16_VALUE", "_UXB_VALI32_VALUE", "_UXB_VALU32_VALUE", "_UXB_VALI64_VALUE", "_UXB_VALU64_VALUE", "_UXB_VALF32_VALUE", "_UXB_VALF64_VALUE"
         If Trim(ins.result) <> "" Then outText &= "      " & UXBJsAssignTarget(ins.result) & " = ux.builtin(" & UXBJsQuote(callName) & ", [" & args & "]);" & Chr(10)
     Case "ASC", "CHR", "VAL", "STR", "CINT", "CLNG", "CSNG", "CDBL", "LEN", "CPLEN", "CPCOUNT", "GRAPHEMECOUNT", "TEXTROL", "TEXTROR", "TEXTSHL", "TEXTSHR", "LEFT", "RIGHT", "MID", "INSTR", "LCASE", "UCASE", "LTRIM", "RTRIM", "TRIM", "SPACE", "STRING", "HEX", "OCT", "BIN", "BIGINIT", "RATIONAL.FROM_I64", "RATIONAL.FROM_PAIR", "RATIONAL.ADD", "RATIONAL.SUB", "RATIONAL.MUL", "RATIONAL.DIV", "RATIONAL.EQ", "RATIONAL.NE", "RATIONAL.LT", "RATIONAL.LE", "RATIONAL.GT", "RATIONAL.GE"
@@ -610,7 +612,13 @@ Private Function UXBJsEmitCall(ByRef ins As MIRIRInstruction, ByRef outText As S
     End If
     callName = UXBJsCallName(ins.operands(0))
     args = UXBJsArgsForCall(ins, 1, callName)
-    If UXBJsNativeOnly(callName) <> 0 Then Return UXBJsEmitNativeBlocked(ins, outText, callName)
+    If UXBJsNativeOnly(callName) <> 0 Then
+        If UCase(callName) = "VARPTR" Then
+            errText = "{""ok"":false,""code"":""NATIVE_ONLY_UNSUPPORTED_ON_JS"",""target"":""JS"",""surface"":""VARPTR"",""message"":""surface 'VARPTR' requires native backend and cannot be emitted for target JS""}"
+            Return 0
+        End If
+        Return UXBJsEmitNativeBlocked(ins, outText, callName)
+    End If
     ' S-030 (2026-12-18): SLOT_DEF/SLOT_CAP only register a task lane's metadata (the MIR interpreter keeps
     ' it in a table, native x64 emits nothing); SPAWN/TASKGROUP do not read it, so the web targets emit nothing.
     If UCase(callName) = "SLOT_DEF" Or UCase(callName) = "SLOT_CAP" Then Return 1
@@ -685,7 +693,9 @@ Private Function UXBJsEmitCall(ByRef ins As MIRIRInstruction, ByRef outText As S
         If Trim(callName) <> "" Then
             Dim fallbackExpr As String
             If UXBJsIsRuntimeBuiltinName(callName) <> 0 Then
-                If callName = "STR" And ins.operandCount >= 2 And UXBJsTypeIsF32(UXBJsStaticTypeForOperand(ins.operands(1))) <> 0 Then
+                If callName = "RANDOMIZE" Then
+                    fallbackExpr = "ux.randomize(" & args & ")"
+                ElseIf callName = "STR" And ins.operandCount >= 2 And UXBJsTypeIsF32(UXBJsStaticTypeForOperand(ins.operands(1))) <> 0 Then
                     fallbackExpr = "ux.formatF32(" & UXBJsOperand(ins.operands(1)) & ")"
                 Else
                     fallbackExpr = "ux.builtin(" & UXBJsQuote(callName) & ", [" & args & "])"
@@ -1006,6 +1016,10 @@ Public Function UXBJsEmitInstruction(ByRef ins As MIRIRInstruction, ByRef outTex
     End If
 
     If UXBJsNativeOnly(op) <> 0 Then
+        If UCase(op) = "VARPTR" Then
+            errText = "{""ok"":false,""code"":""NATIVE_ONLY_UNSUPPORTED_ON_JS"",""target"":""JS"",""surface"":""VARPTR"",""message"":""surface 'VARPTR' requires native backend and cannot be emitted for target JS""}"
+            Return 0
+        End If
         Return UXBJsEmitNativeBlocked(ins, outText, op)
     End If
 

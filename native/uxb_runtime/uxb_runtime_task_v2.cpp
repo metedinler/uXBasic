@@ -417,6 +417,8 @@ void wait_finished(int64_t handle) {
     uxb::sync_clear_wait(me);
 }
 
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_rt_trap_raise(const char* message);   // S-301, defined below
+
 std::string failure_message_locked(TaskRunV2* t) {
     if (t->state == TS_CANCELLED) return "gorev iptal edildi (" + t->name + "): CANCELLED";
     return "gorev hatasi (" + t->name + "): " + t->errorText;
@@ -479,7 +481,7 @@ UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_task_spawn(void* thunk, const void* arg
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_task_fail_cstr(const char* message) {
     if (!tl_current) runtime_fatal(std::string("uncaught THROW ") + uxb::copy_text(message));
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (tl_current->errorText.empty()) tl_current->errorText = std::string("native: uncaught THROW ") + uxb::copy_text(message);
+    if (tl_current->errorText.empty()) tl_current->errorText = uxb::copy_text(message);   // S-309: thrown text only
     return 0;
 }
 
@@ -583,10 +585,58 @@ UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_exc_value_restore(int64_t handle) {
     return 0;
 }
 
+// S-301: TRY catches run-time errors. A program with TRY calls __uxb_rt_rt_trap_on at MAIN entry; native code
+// arms the trap (__uxb_rt_rt_trap_arm) only around an instruction that has a resume point followed by the
+// exception check. __uxb_rt_runtime_error_exit then records the error as the exception state (Kind RUNTIME,
+// Code 1099, Message = text without the "uXBasic runtime error: " prefix) and returns instead of exiting.
+// An uncaught one is written as it would be without TRY (stderr, exit code 1). Lock deadlocks are never caught.
+namespace {
+std::atomic<int> g_rtTrapOn{0};
+thread_local int64_t tl_rtTrapArmed = 0;
+thread_local std::string tl_rtTrapOriginal;
+}  // namespace
+
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_rt_trap_on(void) { g_rtTrapOn.store(1); return 0; }
+
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_rt_trap_arm(int64_t value) { tl_rtTrapArmed = value; return 0; }
+
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_rt_trap_raise(const char* message) {
+    if (!g_rtTrapOn.load() || !tl_rtTrapArmed) return 0;
+    const std::string full = uxb::copy_text(message);
+    if (full.find("DEADLOCK") != std::string::npos) return 0;
+    std::string text = full;
+    const std::string prefix = "uXBasic runtime error: ";
+    if (text.compare(0, prefix.size(), prefix) == 0) text = text.substr(prefix.size());
+    const int64_t armed = tl_rtTrapArmed;
+    tl_rtTrapArmed = 0;
+    tl_excActive = 1;
+    tl_excIsString = true;
+    tl_excText = text;
+    tl_excBits = 0;
+    for (int64_t f = 0; f < kExcInfoFields; ++f) { tl_excInfoBits[f] = 0; tl_excInfoText[f].clear(); }
+    tl_excInfoBits[1] = 1099;          // Code  (src/mir/mir_exc_fields.fbs: UXB_EXC_CODE_RUNTIME)
+    tl_excInfoBits[2] = (armed >> 20) - 1;   // Line (armed = ((line + 1) << 20) | column)
+    tl_excInfoBits[3] = armed & 0xFFFFF;     // Col
+    tl_excInfoBits[5] = 1;             // IsString
+    tl_excInfoText[6] = "RUNTIME";     // Kind
+    tl_excInfoText[7] = text;          // Message
+    tl_excInfoText[9] = "STRING";      // ValueType
+    tl_excInfoText[10] = text;         // ValueText
+    tl_rtTrapOriginal = full;
+    return 1;
+}
+
 // MAIN ya da gorev lane'i donerken: istisna hala aciksa yakalanmamistir. Ana programda deger
 // eskisi gibi yazilir; gorevde gorev kaydina ERROR olarak gecer. 1 = yakalanmamis istisna vardi.
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_exc_uncaught(int64_t inTask) {
     if (!tl_excActive) return 0;
+    if (!inTask && tl_excIsString && tl_excInfoText[6] == "RUNTIME" && !tl_rtTrapOriginal.empty()) {
+        uxb::console_flush_current_thread();
+        std::fputs(tl_rtTrapOriginal.c_str(), stderr);
+        std::fputc('\n', stderr);
+        std::fflush(stderr);
+        std::exit(1);
+    }
     const std::string text = tl_excIsString ? tl_excText : std::to_string(tl_excBits);
     tl_excActive = 0;
     tl_excBits = 0;
@@ -594,7 +644,7 @@ UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_exc_uncaught(int64_t inTask) {
     tl_excText.clear();
     if (inTask && tl_current) {
         std::lock_guard<std::mutex> lock(g_mutex);
-        if (tl_current->errorText.empty()) tl_current->errorText = "native: uncaught THROW " + text;
+        if (tl_current->errorText.empty()) tl_current->errorText = text;   // S-309: thrown text only, as on MIR/JS/WASM
         return 1;
     }
     // S-776: stdout is binary now (no CRT LF->CRLF); the line end is written as the platform newline.
@@ -701,7 +751,9 @@ static int64_t join_or_result(int64_t handle, const char* what) {
     TaskRunV2* t = task_at_locked(handle);
     if (t->state == TS_ERROR || t->state == TS_CANCELLED) {
         t->errorObserved = true;
-        runtime_fatal(failure_message_locked(t));
+        const std::string failMsg = failure_message_locked(t);
+        if (__uxb_rt_rt_trap_raise(failMsg.c_str())) return 0;   // S-308: a task error at JOIN is caught by TRY
+        runtime_fatal(failMsg);
     }
     return result_value_locked(t);
 }
@@ -761,7 +813,9 @@ UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_task_group_join(int64_t group) {
         TaskRunV2* t = task_at_locked(m);
         if (t && (t->state == TS_ERROR || t->state == TS_CANCELLED)) {
             t->errorObserved = true;
-            runtime_fatal(failure_message_locked(t));
+            const std::string failMsg = failure_message_locked(t);
+            if (__uxb_rt_rt_trap_raise(failMsg.c_str())) return 0;   // S-308: caught by TRY
+            runtime_fatal(failMsg);
         }
     }
     return 0;

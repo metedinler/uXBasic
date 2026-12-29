@@ -145,6 +145,7 @@ Private Function MIRX64EmitArrayAllocErrorExit(ByRef cg As MIRX64Context, ByRef 
     MIRX64Emit cg, "    sub rsp, 32"
     MIRX64Emit cg, "    call __uxb_rt_runtime_error_exit"
     MIRX64Emit cg, "    add rsp, 32"
+    MIRX64EmitTrapResume cg
     Return 1
 End Function
 
@@ -629,7 +630,36 @@ Function MIRX64EmitDimArray(ByRef ins As MIRIRInstruction, ByRef cg As MIRX64Con
         If MIRX64EnsureArraySlot(cg, ins.operands(0), 0, 0, arrIdx, errText, overrideBytes, overrideType, 1) = 0 Then Return 0
         Return MIRX64EmitLiveResize(ins, cg, arrIdx, 0, errText)
     End If
+    If MIRX64FindArrayIndex(cg, ins.operands(0), arrIdx) <> 0 AndAlso cg.arrays(arrIdx).allocPending <> 0 Then
+        ' S-203: declared ahead of its block; allocate here, where the DIM runs.
+        cg.arrays(arrIdx).allocPending = 0
+        If MIRX64EmitArrayAlloc(cg, cg.arrays(arrIdx).labelText, cg.arrays(arrIdx).byteLength, errText) = 0 Then Return 0
+        MIRX64EmitArrayDescriptorBounds cg, cg.arrays(arrIdx).labelText, cg.arrays(arrIdx).lowerBound, cg.arrays(arrIdx).upperBound
+        Return 1
+    End If
     Return MIRX64EnsureArraySlot(cg, ins.operands(0), ValInt(ins.operands(1)), ValInt(ins.operands(2)), arrIdx, errText, overrideBytes, overrideType)
+End Function
+
+' S-203: control-flow and exception passes can place a DIM's block after the blocks that index the array
+' (THROW/ASSERT splits a block after each user call). Every DIM of the function is declared before code is
+' emitted, with the same slot choice as MIRX64EmitDimArray; storage is still allocated only where the DIM runs.
+Function MIRX64PredeclareDimArray(ByRef ins As MIRIRInstruction, ByRef cg As MIRX64Context, ByRef errText As String) As Integer
+    If ins.operandCount < 3 Then Return 1
+    Dim arrIdx As Integer
+    If MIRX64FindArrayIndex(cg, ins.operands(0), arrIdx) <> 0 Then Return 1
+    Dim overrideType As String = ""
+    Dim overrideBytes As Integer = 0
+    If ins.operandCount > 3 Then overrideBytes = ValInt(ins.operands(3))
+    If ins.operandCount > 4 Then overrideType = ins.operands(4)
+    Dim liveSlot As Integer = 0
+    If ins.operandCount >= 6 AndAlso (ins.operands(5) = "UNALLOCATED" Or ins.operands(5) = "LIVE_DESCRIPTOR") Then liveSlot = 1
+    If MIRX64IsFrameArray(cg, ins.operands(0)) <> 0 Then liveSlot = 1
+    If MIRX64IsIntegerLiteral(ins.operands(1)) = 0 Or MIRX64IsIntegerLiteral(ins.operands(2)) = 0 Then liveSlot = 1
+    If liveSlot <> 0 Then Return MIRX64EnsureArraySlot(cg, ins.operands(0), 0, 0, arrIdx, errText, overrideBytes, overrideType, 1)
+    If ValInt(ins.operands(2)) < ValInt(ins.operands(1)) Then Return 1 ' the DIM itself reports the bound error
+    If MIRX64EnsureArraySlot(cg, ins.operands(0), ValInt(ins.operands(1)), ValInt(ins.operands(2)), arrIdx, errText, overrideBytes, overrideType, 1) = 0 Then Return 0
+    cg.arrays(arrIdx).allocPending = 1
+    Return 1
 End Function
 
 ' S-035: real REDIM / REDIM PRESERVE for native x64. Operand shape

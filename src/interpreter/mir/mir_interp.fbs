@@ -214,8 +214,51 @@ Private Function UXBMIRInterpPendingException(ByRef st As UXBMIRInterpState, ByR
     Dim activeText As String = UXBMIRInterpGetTextVar(st, "__mir_exc_active")
     If Trim(activeText) = "" Or ValInt(activeText) = 0 Then Return 0
     Dim valueText As String = UXBMIRInterpGetTextVar(st, "__mir_exc_value")
+    ' S-301: an uncaught run-time error keeps the text it has without TRY.
+    If UXBMIRInterpGetTextVar(st, UXBExcFieldMirName(UXB_EXC_FIELD_KIND)) = "RUNTIME" Then errText = valueText: Return 1
     errText = "MIR: uncaught THROW/ASSERT"
     If Trim(valueText) <> "" Then errText &= " " & valueText
+    Return 1
+End Function
+
+' S-301: TRY catches run-time errors (array bound, division by zero, NOTHING object, failing builtin) in every
+' engine. A program that uses TRY stores 1 in `__mir_rt_trap` at MAIN entry (mir_exc_pass.fbs), and the exception
+' pass places an exception check after every instruction that can fail. Here a catchable error becomes the shared
+' exception state (Kind RUNTIME, Code 1099 as in the AST interpreter, Message = the error text) and execution goes
+' on with the next instruction -- that check jumps to the enclosing CATCH/FINALLY or returns to the caller. An
+' uncaught one is reported at the top with the original text (UXBMIRInterpPendingException). Step limits, END and
+' lock deadlock diagnostics are never caught.
+' The exception state is program-wide: write the existing variable wherever it lives, or create it in the
+' outermost scope (a routine frame must not get its own copy that disappears on return).
+Private Sub UXBMIRInterpSetProgramVar(ByRef st As UXBMIRInterpState, ByVal nameText As String, ByRef v As UXBInterpValue)
+    If UXBMIRInterpFindVar(st, nameText) >= 0 Then
+        UXBMIRInterpAssignVar st, nameText, v
+        Exit Sub
+    End If
+    Dim savedDepth As Integer = st.currentScopeDepth
+    st.currentScopeDepth = 0
+    UXBMIRInterpSetVar st, nameText, v
+    st.currentScopeDepth = savedDepth
+End Sub
+
+Private Function UXBMIRInterpTrapRuntimeError(ByRef st As UXBMIRInterpState, ByRef ins As UXBMIRInstructionRecord, ByRef errV As UXBInterpValue) As Integer
+    If errV.errorCode = UXB_INTERP_SIGNAL_PROGRAM_END Or errV.errorCode = UXB_INTERP_ERR_LIMIT Then Return 0
+    If InStr(errV.errorText, "DEADLOCK") > 0 Then Return 0
+    Dim trapText As String = UXBMIRInterpGetTextVar(st, "__mir_rt_trap")
+    If Trim(trapText) = "" OrElse ValInt(trapText) = 0 Then Return 0
+    Dim msg As String = errV.errorText
+    UXBMIRInterpSetProgramVar st, "__mir_exc_active", UXBInterpValueInt(1)
+    UXBMIRInterpSetProgramVar st, "__mir_exc_value", UXBInterpValueString(msg)
+    UXBMIRInterpSetProgramVar st, UXBExcFieldMirName(UXB_EXC_FIELD_CODE), UXBInterpValueInt(UXB_EXC_CODE_RUNTIME)
+    UXBMIRInterpSetProgramVar st, UXBExcFieldMirName(UXB_EXC_FIELD_LINE), UXBInterpValueInt(ins.sourceLine)
+    UXBMIRInterpSetProgramVar st, UXBExcFieldMirName(UXB_EXC_FIELD_COL), UXBInterpValueInt(ins.sourceColumn)
+    UXBMIRInterpSetProgramVar st, UXBExcFieldMirName(UXB_EXC_FIELD_VALUE), UXBInterpValueInt(0)
+    UXBMIRInterpSetProgramVar st, UXBExcFieldMirName(UXB_EXC_FIELD_IS_STRING), UXBInterpValueInt(1)
+    UXBMIRInterpSetProgramVar st, UXBExcFieldMirName(UXB_EXC_FIELD_KIND), UXBInterpValueString("RUNTIME")
+    UXBMIRInterpSetProgramVar st, UXBExcFieldMirName(UXB_EXC_FIELD_MESSAGE), UXBInterpValueString(msg)
+    UXBMIRInterpSetProgramVar st, UXBExcFieldMirName(UXB_EXC_FIELD_ROUTINE), UXBInterpValueString("")
+    UXBMIRInterpSetProgramVar st, UXBExcFieldMirName(UXB_EXC_FIELD_VALUE_TYPE), UXBInterpValueString("STRING")
+    UXBMIRInterpSetProgramVar st, UXBExcFieldMirName(UXB_EXC_FIELD_VALUE_TEXT), UXBInterpValueString(msg)
     Return 1
 End Function
 
@@ -282,6 +325,7 @@ Private Function UXBMIRInterpInvokeLabelCore( _
                     pc += 1
                     Continue Do
                 ElseIf fastRc = 2 Then
+                    If UXBMIRInterpTrapRuntimeError(st, instructions(pc), fastErr) <> 0 Then pc += 1: Continue Do
                     Return fastErr
                 End If
             End Select
@@ -316,7 +360,9 @@ Private Function UXBMIRInterpInvokeLabelCore( _
                     special = UXBMIRInterpExecTaskRuntimeCall(instructions(), instructionCount, ctx, st, pc, handled, errText)
                 End If
             If handled <> 0 Then
-                If UXBInterpIsError(special) <> 0 Then Return special
+                If UXBInterpIsError(special) <> 0 Then
+                    If UXBMIRInterpTrapRuntimeError(st, instructions(pc), special) = 0 Then Return special
+                End If
                 pc += 1
             Else
                 Dim r As UXBInterpValue
@@ -327,7 +373,9 @@ Private Function UXBMIRInterpInvokeLabelCore( _
                 Else
                     r = UXBMIRInterpDispatch(instructions(pc), ctx, st)
                 End If
-                If UXBInterpIsError(r) <> 0 Then Return r
+                If UXBInterpIsError(r) <> 0 Then
+                    If UXBMIRInterpTrapRuntimeError(st, instructions(pc), r) = 0 Then Return r
+                End If
                 pc += 1
             End If
         End If
@@ -875,14 +923,27 @@ Private Function UXBMIRInterpExecTaskRuntimeCall( _
         ' S-625: a BASIC channel is 1..255 on every engine. The runtime treats 0 as "pick a free channel" (FreeFile),
         ' which made MIR accept OPEN ... AS #0 while native x64, JS and WASM reject it.
         Dim openChannelNumber As LongInt = CLngInt(Val(UXBInterpValueToString(openChannelValue)))
-        If openChannelNumber < 1 Or openChannelNumber > 255 Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "UXB_FILE_CHANNEL_RANGE: channel must be in 1..255, not " & LTrim(Str(openChannelNumber)))
+        ' S-434: a failed OPEN leaves its message for __UXB_OPEN_ERROR(); the statement the parser put after OPEN
+        ' throws it (catchable by TRY, same text on every engine).
+        gUxbMirOpenError = ""
+        If openChannelNumber < 1 Or openChannelNumber > 255 Then
+            gUxbMirOpenError = "UXB_FILE_OPEN: channel must be in 1..255, not " & LTrim(Str(openChannelNumber))
+            Return UXBInterpValueVoid()
+        End If
         UXBRuntimeArgListAdd openArgs, openPathValue
         UXBRuntimeArgListAdd openArgs, openModeValue
         UXBRuntimeArgListAdd openArgs, openChannelValue
         ' S-304: OPEN ... FOR RANDOM ... LEN = n carries the record length as the fifth operand.
         If ins.operandCount >= 5 Then UXBRuntimeArgListAdd openArgs, UXBMIRInterpGetOperand(st, ins.operands(4))
         Dim openResult As UXBInterpValue = UXBRuntimeDispatch(ctx.runtime, RT_FILE_OPEN, openArgs)
-        If UXBInterpIsError(openResult) <> 0 Then Return openResult
+        If UXBInterpIsError(openResult) <> 0 Then
+            If Left(openResult.errorText, 16) = "file open failed" Then
+                gUxbMirOpenError = "UXB_FILE_OPEN: could not open " & UXBInterpValueToString(openPathValue) & " (missing, no access, or the folder does not exist)"
+            Else
+                gUxbMirOpenError = "UXB_FILE_OPEN: " & openResult.errorText
+            End If
+            Return UXBInterpValueVoid()
+        End If
         Dim openChannelText As String = UXBMIRInterpOperandText(st, ins, 3)
         ' S-621: a file channel belongs to the PROGRAM, not to the routine that opened it (AST, native x64 and the legacy engine keep it until CLOSE);
         ' the channel table entry was created in the current call scope and vanished when the routine returned ("file channel not open: 1" in the caller).
@@ -1449,6 +1510,7 @@ Private Function UXBMIRInterpRunInstructionsCore(instructions() As UXBMIRInstruc
                 i += 1
                 Continue Do
             ElseIf fastRc = 2 Then
+                If UXBMIRInterpTrapRuntimeError(st, instructions(i), fastErr) <> 0 Then i += 1: Continue Do
                 UXBInterpResultFail ctx.result, fastErr.errorCode, fastErr.errorText
                 errText = fastErr.errorText
                 UXBInterpExtNumReleaseAll
@@ -1477,6 +1539,10 @@ Private Function UXBMIRInterpRunInstructionsCore(instructions() As UXBMIRInstruc
                 If UXBInterpIsError(specialValue) <> 0 AndAlso specialValue.errorCode = UXB_INTERP_SIGNAL_PROGRAM_END Then
                     Exit Do   ' S-156: END bir rutin icinde calisti -- program basariyla biter
                 End If
+                If UXBInterpIsError(specialValue) <> 0 AndAlso UXBMIRInterpTrapRuntimeError(st, instructions(i), specialValue) <> 0 Then
+                    i += 1
+                    Continue Do
+                End If
                 If UXBInterpIsError(specialValue) <> 0 Then
                     UXBInterpResultFail ctx.result, specialValue.errorCode, specialValue.errorText
                     errText = specialValue.errorText
@@ -1494,6 +1560,10 @@ Private Function UXBMIRInterpRunInstructionsCore(instructions() As UXBMIRInstruc
                     r = UXBMIRInterpDispatch(instructions(i), ctx, st)
                 End If
                 If UXBInterpIsError(r) <> 0 AndAlso r.errorCode = UXB_INTERP_SIGNAL_PROGRAM_END Then Exit Do
+                If UXBInterpIsError(r) <> 0 AndAlso UXBMIRInterpTrapRuntimeError(st, instructions(i), r) <> 0 Then
+                    i += 1
+                    Continue Do
+                End If
                 If UXBInterpIsError(r) <> 0 Then
                     UXBInterpResultFail ctx.result, r.errorCode, r.errorText
                     errText = r.errorText

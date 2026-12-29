@@ -385,6 +385,24 @@ Function UXBErrorLocalizeCoded45(ByVal rawText As String, ByVal langText As Stri
     Return msg & ": " & rest
 End Function
 
+' Apply the same catalog/language boundary used by single-record terminal
+' emission to a diagnostic that is about to be serialized in a batch.
+Sub UXBErrorNormalizeDiagnostic45(ByRef codeText As String, ByRef msgEn As String, ByRef msgTr As String)
+    Dim catalogIndex As Integer = UXBErr45CatalogFind(codeText)
+    If catalogIndex < 0 Then Exit Sub
+    If gUXBError45.catalog(catalogIndex).origin <> UXB_ERROR45_ORIGIN_DEFAULT_FILE Then
+        msgEn = gUXBError45.catalog(catalogIndex).messageEn
+        msgTr = gUXBError45.catalog(catalogIndex).messageTr
+        Exit Sub
+    End If
+    If Trim(msgEn) = "" Then msgEn = gUXBError45.catalog(catalogIndex).messageEn
+    If Trim(msgTr) = "" OrElse msgTr = msgEn Then
+        Dim detailTr As String = UXBErrorLocalizeCoded45(msgEn, "tr")
+        If detailTr = "" Then detailTr = gUXBError45.catalog(catalogIndex).messageTr & ": " & msgEn
+        msgTr = detailTr
+    End If
+End Sub
+
 Private Function UXBErr45GetClass(ByVal codeText As String, ByVal fallbackClass As String) As String
     Dim i As Integer = UXBErr45CatalogFind(codeText)
     If i >= 0 AndAlso Trim(gUXBError45.catalog(i).classText) <> "" Then Return gUXBError45.catalog(i).classText
@@ -449,6 +467,28 @@ Private Function UXBErr45FirstCatalogCode(ByVal msgText As String, ByRef classOu
     Return ""
 End Function
 
+Private Function UXBErr45WordChar(ByVal ch As String) As Integer
+    If ch = "" Then Return 0
+    If (ch >= "A" And ch <= "Z") Or (ch >= "a" And ch <= "z") Or (ch >= "0" And ch <= "9") Or ch = "_" Then Return 1
+    Return 0
+End Function
+
+Private Function UXBErr45HasWord(ByVal textIn As String, ByVal wordIn As String) As Integer
+    Dim t As String = LCase(textIn)
+    Dim w As String = LCase(wordIn)
+    If w = "" Then Return 0
+    Dim p As Integer = 1
+    Do
+        p = InStr(p, t, w)
+        If p <= 0 Then Return 0
+        Dim beforeOk As Integer = IIf(p <= 1 Or UXBErr45WordChar(Mid(t, p - 1, 1)) = 0, 1, 0)
+        Dim afterPos As Integer = p + Len(w)
+        Dim afterOk As Integer = IIf(afterPos > Len(t) Or UXBErr45WordChar(Mid(t, afterPos, 1)) = 0, 1, 0)
+        If beforeOk <> 0 And afterOk <> 0 Then Return 1
+        p += Len(w)
+    Loop
+End Function
+
 Private Sub UXBErr45Infer(ByVal msgText As String, ByRef codeOut As String, ByRef classOut As String)
     Dim m As String
     m = LCase(msgText)
@@ -477,7 +517,7 @@ Private Sub UXBErr45Infer(ByVal msgText As String, ByRef codeOut As String, ByRe
     If InStr(m, "preprocess") > 0 Or InStr(m, "meta") > 0 Then codeOut = "E.0110": classOut = "Preprocessor": Exit Sub
     If InStr(m, "include") > 0 Then codeOut = "E.0120": classOut = "Include": Exit Sub
     If InStr(m, "parser") > 0 Or InStr(m, "parse") > 0 Or InStr(m, "ayristirma") > 0 Then codeOut = "E.0200": classOut = "Parser": Exit Sub
-    If InStr(m, "ast") > 0 Then codeOut = "E.0210": classOut = "AST": Exit Sub
+    If UXBErr45HasWord(m, "ast") <> 0 Then codeOut = "E.0210": classOut = "AST": Exit Sub
     If InStr(m, "semantic") > 0 Or InStr(m, "anlamsal") > 0 Then codeOut = "E.0300": classOut = "Semantic": Exit Sub
     If InStr(m, "type") > 0 Or InStr(m, "tip") > 0 Then codeOut = "E.0310": classOut = "Type": Exit Sub
     If InStr(m, "layout") > 0 Then codeOut = "E.0320": classOut = "Layout": Exit Sub

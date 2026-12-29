@@ -1026,7 +1026,7 @@ Private Function Step3BindDeclarations(ByRef ps As ParseState, ByRef errText As 
             Dim catchSpecialPos As Integer
             Dim catchSpecialName As String
             Dim catchSpecialType As String
-            For catchSpecialPos = 0 To 10
+            For catchSpecialPos = 0 To 11
                 Select Case catchSpecialPos
                 Case 0: catchSpecialName = "__ERR_THROWN": catchSpecialType = catchIntegerType
                 Case 1: catchSpecialName = "__ERR_CODE": catchSpecialType = catchIntegerType
@@ -1038,7 +1038,8 @@ Private Function Step3BindDeclarations(ByRef ps As ParseState, ByRef errText As 
                 Case 7: catchSpecialName = "__ERR_MESSAGE": catchSpecialType = catchStringType
                 Case 8: catchSpecialName = "__ERR_ROUTINE": catchSpecialType = catchStringType
                 Case 9: catchSpecialName = "__ERR_VALUE_TYPE": catchSpecialType = catchStringType
-                Case Else: catchSpecialName = "__ERR_VALUE_TEXT": catchSpecialType = catchStringType
+                Case 10: catchSpecialName = "__ERR_VALUE_TEXT": catchSpecialType = catchStringType
+                Case Else: catchSpecialName = "__ERR_SOURCE": catchSpecialType = catchStringType   ' S-806
                 End Select
                 If Step3BindImplicitCatchVar(ps, i, catchSpecialName, catchSpecialType, errText) = 0 Then Return 0
             Next catchSpecialPos
@@ -1158,6 +1159,22 @@ End Function
 Private Function Step3ValidateExpressionsCore(ByRef ps As ParseState, ByRef errText As String, ByRef diagnostic As UXBSemanticDiagnostic) As Integer
     Dim i As Integer
     For i = 0 To ps.ast.count - 1
+        ' S-740 (Mete 2026-12-29: derleme hatasi): dizi siniri tamsayi olmalidir. Ondalik sinir alti motorda farkli
+        ' davraniyordu (MIR 4, WASM 3, x64/JS calisma hatasi). Sinir ifadesi (DIM/REDIM, `lo TO hi` iki ucu) cikarimla
+        ' sinanir; cikarim yapilamayan sinir eski yolda kalir.
+        Dim boundParent As String = Step3ParentKind(ps, i)
+        Dim boundOwner As Integer = ps.ast.nodes(i).parent
+        Dim isBound As Integer = 0
+        If boundParent = "DIM_BOUNDS" AndAlso Step3NodeKind(ps, i) <> "RANGE_EXPR" Then isBound = 1
+        If boundParent = "RANGE_EXPR" AndAlso boundOwner >= 0 AndAlso Step3ParentKind(ps, boundOwner) = "DIM_BOUNDS" Then isBound = 1
+        If isBound <> 0 Then
+            Dim boundType As String, boundErr As String
+            If UXBStep3InferExprType(ps, i, boundType, boundErr) <> 0 AndAlso UXBStep3TypeIsFloat(boundType) <> 0 Then
+                errText = "UXB_DIM_BOUND_FLOAT: array bound must be an integer (got " & boundType & "); convert explicitly with I32(...), FIX(...) or CINT(...)"
+                diagnostic = UXBSemanticMakeDiagnostic("UXB_DIM_BOUND_FLOAT", errText, i, "error")
+                Return 0
+            End If
+        End If
         If Step3AstNodeIsRuntimeExpression(ps, i) <> 0 Then
             Dim exprKind As String
             exprKind = Step3NodeKind(ps, i)
@@ -2337,6 +2354,18 @@ Private Function Step3ValidateInterfaceArguments(ByRef ps As ParseState, ByRef e
                                             errText = "type: argument " & LTrim(Str(argPos + 1)) & " of " & UCase(Trim(ps.ast.nodes(i).value)) & ": class " & argType & " does not implement INTERFACE " & paramType
                                             Return 0
                                         End If
+                                    End If
+                                End If
+                            ElseIf InStr(paramType, "[") = 0 AndAlso InStr("|I8|I16|I32|I64|U8|U16|U32|U64|F32|F64|F80|F128|STRING|BOOLEAN|", "|" & IIf(Left(paramType, 5) = "TYPE_", Mid(paramType, 6), paramType) & "|") > 0 Then
+                                ' G1 / S-225 / S-226: a scalar parameter follows the same implicit-assignment rule as DIM and
+                                ' RETURN; before this the argument reached each backend unchecked (garbage on x64, NaN on JS).
+                                Dim scalarArgType As String
+                                Dim scalarArgErr As String = ""
+                                ' S-802: a plain name that is both a routine and a variable is the variable here; the inference can answer SYM_SUB.
+                                If UXBStep3InferExprType(ps, ch, scalarArgType, scalarArgErr) <> 0 AndAlso Left(UCase(scalarArgType), 4) <> "SYM_" Then
+                                    If Step3CheckAssignmentExpression(ps, paramType, scalarArgType, ch, scalarArgErr) = 0 Then
+                                        errText = "UXB_ARG_TYPE: argument " & LTrim(Str(argPos + 1)) & " of " & UCase(Trim(ps.ast.nodes(i).value)) & " (" & UCase(Trim(ps.ast.nodes(prm).value)) & " AS " & IIf(Left(paramType, 5) = "TYPE_", Mid(paramType, 6), paramType) & "): " & scalarArgErr & " @" & LTrim(Str(ps.ast.nodes(ch).lineNo)) & ":" & LTrim(Str(ps.ast.nodes(ch).colNo))
+                                        Return 0
                                     End If
                                 End If
                             End If

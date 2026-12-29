@@ -184,6 +184,11 @@ const wasmTerminal = {
   inputFloat() { const m = /^\s*[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?/.exec(this.line()); return m ? Number(m[0]) : 0; },
   inputInt() { const m = /^\s*[+-]?\d+/.exec(this.line()); return m ? Number(m[0]) | 0 : 0; },
 };
+// S-362: DIR listing state (host ids 65/66).
+let wasmDirList = [];
+let wasmDirPos = 0;
+// S-434: message of the last OPEN ("" = it worked), read by __UXB_OPEN_ERROR() (host id 67).
+let wasmOpenError = '';
 // host_call4 services of the terminal provider; undefined = not a terminal id.
 const wasmTerminalCall4 = (id, a) => {
   if (!wasmFileFs && typeof globalThis.uxbHostCall4 === 'function') return undefined;   // a browser host's own provider
@@ -296,19 +301,26 @@ const wasmFileCall = (id, args) => {
   if (!wasmFileFs) throw new Error('UXB_WASM_FILE_PROVIDER_MISSING: file I/O requires a Node or browser host provider');
   const argc = args[8] | 0;
   try {
+    if (id === 67) return internText(wasmOpenError);
     if (id === 50) {
+      // S-434: a failed OPEN leaves its message for __UXB_OPEN_ERROR(); the statement the parser put after OPEN
+      // throws it (catchable by TRY, same text as the MIR interpreter, native x64 and JS).
+      wasmOpenError = '';
       const path = text(args[0]), rawMode = text(args[1]).toUpperCase();
       const mode = ({I:'INPUT', IN:'INPUT', O:'OUTPUT', A:'APPEND', B:'BINARY', R:'RANDOM', RAND:'RANDOM'})[rawMode] || rawMode;
+      const chNum = Math.trunc(Number(args[2]));
+      if (!(chNum >= 1 && chNum <= 255)) { wasmOpenError = 'UXB_FILE_OPEN: channel must be in 1..255, not ' + (Number.isFinite(chNum) ? chNum : 0); return 0; }
       const channel = fileChannel(args[2]);
       if (wasmFiles.has(channel)) throw new Error('UXB_WASM_FILE_CHANNEL_IN_USE: ' + channel);
       const flags = {INPUT:'r', OUTPUT:'w', APPEND:'a', BINARY:'r+', RANDOM:'r+'}[mode];
       if (!flags) throw new Error('UXB_WASM_FILE_MODE: ' + mode);
       const recordLength = mode === 'RANDOM' ? (argc === 4 ? fileInteger(args[3], 'record length', 1) : 4) : 0;
       let fd;
+      const openMsg = 'UXB_FILE_OPEN: could not open ' + path + ' (missing, no access, or the folder does not exist)';
       try { fd = wasmFileFs.openSync(path, flags); }
       catch (error) {
-        if ((mode !== 'BINARY' && mode !== 'RANDOM') || error.code !== 'ENOENT') throw error;
-        fd = wasmFileFs.openSync(path, 'w+');
+        if ((mode !== 'BINARY' && mode !== 'RANDOM') || error.code !== 'ENOENT') { wasmOpenError = openMsg; return 0; }
+        try { fd = wasmFileFs.openSync(path, 'w+'); } catch { wasmOpenError = openMsg; return 0; }
       }
       try {
         const position = mode === 'APPEND' ? wasmFileFs.fstatSync(fd).size : 0;
@@ -342,6 +354,39 @@ const wasmFileCall = (id, args) => {
       else if (context.sep === ' ') context.text += ' ';
       return 0;
     }
+    // S-362: KILL / MKDIR / RMDIR / NAME answer 1 (done) or 0 (failed); the parser turns 0 into THROW "UXB_FILE_...".
+    if (id >= 61 && id <= 64) {
+      try {
+        const p = text(args[0]);
+        if (id === 61) { if (!wasmFileFs.statSync(p).isFile()) return 0; wasmFileFs.unlinkSync(p); return 1; }
+        if (id === 62) { wasmFileFs.mkdirSync(p); return 1; }
+        if (id === 63) { wasmFileFs.rmdirSync(p); return 1; }
+        const q = text(args[1]);
+        if (p === '' || q === '' || wasmFileFs.existsSync(q)) return 0;
+        wasmFileFs.renameSync(p, q); return 1;
+      } catch { return 0; }
+    }
+    // S-362: DIR(pattern) / DIR() -- the same list and order as ux_runtime_core.js and the native runtime.
+    if (id === 65) {
+      wasmDirList = []; wasmDirPos = 0;
+      const pat = text(args[0]);
+      if (pat === '') return internText('');
+      const cut = Math.max(pat.lastIndexOf('/'), pat.lastIndexOf('\\'));
+      const dir = cut >= 0 ? pat.slice(0, cut + 1) : '';
+      let mask = cut >= 0 ? pat.slice(cut + 1) : pat;
+      if (mask === '*.*') mask = '*';
+      const re = new RegExp('^' + mask.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$', 'i');
+      const fold = (s) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+      try {
+        wasmDirList = wasmFileFs.readdirSync(dir === '' ? '.' : dir, { withFileTypes: true })
+          .filter((e) => e.isFile() && re.test(e.name)).map((e) => e.name)
+          .sort((a, b) => { const x = fold(a), y = fold(b); return x < y ? -1 : x > y ? 1 : 0; });
+      } catch { wasmDirList = []; }
+      if (wasmDirList.length === 0) return internText('');
+      wasmDirPos = 1;
+      return internText(wasmDirList[0]);
+    }
+    if (id === 66) return internText(wasmDirPos < wasmDirList.length ? wasmDirList[wasmDirPos++] : '');
     const file = fileState(args[0]);
     if (id === 58) {
       if (!file.writable) throw new Error('UXB_WASM_FILE_NOT_WRITABLE');
@@ -415,12 +460,13 @@ const stringOp = (id, a, b) => {
     case 1: return internText(text(a) + text(b));
     case 2: return text(a) === text(b) ? 0 : text(a) < text(b) ? -1 : 1;
     case 3: { const r = (typeof arrays !== 'undefined' && arrays.get) ? arrays.get(a|0) : null; return r ? r.data.length : text(a).length; }
-    case 4: return text(a).length ? text(a).charCodeAt(0) : 0;
-    case 5: return internText(String.fromCharCode(a & 255));
+    case 4: { const s = text(a); if (!s.length) throw new Error("ASC empty string"); return s.codePointAt(0); } // S-841: ilk kod noktasi (text() UTF-8 cozulmus Unicode dizesi verir)
+    case 5: { const cp = Number(a); if (!Number.isInteger(cp) || cp < 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) throw new Error("UXB_CHR_RANGE: CHR code point must be 0..&H10FFFF and not a surrogate"); return internText(String.fromCodePoint(cp)); } // S-841: internText UTF-8 e kodlar
     case 6: return internText(text(a).slice(0, Math.max(0, b | 0)));
     case 7: return internText(b > 0 ? text(a).slice(-b) : '');
-    case 8: return internText(text(a).toUpperCase());
-    case 9: return internText(text(a).toLowerCase());
+    // S-857: ASCII-only case mapping, the same bytes as MIR and the native runtime.
+    case 8: return internText(text(a).replace(/[a-z]/g, (c) => c.toUpperCase()));
+    case 9: return internText(text(a).replace(/[A-Z]/g, (c) => c.toLowerCase()));
     // S-824: TRIM ailesi yalniz bosluk (CHR(32)) kirpar; sekme/satir sonu korunur (AST/MIR/native ile ayni).
     case 10: return internText(text(a).replace(/^ +| +$/g, ''));
     case 11: return internText(text(a).replace(/^ +/, ''));

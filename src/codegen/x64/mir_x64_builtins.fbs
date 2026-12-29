@@ -1,3 +1,4 @@
+#include once "../../common/uxb_text_len.fbs"
 #ifndef UXB_MIR_X64_BUILTINS_FBS
 #define UXB_MIR_X64_BUILTINS_FBS
 
@@ -32,6 +33,10 @@ Function MIRX64BuiltinRuntimeSymbol(ByRef targetText As String) As String
     Case "SPACE", "SPACE$": Return "__uxb_rt_space"
     Case "ENVIRON": Return "__uxb_rt_environ"   ' S-779
     Case "ARGV": Return "__uxb_rt_argv"
+    Case "__UXB_KILL": Return "__uxb_rt_fs_kill"   ' S-362
+    Case "__UXB_DIR_FIRST": Return "__uxb_rt_fs_dir_first"   ' S-362
+    Case "__UXB_MKDIR": Return "__uxb_rt_fs_mkdir"
+    Case "__UXB_RMDIR": Return "__uxb_rt_fs_rmdir"
     Case "HEX", "HEX$": Return "__uxb_rt_hex"
     Case "OCT", "OCT$": Return "__uxb_rt_oct"
     Case "BIN", "BIN$": Return "__uxb_rt_bin"
@@ -254,7 +259,10 @@ Function MIRX64EmitBuiltinOneArgResult(ByRef ins As MIRIRInstruction, ByRef cg A
             If Len(raw) = 0 Then
                 MIRX64Emit cg, "    xor rax, rax"
             Else
-                MIRX64Emit cg, "    mov rax, " & MIRX64ToStr(Asc(Left(raw, 1)))
+                ' S-841: ilk kod noktasi (gecersiz UTF-8 ise ilk bayt), calisma zamani __uxb_rt_asc ile ayni.
+                Dim ascW As Integer, ascCp As LongInt
+                If UXBTextUtf8Decode(raw, 1, ascW, ascCp) = 0 Then ascCp = Asc(Left(raw, 1))
+                MIRX64Emit cg, "    mov rax, " & MIRX64ToStr(ascCp)
             End If
             Return MIRX64StoreRegToVar(cg, "rax", ins.result, errText)
         End If
@@ -354,7 +362,7 @@ Function MIRX64EmitBuiltinOneArgResult(ByRef ins As MIRIRInstruction, ByRef cg A
         MIRX64Emit cg, cpcDone & ":"
         MIRX64Emit cg, "    mov rax, r9"
         Return MIRX64StoreRegToVar(cg, "rax", ins.result, errText)
-    Case "LEN", "CHR", "CHR$", "LCASE", "LCASE$", "UCASE", "UCASE$", "LTRIM", "LTRIM$", "RTRIM", "RTRIM$", "TRIM", "TRIM$", "SPACE", "SPACE$", "HEX", "HEX$", "OCT", "OCT$", "BIN", "BIN$", "BIGINIT", "ENVIRON", "ARGV"
+    Case "LEN", "CHR", "CHR$", "LCASE", "LCASE$", "UCASE", "UCASE$", "LTRIM", "LTRIM$", "RTRIM", "RTRIM$", "TRIM", "TRIM$", "SPACE", "SPACE$", "HEX", "HEX$", "OCT", "OCT$", "BIN", "BIN$", "BIGINIT", "ENVIRON", "ARGV", "__UXB_KILL", "__UXB_MKDIR", "__UXB_RMDIR", "__UXB_DIR_FIRST"
         If target = "LEN" Then
             Dim lenArrayIdx As Integer
             If MIRX64FindArrayIndex(cg, ins.operands(1), lenArrayIdx) <> 0 Then
@@ -432,6 +440,10 @@ Function MIRX64EmitBuiltinTwoArgResult(ByRef ins As MIRIRInstruction, ByRef cg A
         MIRX64Emit cg, cpDone & ":"
         MIRX64Emit cg, "    mov rax, r11"
         Return MIRX64StoreRegToVar(cg, "rax", ins.result, errText)
+    Case "__UXB_NAME"
+        ' S-362: NAME old AS new -> 1 done / 0 failed (native/uxb_runtime __uxb_rt_fs_name)
+        MIRX64EmitRuntimeCall2Reg cg, "__uxb_rt_fs_name", "rax", "r10"
+        Return MIRX64StoreRegToVar(cg, "rax", ins.result, errText)
     Case "LEFT", "LEFT$"
         Return MIRX64EmitRuntimeStringLeft(cg, "rax", "r10", ins.result, errText)
     Case "RIGHT", "RIGHT$"
@@ -497,6 +509,10 @@ Function MIRX64EmitBuiltinNoArgResult(ByRef ins As MIRIRInstruction, ByRef cg As
         Return MIRX64EmitRuntimeNoArgI64(cg, "__uxb_rt_pos", ins.result, errText)
     Case "ARGC"
         Return MIRX64EmitRuntimeNoArgI64(cg, "__uxb_rt_argc", ins.result, errText)   ' S-779
+    Case "__UXB_DIR_NEXT"
+        Return MIRX64EmitRuntimeNoArgI64(cg, "__uxb_rt_fs_dir_next", ins.result, errText)   ' S-362 (text pointer in rax)
+    Case "__UXB_OPEN_ERROR"
+        Return MIRX64EmitRuntimeNoArgI64(cg, "__uxb_rt_file_open_error", ins.result, errText)   ' S-434 (text pointer in rax)
     Case "TIMER"
         ' S-624: TIMER F64'tur (yerel gece yarisindan beri kesirli saniye, src/common/uxb_clock.fbs ile ayni tanim):
         ' sonuc XMM0'dadir. Onceki __uxb_rt_timer_i64 yolu tamsayiyi F64 degiskene ham bit olarak yaziyordu
@@ -664,10 +680,10 @@ Function MIRX64TryEmitBuiltinCall(ByRef ins As MIRIRInstruction, ByRef cg As MIR
         End If
         If MIRX64LoadOperandToReg(cg, ins.operands(1), "rax", errText) = 0 Then Return 0
         Return MIRX64StoreRegToVar(cg, "rax", ins.result, errText)
-    Case "ABS", "SGN", "ISNAN", "ISINF", "ISFINITE", "INT", "FIX", "ROUND", "ROUND_EVEN", "ROUND_AWAY", "ROUND_TRUNC", "ROUND_FLOOR", "ROUND_CEIL", "CINT", "CLNG", "CSNG", "CDBL", "LEN", "ASC", "VAL", "CHR", "CHR$", "STR", "STR$", "LCASE", "LCASE$", "UCASE", "UCASE$", "LTRIM", "LTRIM$", "RTRIM", "RTRIM$", "TRIM", "TRIM$", "SPACE", "SPACE$", "HEX", "HEX$", "OCT", "OCT$", "BIN", "BIN$", "SQR", "SQRT", "SIN", "COS", "TAN", "ATN", "LOG", "EXP", "BIGINIT", "ENVIRON", "ARGV", "CPCOUNT", "GRAPHEMECOUNT"
+    Case "ABS", "SGN", "ISNAN", "ISINF", "ISFINITE", "INT", "FIX", "ROUND", "ROUND_EVEN", "ROUND_AWAY", "ROUND_TRUNC", "ROUND_FLOOR", "ROUND_CEIL", "CINT", "CLNG", "CSNG", "CDBL", "LEN", "ASC", "VAL", "CHR", "CHR$", "STR", "STR$", "LCASE", "LCASE$", "UCASE", "UCASE$", "LTRIM", "LTRIM$", "RTRIM", "RTRIM$", "TRIM", "TRIM$", "SPACE", "SPACE$", "HEX", "HEX$", "OCT", "OCT$", "BIN", "BIN$", "SQR", "SQRT", "SIN", "COS", "TAN", "ATN", "LOG", "EXP", "BIGINIT", "ENVIRON", "ARGV", "CPCOUNT", "GRAPHEMECOUNT", "__UXB_KILL", "__UXB_MKDIR", "__UXB_RMDIR", "__UXB_DIR_FIRST"
         handledOut = 1
         Return MIRX64EmitBuiltinOneArgResult(ins, cg, errText)
-    Case "STRING", "LEFT", "LEFT$", "RIGHT", "RIGHT$", "POW", "STR_CONCAT", "STR_COMPARE", "CPLEN"
+    Case "STRING", "LEFT", "LEFT$", "RIGHT", "RIGHT$", "POW", "STR_CONCAT", "STR_COMPARE", "CPLEN", "__UXB_NAME"
         handledOut = 1
         Return MIRX64EmitBuiltinTwoArgResult(ins, cg, errText)
     Case "TEXTROL", "TEXTROR", "TEXTSHL", "TEXTSHR"
@@ -681,7 +697,7 @@ Function MIRX64TryEmitBuiltinCall(ByRef ins As MIRIRInstruction, ByRef cg As MIR
         handledOut = 1
         If ins.operandCount >= 4 Then Return MIRX64EmitBuiltinThreeArgResult(ins, cg, errText)
         Return MIRX64EmitBuiltinTwoArgResult(ins, cg, errText)
-    Case "TIMER", "RND", "GETKEY", "INKEY", "CSRLIN", "POS", "ARGC"
+    Case "TIMER", "RND", "GETKEY", "INKEY", "CSRLIN", "POS", "ARGC", "__UXB_DIR_NEXT", "__UXB_OPEN_ERROR"
         handledOut = 1
         Return MIRX64EmitBuiltinNoArgResult(ins, cg, errText)
     End Select

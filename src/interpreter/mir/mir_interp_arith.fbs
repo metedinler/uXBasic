@@ -255,18 +255,37 @@ Function UXBMIRInterpExecArith(ByRef ins As UXBMIRInstructionRecord, ByRef ctx A
     Case "MIR_ADD"
         If leftValue.kind = UXB_VAL_STRING Or rightValue.kind = UXB_VAL_STRING Then Return UXBInterpValueString(UXBInterpValueToString(leftValue) & UXBInterpValueToString(rightValue))
         If UXBMIRInterpNeedsFloat(leftValue, rightValue, op) <> 0 Then Return UXBMIRInterpFloatResult(ins, UXBMIRInterpAsDouble(leftValue) + UXBMIRInterpAsDouble(rightValue))
-        Dim ptrStride As Integer = UXBStep3TypedPointerStrideBytes(ins.declaredOperandTypes(0))
+        ' Canonical MIR keeps the source declaration in operandTypes when the
+        ' lossy declaredOperandTypes side channel was not populated by an older
+        ' lowering route.  Do not silently fall back to byte arithmetic for
+        ' PTR TO T + integer: the x64 emitter already uses the pointee stride.
+        Dim ptrLeftType As String = Trim(ins.declaredOperandTypes(0))
+        If ptrLeftType = "" Then ptrLeftType = Trim(ins.operandTypes(0))
+        If ptrLeftType = "" Then ptrLeftType = Trim(ins.declaredResultType)
+        If ptrLeftType = "" Then ptrLeftType = Trim(leftValue.typeName)
+        Dim ptrRightType As String = Trim(ins.declaredOperandTypes(1))
+        If ptrRightType = "" Then ptrRightType = Trim(ins.operandTypes(1))
+        Dim ptrStride As Integer = UXBStep3TypedPointerStrideBytes(ptrLeftType)
         Dim ptrRight As LongInt = UXBMIRInterpAsInt(rightValue)
-        If ptrStride > 0 And (UXBStep3TypeIsInteger(ins.declaredOperandTypes(1)) <> 0 Or rightValue.kind = UXB_VAL_I32 Or rightValue.kind = UXB_VAL_I64 Or rightValue.kind = UXB_VAL_U32 Or rightValue.kind = UXB_VAL_U64) Then ptrRight *= ptrStride
+        If ptrStride > 0 And (UXBStep3TypeIsInteger(ptrRightType) <> 0 Or rightValue.kind = UXB_VAL_I32 Or rightValue.kind = UXB_VAL_I64 Or rightValue.kind = UXB_VAL_U32 Or rightValue.kind = UXB_VAL_U64) Then ptrRight *= ptrStride
         Return UXBMIRInterpIntResult(ins, UXBMIRInterpAsInt(leftValue) + ptrRight)
     Case "MIR_SUB"
         If UXBMIRInterpNeedsFloat(leftValue, rightValue, op) <> 0 Then Return UXBMIRInterpFloatResult(ins, UXBMIRInterpAsDouble(leftValue) - UXBMIRInterpAsDouble(rightValue))
-        Dim subStride As Integer = UXBStep3TypedPointerStrideBytes(ins.declaredOperandTypes(0))
-        If subStride <= 0 Then subStride = UXBStep3TypedPointerStrideBytes(ins.declaredOperandTypes(1))
+        Dim subLeftType As String = Trim(ins.declaredOperandTypes(0))
+        If subLeftType = "" Then subLeftType = Trim(ins.operandTypes(0))
+        If subLeftType = "" Then subLeftType = Trim(ins.declaredResultType)
+        If subLeftType = "" Then subLeftType = Trim(leftValue.typeName)
+        Dim subRightType As String = Trim(ins.declaredOperandTypes(1))
+        If subRightType = "" Then subRightType = Trim(ins.operandTypes(1))
+        Dim subStride As Integer = UXBStep3TypedPointerStrideBytes(subLeftType)
+        If subStride <= 0 Then subStride = UXBStep3TypedPointerStrideBytes(subRightType)
         Dim subRight As LongInt = UXBMIRInterpAsInt(rightValue)
-        If subStride > 0 And (UXBStep3TypeIsInteger(ins.declaredOperandTypes(1)) <> 0 Or rightValue.kind = UXB_VAL_I32 Or rightValue.kind = UXB_VAL_I64 Or rightValue.kind = UXB_VAL_U32 Or rightValue.kind = UXB_VAL_U64) Then
+        If subStride > 0 And (UXBStep3TypeIsInteger(subRightType) <> 0 Or rightValue.kind = UXB_VAL_I32 Or rightValue.kind = UXB_VAL_I64 Or rightValue.kind = UXB_VAL_U32 Or rightValue.kind = UXB_VAL_U64) Then
             subRight *= subStride
-        ElseIf subStride > 0 And (UXBStep3TypeIsTypedPointer(ins.declaredOperandTypes(1)) <> 0 Or rightValue.kind = UXB_VAL_PTR Or (Len(Trim(ins.operands(1))) > 0 And Left(Trim(ins.operands(1)), 2) <> "__" And UXBMIRInterpNeedsFloat(leftValue, rightValue, op) = 0)) Then
+        ElseIf subStride > 0 And (UXBStep3TypeIsTypedPointer(subRightType) <> 0 Or rightValue.kind = UXB_VAL_PTR Or (Len(Trim(ins.operands(1))) > 0 And Left(Trim(ins.operands(1)), 2) <> "__" And UXBMIRInterpNeedsFloat(leftValue, rightValue, op) = 0)) Then
+            ' PTR TO T subtraction is the element distance; byte-based raw PTR
+            ' arithmetic remains unchanged. Element-address scaling is tested
+            ' independently through typed dereference (S-377/S-113).
             If subStride > 1 Then Return UXBMIRInterpIntResult(ins, (UXBMIRInterpAsInt(leftValue) - UXBMIRInterpAsInt(rightValue)) \ subStride)
         End If
         Return UXBMIRInterpIntResult(ins, UXBMIRInterpAsInt(leftValue) - subRight)
@@ -276,7 +295,7 @@ Function UXBMIRInterpExecArith(ByRef ins As UXBMIRInstructionRecord, ByRef ctx A
     Case "MIR_DIV", "MIR_IDIV"
         ' S-691 (Mete: IEEE in every engine): floating point division by zero is inf / -inf / nan, never an error.
         If op = "MIR_DIV" And UXBMIRInterpNeedsFloat(leftValue, rightValue, op) <> 0 Then Return UXBMIRInterpFloatResult(ins, UXBMIRInterpAsDouble(leftValue) / UXBMIRInterpAsDouble(rightValue))
-        If UXBMIRInterpAsDouble(rightValue) = 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_DIV_ZERO, "MIR division by zero")
+        If UXBMIRInterpAsDouble(rightValue) = 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_DIV_ZERO, "division by zero")
         If op = "MIR_IDIV" Then Return UXBInterpValueInt(UXBMIRInterpAsInt(leftValue) \ UXBMIRInterpAsInt(rightValue))
         If UXBMIRInterpNeedsFloat(leftValue, rightValue, op) <> 0 Then Return UXBMIRInterpFloatResult(ins, UXBMIRInterpAsDouble(leftValue) / UXBMIRInterpAsDouble(rightValue))
         Return UXBInterpValueInt(UXBMIRInterpAsInt(leftValue) \ UXBMIRInterpAsInt(rightValue))
@@ -284,7 +303,7 @@ Function UXBMIRInterpExecArith(ByRef ins As UXBMIRInstructionRecord, ByRef ctx A
         If UXBMIRInterpAsInt(rightValue) = 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_DIV_ZERO, "MIR modulo by zero")
         Return UXBInterpValueInt(UXBMIRInterpAsInt(leftValue) Mod UXBMIRInterpAsInt(rightValue))
     Case "MIR_UIDIV"
-        If UXBMIRInterpUnsignedBits(rightValue) = 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_DIV_ZERO, "MIR division by zero")
+        If UXBMIRInterpUnsignedBits(rightValue) = 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_DIV_ZERO, "division by zero")
         Return UXBInterpValueUInt(UXBMIRInterpUnsignedBits(leftValue) \ UXBMIRInterpUnsignedBits(rightValue))
     Case "MIR_UMOD"
         If UXBMIRInterpUnsignedBits(rightValue) = 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_DIV_ZERO, "MIR modulo by zero")

@@ -279,7 +279,21 @@ Private Sub ReadOperatorOrPunct(ByRef st As LexerState)
         PushTok st, "OP", ch, ln, cn
     Case Else
         AdvanceCh st, n1
-        LexerAddDiagnostic st, "LEX_UNKNOWN_CHAR", "unknown character: " & ch, ln, cn
+        Dim sfxStart As Integer = st.cursor - 2
+        Do While sfxStart >= 1
+            Dim sfxC As String = Mid(st.sourceText, sfxStart, 1)
+            If (sfxC >= "A" And sfxC <= "Z") Or (sfxC >= "a" And sfxC <= "z") Or (sfxC >= "0" And sfxC <= "9") Or sfxC = "_" Then
+                sfxStart -= 1
+            Else
+                Exit Do
+            End If
+        Loop
+        Dim sfxName As String = Mid(st.sourceText, sfxStart + 1, st.cursor - 2 - sfxStart)
+        If Len(sfxName) > 0 AndAlso InStr("$%#!&", ch) > 0 AndAlso Not (Left(sfxName, 1) >= "0" And Left(sfxName, 1) <= "9") Then
+            LexerAddDiagnostic st, "UXB_TYPE_SUFFIX", "type suffix " & ch & " is not allowed (" & sfxName & ch & "); write " & sfxName & " without the suffix, e.g. " & sfxName & "(...)", ln, cn
+        Else
+            LexerAddDiagnostic st, "LEX_UNKNOWN_CHAR", "unknown character: " & ch, ln, cn
+        End If
         PushTok st, "UNKNOWN", ch, ln, cn
     End Select
 End Sub

@@ -33,6 +33,7 @@ End Type
 Declare Function LexerPreprocessSourceImpl(ByRef src As String, ByRef sourcePath As String, ByVal depth As Integer) As String
 Declare Function LexerPreprocessSourceImplEx(ByRef src As String, ByRef sourcePath As String, ByVal depth As Integer, ByRef result As PreprocessResult, ByVal originLine As Integer = 1, ByVal originOffset As Integer = 1, ByVal generatedInput As Integer = 0) As String
 Declare Function LexerResolveMacroToken(ByRef tokenText As String, macros() As LexerMacro, ByVal macroCount As Integer) As String
+Declare Function LexerMetaEvalExpression34(ByRef exprText As String, macros() As LexerMacro, ByVal macroCount As Integer, ByRef okOut As Integer) As LongInt
 Declare Function LexerPathNormalize(ByRef pathText As String) As String
 
 ' One translation unit owns object macros, including nested INCLUDE calls.
@@ -374,6 +375,26 @@ Private Function LexerReplaceIdentToken(ByRef src As String, ByRef identName As 
     Return outText
 End Function
 
+' S-282: an apostrophe starts a directive-line comment, except inside a string.
+Private Function LexerStripDirectiveComment34(ByRef rawText As String) As String
+    Dim inQuote As Integer = 0
+    Dim i As Integer = 1
+    Do While i <= Len(rawText)
+        Dim ch As String = Mid(rawText, i, 1)
+        If ch = Chr(34) Then
+            If inQuote <> 0 And i < Len(rawText) And Mid(rawText, i + 1, 1) = Chr(34) Then
+                i += 2
+                Continue Do
+            End If
+            inQuote = IIf(inQuote = 0, 1, 0)
+        ElseIf ch = Chr(39) And inQuote = 0 Then
+            Return Trim(Left(rawText, i - 1))
+        End If
+        i += 1
+    Loop
+    Return Trim(rawText)
+End Function
+
 ' ADIM44: FOREACH expanded helper primitives.
 Private Function UXBMetaReplaceAll44(ByRef srcText As String, ByRef needle As String, ByRef repl As String) As String
     If needle = "" Then Return srcText
@@ -388,6 +409,28 @@ Private Function UXBMetaReplaceAll44(ByRef srcText As String, ByRef needle As St
         outText &= Mid(srcText, scanPos44, hit - scanPos44)
         outText &= repl
         scanPos44 = hit + Len(needle)
+    Loop
+    outText &= Mid(srcText, scanPos44)
+    Return outText
+End Function
+
+' S-275: replace a loop placeholder only when its full identifier ends here.
+' A raw %%I replacement must not turn the following %%IF directive into 1F.
+Private Function UXBMetaReplaceLoopToken44(ByRef srcText As String, ByRef needle As String, ByRef repl As String) As String
+    If needle = "" Then Return srcText
+    Dim outText As String = ""
+    Dim scanPos44 As Integer = 1
+    Do
+        Dim hit As Integer = InStr(scanPos44, srcText, needle)
+        If hit <= 0 Then Exit Do
+        outText &= Mid(srcText, scanPos44, hit - scanPos44)
+        Dim afterPos As Integer = hit + Len(needle)
+        If afterPos <= Len(srcText) And LexerIsIdentPartChar(Mid(srcText, afterPos, 1)) <> 0 Then
+            outText &= needle
+        Else
+            outText &= repl
+        End If
+        scanPos44 = afterPos
     Loop
     outText &= Mid(srcText, scanPos44)
     Return outText
@@ -466,7 +509,7 @@ End Function
 Private Function UXBMetaExpandOneLoopBody44(ByRef bodyText As String, ByRef varName As String, ByRef valueText As String, ByRef controlOut As Integer) As String
     Dim expanded As String = bodyText
     If Trim(varName) <> "" Then
-        expanded = UXBMetaReplaceAll44(expanded, "%%" & varName, valueText)
+        expanded = UXBMetaReplaceLoopToken44(expanded, "%%" & varName, valueText)
         expanded = UXBMetaReplaceAll44(expanded, "{{" & varName & "}}", valueText)
     End If
     Return UXBMetaLoopBody44(expanded, controlOut)
@@ -480,7 +523,17 @@ Private Function UXBMetaForeachExpand44(ByRef varName As String, ByRef valuesCsv
     Do While Len(Trim(rest)) > 0
         Dim oneValue As String
         Dim commaPos As Integer
-        commaPos = InStr(rest, ",")
+        Dim quotedValue As Integer = 0
+        Dim csvScan As Integer
+        For csvScan = 1 To Len(rest)
+            Dim csvCh As String = Mid(rest, csvScan, 1)
+            If csvCh = Chr(34) Then
+                quotedValue = IIf(quotedValue = 0, 1, 0)
+            ElseIf csvCh = "," And quotedValue = 0 Then
+                commaPos = csvScan
+                Exit For
+            End If
+        Next csvScan
         If commaPos > 0 Then
             oneValue = Trim(Left(rest, commaPos - 1))
             rest = Mid(rest, commaPos + 1)
@@ -704,7 +757,7 @@ Private Function LexerExpandOneFuncMacro(ByRef lineText As String, ByRef fm As L
     Return outText
 End Function
 
-Private Function LexerExpandObjectMacrosInLine(ByRef lineText As String, macros() As LexerMacro, ByVal macroCount As Integer) As String
+Private Function LexerExpandObjectMacrosOnePass(ByRef lineText As String, macros() As LexerMacro, ByVal macroCount As Integer) As String
     Dim outText As String
     Dim i As Integer = 1
     Do While i <= Len(lineText)
@@ -757,6 +810,25 @@ Private Function LexerExpandObjectMacrosInLine(ByRef lineText As String, macros(
         End If
     Loop
     Return outText
+End Function
+
+' S-367: object macro values may refer to other object macros. Expand to a
+' fixed point, while retaining a hard bound for cyclic definitions.
+Private Function LexerExpandObjectMacrosInLine(ByRef lineText As String, macros() As LexerMacro, ByVal macroCount As Integer) As String
+    Dim expanded As String = lineText
+    Dim pass As Integer
+    Dim nextText As String
+    Dim maxPasses As Integer = macroCount + 1
+    If maxPasses < 2 Then maxPasses = 2
+    If maxPasses > 64 Then maxPasses = 64
+
+    For pass = 1 To maxPasses
+        nextText = LexerExpandObjectMacrosOnePass(expanded, macros(), macroCount)
+        If nextText = expanded Then Exit For
+        expanded = nextText
+    Next pass
+
+    Return expanded
 End Function
 
 Private Function LexerExpandFuncMacrosInLine(ByRef lineText As String) As String
@@ -1628,8 +1700,6 @@ Private Sub LexerHandleSet(ByRef restText As String, macros() As LexerMacro, ByR
 End Sub
 
 Private Sub LexerHandleEval(ByRef restText As String, macros() As LexerMacro, ByRef macroCount As Integer, ByRef result As PreprocessResult)
-    ' Minimal compile-time numeric eval: %%EVAL NAME = 1+2 is intentionally strict.
-    ' For now supports plain integer literal or existing macro value. This is real behavior, not fake success.
     Dim raw As String: raw = Trim(restText)
     Dim eqp As Integer: eqp = InStr(raw, "=")
     If eqp <= 0 Then
@@ -1638,7 +1708,13 @@ Private Sub LexerHandleEval(ByRef restText As String, macros() As LexerMacro, By
     End If
     Dim nameText As String: nameText = Trim(Left(raw, eqp - 1))
     Dim exprText As String: exprText = Trim(Mid(raw, eqp + 1))
-    Dim v As String: v = LexerResolveMacroToken(exprText, macros(), macroCount)
+    Dim exprOk As Integer
+    Dim exprValue As LongInt = LexerMetaEvalExpression34(exprText, macros(), macroCount, exprOk)
+    If exprOk = 0 Then
+        PreprocessResultAddDiagnostic result, "%%EVAL expression must be an integer arithmetic expression"
+        Exit Sub
+    End If
+    Dim v As String: v = LTrim(Str(exprValue))
     LexerSetMacro nameText, v, macros(), macroCount
     PreprocessResultAddManifest result, "eval." & UCase(nameText), v
 End Sub
@@ -1845,6 +1921,25 @@ End Function
 
 Private Function LexerMetaEvalAnyCondition34(ByRef condText As String, macros() As LexerMacro, ByVal macroCount As Integer) As Integer
     Dim raw As String: raw = Trim(condText)
+    Dim upperRaw As String: upperRaw = UCase(raw)
+
+    ' S-274: %%IF/%%ASSERT_META accept the boolean operators as part of the
+    ' condition language.  Split only on the explicit word separators so a
+    ' macro such as ORIGIN remains an atom; AND binds tighter than OR.
+    If Left(upperRaw, 4) = "NOT " Then
+        Return IIf(LexerMetaEvalAnyCondition34(Mid(raw, 5), macros(), macroCount) = 0, 1, 0)
+    End If
+    Dim orPos As Integer: orPos = InStr(upperRaw, " OR ")
+    If orPos > 0 Then
+        Return IIf(LexerMetaEvalAnyCondition34(Left(raw, orPos - 1), macros(), macroCount) <> 0 Or _
+            LexerMetaEvalAnyCondition34(Mid(raw, orPos + 4), macros(), macroCount) <> 0, 1, 0)
+    End If
+    Dim andPos As Integer: andPos = InStr(upperRaw, " AND ")
+    If andPos > 0 Then
+        Return IIf(LexerMetaEvalAnyCondition34(Left(raw, andPos - 1), macros(), macroCount) <> 0 And _
+            LexerMetaEvalAnyCondition34(Mid(raw, andPos + 5), macros(), macroCount) <> 0, 1, 0)
+    End If
+
     Dim opText As String
     Dim p As Integer: p = LexerMetaFindCompareOp34(raw, opText)
     If p > 0 Then
@@ -1859,6 +1954,70 @@ Private Function LexerMetaEvalAnyCondition34(ByRef condText As String, macros() 
         Return LexerMetaEvalStringCondition34(raw, macros(), macroCount)
     End If
     Return LexerEvalDirectiveCond(raw, macros(), macroCount)
+End Function
+
+' S-369: evaluate the small integer expression language used by %%EVAL.
+' Macro names are resolved per atom; multiplication and division bind tighter
+' than addition and subtraction. This remains integer-only and deterministic.
+Private Function LexerMetaEvalExpression34(ByRef exprText As String, macros() As LexerMacro, ByVal macroCount As Integer, ByRef okOut As Integer) As LongInt
+    Dim values(0 To 128) As LongInt
+    Dim ops(0 To 127) As String
+    Dim valueCount As Integer = 0
+    Dim opCount As Integer = 0
+    Dim atom As String = ""
+    Dim i As Integer
+    Dim ch As String
+
+    okOut = 0
+    For i = 1 To Len(exprText) + 1
+        If i <= Len(exprText) Then ch = Mid(exprText, i, 1) Else ch = ""
+        Dim isOp As Integer = IIf(ch = "+" Or ch = "-" Or ch = "*" Or ch = "/", 1, 0)
+        Dim prevPos As Integer = i - 1
+        Do While prevPos > 0 And Mid(exprText, prevPos, 1) = " "
+            prevPos -= 1
+        Loop
+        Dim unaryMinus As Integer = IIf(ch = "-" And (prevPos <= 0 Or Mid(exprText, prevPos, 1) = "+" Or Mid(exprText, prevPos, 1) = "-" Or Mid(exprText, prevPos, 1) = "*" Or Mid(exprText, prevPos, 1) = "/"), 1, 0)
+        If isOp <> 0 And Trim(atom) = "" And unaryMinus <> 0 Then
+            atom &= ch
+        ElseIf isOp <> 0 Or ch = "" Then
+            If Trim(atom) = "" Or valueCount > 128 Then Return 0
+            Dim atomOk As Integer
+            values(valueCount) = LexerMetaEvalIntAtom34(atom, macros(), macroCount, atomOk)
+            If atomOk = 0 Then Return 0
+            valueCount += 1
+            atom = ""
+            If isOp <> 0 Then
+                If opCount >= 128 Then Return 0
+                ops(opCount) = ch
+                opCount += 1
+            End If
+        Else
+            atom &= ch
+        End If
+    Next i
+    If valueCount <= 0 Or opCount <> valueCount - 1 Then Return 0
+
+    i = 0
+    Do While i < opCount
+        If ops(i) = "*" Or ops(i) = "/" Then
+            If ops(i) = "/" And values(i + 1) = 0 Then Return 0
+            If ops(i) = "*" Then values(i) = values(i) * values(i + 1) Else values(i) = values(i) \ values(i + 1)
+            Dim j As Integer
+            For j = i + 1 To valueCount - 2: values(j) = values(j + 1): Next j
+            For j = i To opCount - 2: ops(j) = ops(j + 1): Next j
+            valueCount -= 1
+            opCount -= 1
+        Else
+            i += 1
+        End If
+    Loop
+
+    Dim answer As LongInt = values(0)
+    For i = 0 To opCount - 1
+        If ops(i) = "+" Then answer += values(i + 1) Else answer -= values(i + 1)
+    Next i
+    okOut = 1
+    Return answer
 End Function
 
 Function PreprocessSetMetaValue(ByRef nameText As String, ByRef valueText As String, macros() As LexerMacro, ByRef macroCount As Integer, ByRef result As PreprocessResult, ByRef errText As String, ByRef manifestPrefix As String = "meta.") As Integer
@@ -1885,9 +2044,9 @@ Private Sub LexerMetaSetUnlocked34(ByRef nameText As String, ByRef valueText As 
     If PreprocessSetMetaValue(nameText, valueText, macros(), macroCount, result, setterErr, "meta.") = 0 Then Exit Sub
 End Sub
 
-Private Sub LexerMetaHandleDefine34(ByRef restText As String, macros() As LexerMacro, ByRef macroCount As Integer, ByRef result As PreprocessResult)
+Private Function LexerMetaHandleDefine34(ByRef restText As String, macros() As LexerMacro, ByRef macroCount As Integer, ByRef result As PreprocessResult, ByRef errText As String) As Integer
     Dim raw As String
-    raw = Trim(restText)
+    raw = LexerStripDirectiveComment34(restText)
     Dim nameText As String
     Dim valueText As String
     Dim sp As Integer
@@ -1900,11 +2059,13 @@ Private Sub LexerMetaHandleDefine34(ByRef restText As String, macros() As LexerM
         valueText = Trim(Mid(raw, sp + 1))
         If valueText = "" Then valueText = "1"
     End If
-    LexerMetaSetUnlocked34 nameText, LexerStripQuotes(valueText), macros(), macroCount, result
-End Sub
+    Dim valueClean As String: valueClean = LexerStripQuotes(valueText)
+    If PreprocessSetMetaValue(nameText, valueClean, macros(), macroCount, result, errText, "meta.") = 0 Then Return 0
+    Return 1
+End Function
 
-Private Sub LexerMetaHandleSet34(ByRef restText As String, macros() As LexerMacro, ByRef macroCount As Integer, ByRef result As PreprocessResult)
-    Dim raw As String: raw = Trim(restText)
+Private Function LexerMetaHandleSet34(ByRef restText As String, macros() As LexerMacro, ByRef macroCount As Integer, ByRef result As PreprocessResult, ByRef errText As String) As Integer
+    Dim raw As String: raw = LexerStripDirectiveComment34(restText)
     Dim eqp As Integer: eqp = InStr(raw, "=")
     Dim nameText As String, valueText As String
     If eqp > 0 Then
@@ -1920,8 +2081,10 @@ Private Sub LexerMetaHandleSet34(ByRef restText As String, macros() As LexerMacr
         End If
     End If
     If valueText = "" Then valueText = "1"
-    LexerMetaSetUnlocked34 nameText, LexerStripQuotes(valueText), macros(), macroCount, result
-End Sub
+    Dim valueClean As String: valueClean = LexerStripQuotes(valueText)
+    If PreprocessSetMetaValue(nameText, valueClean, macros(), macroCount, result, errText, "meta.") = 0 Then Return 0
+    Return 1
+End Function
 
 Private Function LexerMetaHandleAlias34(ByRef restText As String, macros() As LexerMacro, ByRef macroCount As Integer, ByRef result As PreprocessResult) As Integer
     Dim oldText As String, newText As String
@@ -2051,13 +2214,13 @@ Private Sub LexerMetaHandleEmbedBase64_34(ByRef restText As String, ByRef source
     LexerMetaSetUnlocked34 UCase(Trim(rightText)), UXBMetaBase64Encode34(dataText), macros(), macroCount, result
 End Sub
 
-Private Sub LexerMetaHandleConfigFile34(ByRef restText As String, macros() As LexerMacro, ByRef macroCount As Integer, ByRef result As PreprocessResult)
+Private Function LexerMetaHandleConfigFile34(ByRef restText As String, macros() As LexerMacro, ByRef macroCount As Integer, ByRef result As PreprocessResult) As Integer
     ' Minimal flat config reader. Supports lines: KEY=VALUE and flat JSON lines "KEY": "VALUE".
     Dim pathText As String: pathText = LexerResolvePathAlias(LexerMetaStripQuotes34(restText), macros(), macroCount)
     Dim cfg As String
     If LexerMetaReadTextFile34(pathText, cfg) = 0 Then
         PreprocessResultAddDiagnostic result, "%%CONFIG_FILE failed: " & pathText
-        Exit Sub
+        Return 0
     End If
     PreprocessResultAddConfigFile result, "configFile", pathText
     Dim scanPos As Integer: scanPos = 1
@@ -2077,7 +2240,8 @@ Private Sub LexerMetaHandleConfigFile34(ByRef restText As String, macros() As Le
         End If
     Loop
     PreprocessResultAddManifest result, "configFile", pathText
-End Sub
+    Return 1
+End Function
 
 Private Sub LexerMetaHandleCssRule34(ByRef restText As String, ByRef result As PreprocessResult, ByRef sourcePath As String, ByVal lineNo As Integer)
     Dim raw As String: raw = Trim(restText)
@@ -2172,7 +2336,11 @@ Private Function LexerProcessDirective(ByRef head As String, ByRef restText As S
     ' UXB_TEST: adim36 preprocessor family (FOREACH/IFN/ELIF + negative fail-close)
     Case "DEFINE"
         If active <> 0 Then
-            LexerMetaHandleDefine34 restText, macros(), macroCount, result
+            Dim defineErr34 As String
+            If LexerMetaHandleDefine34(restText, macros(), macroCount, result, defineErr34) = 0 Then
+                LexerPreprocessFail sourcePath, lineNo, defineErr34
+                Return 0
+            End If
         End If
 
     Case "MACRO"
@@ -2210,7 +2378,7 @@ Private Function LexerProcessDirective(ByRef head As String, ByRef restText As S
         Dim condValue As Integer
         condValue = 0
         If parentActive <> 0 Then
-            condValue = LexerEvalDirectiveCond(restText, macros(), macroCount)
+            condValue = LexerMetaEvalAnyCondition34(restText, macros(), macroCount)
         End If
 
         LexerPushCondFrame parentActive, condValue, stackParent(), stackCond(), stackElseSeen(), stackCount
@@ -2235,19 +2403,26 @@ Private Function LexerProcessDirective(ByRef head As String, ByRef restText As S
         active = IIf(parentActiveIfc <> 0 And ifcCond <> 0, 1, 0)
 
     Case "ELSE"
-        If stackCount > 0 Then
-            Dim top As Integer
-            top = stackCount - 1
+        If stackCount <= 0 Then
+            LexerPreprocessFail sourcePath, lineNo, "PREPROCESSOR_ELSE_WITHOUT_IF"
+            Return 0
+        End If
+        Dim top As Integer
+        top = stackCount - 1
 
-            If stackElseSeen(top) = 0 Then
-                stackElseSeen(top) = 1
-                active = IIf(stackParent(top) <> 0 And stackCond(top) = 0, 1, 0)
-            Else
-                active = 0
-            End If
+        If stackElseSeen(top) = 0 Then
+            stackElseSeen(top) = 1
+            active = IIf(stackParent(top) <> 0 And stackCond(top) = 0, 1, 0)
+        Else
+            LexerPreprocessFail sourcePath, lineNo, "PREPROCESSOR_DUPLICATE_ELSE"
+            Return 0
         End If
 
     Case "ENDIF"
+        If stackCount <= 0 Then
+            LexerPreprocessFail sourcePath, lineNo, "PREPROCESSOR_ENDIF_WITHOUT_IF"
+            Return 0
+        End If
         LexerPopCondFrame stackParent(), stackCond(), stackElseSeen(), stackCount, active
 
     Case "INCLUDE"
@@ -2293,7 +2468,11 @@ Case "ALIAS"
 
 Case "SET"
     If active <> 0 Then
-        LexerMetaHandleSet34 restText, macros(), macroCount, result
+        Dim setErr34 As String
+        If LexerMetaHandleSet34(restText, macros(), macroCount, result, setErr34) = 0 Then
+            LexerPreprocessFail sourcePath, lineNo, setErr34
+            Return 0
+        End If
     End If
 
 Case "EVAL"
@@ -2435,7 +2614,7 @@ Case "ASSERT_META"
         Dim assertExpr As String
         assertExpr = LexerAssertExprOnly(restText)
         If assertExpr = "" Then assertExpr = restText
-        If LexerEvalDirectiveCond(assertExpr, macros(), macroCount) = 0 Then
+        If LexerMetaEvalAnyCondition34(assertExpr, macros(), macroCount) = 0 Then
             LexerPreprocessFail sourcePath, lineNo, "PREPROCESSOR_ASSERT_META_FAILED: " & restText
             Return 0
         End If
@@ -2487,7 +2666,12 @@ Case "PROFILE"
     If active <> 0 Then LexerMetaHandleProfile34 restText, macros(), macroCount, result
 
 Case "CONFIG_FILE"
-    If active <> 0 Then LexerMetaHandleConfigFile34 restText, macros(), macroCount, result
+    If active <> 0 Then
+        If LexerMetaHandleConfigFile34(restText, macros(), macroCount, result) = 0 Then
+            LexerPreprocessFail sourcePath, lineNo, "PREPROCESSOR_CONFIG_FILE_NOT_FOUND: " & LexerMetaStripQuotes34(restText)
+            Return 0
+        End If
+    End If
 
 Case "PATH_ALIAS"
     If active <> 0 Then LexerMetaHandlePathAlias34 restText, macros(), macroCount, result
@@ -2556,7 +2740,19 @@ Case "DEPRECATED"
         PreprocessResultAddManifest result, "deprecated", restText
     End If
 
-Case "TEMPLATE"
+Case "POST"
+    If active <> 0 Then
+        ' %%POST command [args]: declare an AST-after post job; it never mutates the completed AST.
+        Dim postCommand406 As String = Trim(LexerMetaStripQuotes34(restText))
+        If postCommand406 = "" Then
+            LexerPreprocessFail sourcePath, lineNo, "PREPROCESSOR_POST_SYNTAX: %%POST command [args]"
+            Return 0
+        End If
+        PreprocessResultAddManifest result, "post.phase", "AST"
+        PreprocessResultAddManifest result, "post.command", postCommand406
+    End If
+
+Case "TEMPLATE", "TEMPLATE_FILE"
     If active <> 0 Then
         ' %%TEMPLATE name "file": the template body is read from the file; a name alone has no body and is an error.
         Dim tplNameText As String, tplFileText As String
@@ -2588,6 +2784,36 @@ Case "TEMPLATE"
             LexerPreprocessFail sourcePath, lineNo, "PREPROCESSOR_TEMPLATE_LIMIT: too many templates"
             Return 0
         End If
+    End If
+
+Case "TEMPLATE_PARAM"
+    If active <> 0 Then
+        ' %%TEMPLATE_PARAM template key = value: bind a placeholder value for a named template.
+        Dim tplParamRaw406 As String = Trim(restText)
+        Dim tplParamEq406 As Integer = InStr(tplParamRaw406, "=")
+        If tplParamEq406 <= 0 Then
+            LexerPreprocessFail sourcePath, lineNo, "PREPROCESSOR_TEMPLATE_PARAM_SYNTAX: %%TEMPLATE_PARAM name key = value"
+            Return 0
+        End If
+        Dim tplParamLeft406 As String = Trim(Left(tplParamRaw406, tplParamEq406 - 1))
+        Dim tplParamValue406 As String = LexerStripQuotes(Trim(Mid(tplParamRaw406, tplParamEq406 + 1)))
+        Dim tplParamSpace406 As Integer = InStr(tplParamLeft406, " ")
+        If tplParamSpace406 <= 0 Then
+            LexerPreprocessFail sourcePath, lineNo, "PREPROCESSOR_TEMPLATE_PARAM_SYNTAX: %%TEMPLATE_PARAM name key = value"
+            Return 0
+        End If
+        Dim tplParamName406 As String = Trim(Left(tplParamLeft406, tplParamSpace406 - 1))
+        Dim tplParamKey406 As String = Trim(Mid(tplParamLeft406, tplParamSpace406 + 1))
+        If tplParamName406 = "" Or tplParamKey406 = "" Then
+            LexerPreprocessFail sourcePath, lineNo, "PREPROCESSOR_TEMPLATE_PARAM_SYNTAX: %%TEMPLATE_PARAM name key = value"
+            Return 0
+        End If
+        If PreprocessResultFindTemplate(result, tplParamName406) < 0 Then
+            LexerPreprocessFail sourcePath, lineNo, "PREPROCESSOR_TEMPLATE_UNDEFINED: " & tplParamName406
+            Return 0
+        End If
+        LexerSetMacro tplParamKey406, tplParamValue406, macros(), macroCount
+        PreprocessResultAddManifest result, "template.param." & tplParamName406 & "." & tplParamKey406, tplParamValue406
     End If
 
 Case "TEMPLATE_USE"
@@ -2715,6 +2941,10 @@ Case "ENDFOR", "ENDFOREACH", "NEXTMETA", "ENDREPEAT", "UNTILMETA"
     LexerPreprocessFail sourcePath, lineNo, "PREPROCESSOR_LOOP_END_WITHOUT_START: %%" & head
     Return 0
 
+Case "PATCH_END", "PATCH_FILE", "PATCH_REPLACE", "PATCH_PREPEND", "PATCH_APPEND"
+    LexerPreprocessFail sourcePath, lineNo, "PREPROCESSOR_PATCH_DIRECTIVE_OUTSIDE_BLOCK: %%" & head
+    Return 0
+
 Case "INFOMETA"
     If active <> 0 Then
         Dim infoMetaText As String = "%%INFOMETA: " & LexerMetaStripQuotes34(restText)
@@ -2733,6 +2963,65 @@ Case "PLATFORM", "DESTOS", "NOZEROVARS", "SECSTACK"
         ' The native x64 code generators read these two switches (zero-fill of locals, frame wipe on exit).
         If head = "NOZEROVARS" Then result.noZeroVars = ValInt(LexerResolveMacroToken("NOZEROVARS", macros(), macroCount))
         If head = "SECSTACK" Then result.secStack = ValInt(LexerResolveMacroToken("SECSTACK", macros(), macroCount))
+    End If
+
+Case "BRIDGE_BEGIN"
+    If active <> 0 Then
+        If result.bridgeActive <> 0 Then
+            LexerPreprocessFail sourcePath, lineNo, "PREPROCESSOR_BRIDGE_NESTED: %%BRIDGE_BEGIN"
+            Return 0
+        End If
+        result.bridgeName = Trim(LexerMetaStripQuotes34(restText))
+        If result.bridgeName = "" Then result.bridgeName = "default"
+        result.bridgeHost = ""
+        result.bridgePort = 0
+        result.bridgeTransport = ""
+        result.bridgeProtocol = ""
+        result.bridgeActive = 1
+        PreprocessResultAddManifest result, "bridge." & LCase(result.bridgeName) & ".state", "OPEN"
+    End If
+
+Case "BRIDGE_HOST", "BRIDGE_PORT", "BRIDGE_TRANSPORT", "BRIDGE_PROTOCOL"
+    If active <> 0 Then
+        If result.bridgeActive = 0 Then
+            LexerPreprocessFail sourcePath, lineNo, "PREPROCESSOR_BRIDGE_FIELD_WITHOUT_BEGIN: %%" & head
+            Return 0
+        End If
+        Dim bridgeValue As String = Trim(LexerMetaStripQuotes34(restText))
+        If bridgeValue = "" Then
+            LexerPreprocessFail sourcePath, lineNo, "PREPROCESSOR_BRIDGE_FIELD_EMPTY: %%" & head
+            Return 0
+        End If
+        Select Case head
+        Case "BRIDGE_HOST": result.bridgeHost = bridgeValue
+        Case "BRIDGE_PORT"
+            result.bridgePort = ValInt(bridgeValue)
+            If result.bridgePort < 1 Or result.bridgePort > 65535 Then
+                LexerPreprocessFail sourcePath, lineNo, "PREPROCESSOR_BRIDGE_PORT_INVALID: " & bridgeValue
+                Return 0
+            End If
+        Case "BRIDGE_TRANSPORT": result.bridgeTransport = UCase(bridgeValue)
+        Case "BRIDGE_PROTOCOL": result.bridgeProtocol = bridgeValue
+        End Select
+        PreprocessResultAddManifest result, "bridge." & LCase(result.bridgeName) & "." & LCase(Mid(head, 8)), bridgeValue
+    End If
+
+Case "BRIDGE_END"
+    If active <> 0 Then
+        If result.bridgeActive = 0 Then
+            LexerPreprocessFail sourcePath, lineNo, "PREPROCESSOR_BRIDGE_END_WITHOUT_BEGIN"
+            Return 0
+        End If
+        If result.bridgeHost = "" Or result.bridgePort = 0 Or result.bridgeTransport = "" Or result.bridgeProtocol = "" Then
+            LexerPreprocessFail sourcePath, lineNo, "PREPROCESSOR_BRIDGE_INCOMPLETE: HOST, PORT, TRANSPORT and PROTOCOL are required"
+            Return 0
+        End If
+        PreprocessResultAddManifest result, "bridge." & LCase(result.bridgeName) & ".host", result.bridgeHost
+        PreprocessResultAddManifest result, "bridge." & LCase(result.bridgeName) & ".port", LTrim(Str(result.bridgePort))
+        PreprocessResultAddManifest result, "bridge." & LCase(result.bridgeName) & ".transport", result.bridgeTransport
+        PreprocessResultAddManifest result, "bridge." & LCase(result.bridgeName) & ".protocol", result.bridgeProtocol
+        PreprocessResultAddManifest result, "bridge." & LCase(result.bridgeName) & ".state", "READY"
+        result.bridgeActive = 0
     End If
 
 Case Else
@@ -3055,6 +3344,31 @@ Private Function UXBMetaBodyHasLoopControl45(ByRef bodyText As String) As Intege
     Return 0
 End Function
 
+' S-370: consume one FOREACH CSV item without splitting commas inside a quoted item.
+Private Function UXBMetaTakeForeachItem45(ByRef restText As String, ByRef itemText As String) As Integer
+    restText = LTrim(restText)
+    If restText = "" Then itemText = "": Return 0
+    Dim quoteOpen As Integer = 0
+    Dim commaPos As Integer = 0
+    Dim i As Integer
+    For i = 1 To Len(restText)
+        Dim ch As String = Mid(restText, i, 1)
+        If ch = Chr(34) Then quoteOpen = IIf(quoteOpen = 0, 1, 0)
+        If ch = "," And quoteOpen = 0 Then commaPos = i: Exit For
+    Next i
+    If commaPos > 0 Then
+        itemText = Trim(Left(restText, commaPos - 1))
+        restText = Mid(restText, commaPos + 1)
+    Else
+        itemText = Trim(restText)
+        restText = ""
+    End If
+    If Len(itemText) >= 2 AndAlso Left(itemText, 1) = Chr(34) AndAlso Right(itemText, 1) = Chr(34) Then
+        itemText = Mid(itemText, 2, Len(itemText) - 2)
+    End If
+    Return IIf(itemText <> "", 1, 0)
+End Function
+
 ' Runs a loop one turn at a time: the turn's text is preprocessed in full (macros, conditionals, nested loops) before the next
 ' turn starts. Used when the body has %%BREAK / %%CONTINUE, which must see the real %%IF state of their own turn, and for
 ' %%REPEAT ... %%UNTILMETA, whose condition is evaluated after the turn's macros took effect.
@@ -3090,15 +3404,7 @@ Private Function UXBMetaRunLoopByTurns45(ByVal loopKind As Integer, ByRef varNam
             valueText = LTrim(Str(currentValue))
         ElseIf loopKind = 2 Then
             If Len(Trim(rest)) = 0 Then Exit Do
-            Dim commaPos As Integer = InStr(rest, ",")
-            If commaPos > 0 Then
-                valueText = Trim(Left(rest, commaPos - 1))
-                rest = Mid(rest, commaPos + 1)
-            Else
-                valueText = Trim(rest)
-                rest = ""
-            End If
-            If Left(valueText, 1) = Chr(34) And Right(valueText, 1) = Chr(34) And Len(valueText) >= 2 Then valueText = Mid(valueText, 2, Len(valueText) - 2)
+            If UXBMetaTakeForeachItem45(rest, valueText) = 0 Then Exit Do
         Else
             If turnCount >= limitTurns Then
                 If untilCond <> "" And hasCount = 0 Then errText = "PREPROCESSOR_REPEAT_ITERATION_LIMIT": ok = 0
@@ -3216,7 +3522,8 @@ Private Function LexerPreprocessSourceImplEx(ByRef src As String, ByRef sourcePa
             LexerSplitDirective directive, head, restText
 
             Dim blockScanStatus As Integer
-            blockScanStatus = UXBPreTryScanKnownBlock(src, cursor, lineNo, head, restText, sourcePath, result, active)
+            Dim generatedBlockSource As String
+            blockScanStatus = UXBPreTryScanKnownBlock(src, cursor, lineNo, head, restText, sourcePath, result, generatedBlockSource, active)
             If blockScanStatus < 0 Then
                 Dim blockScanError As String = "PREPROCESSOR_BLOCK_SCAN_FAILED: " & UCase(head)
                 If result.diagnosticCount > 0 Then blockScanError = result.diagnostics(result.diagnosticCount - 1)
@@ -3224,6 +3531,10 @@ Private Function LexerPreprocessSourceImplEx(ByRef src As String, ByRef sourcePa
                 Exit Do
             End If
             If blockScanStatus > 0 Then
+                If generatedBlockSource <> "" And active <> 0 Then
+                    UXBOriginInsertGenerated inputOrigins, cursor, generatedBlockSource, currentOrigin
+                    src = Left(src, cursor - 1) & generatedBlockSource & Mid(src, cursor)
+                End If
                 lineNo += 1
                 Continue Do
             End If
@@ -3233,7 +3544,7 @@ Private Function LexerPreprocessSourceImplEx(ByRef src As String, ByRef sourcePa
                 Exit Do
             End If
 
-            If UCase(head) = "TEMPLATE_USE" Then
+            If UCase(head) = "TEMPLATE_USE" Or UCase(head) = "USE" Then
                 If active <> 0 Then
                     Dim tplExpanded As String, tplInto As String, tplErr As String
                     If LexerExpandTemplateUse(restText, result, gPreprocessObjectMacros(), gPreprocessObjectMacroCount, sourcePath, lineNo, tplExpanded, tplInto, tplErr) = 0 Then
@@ -3246,6 +3557,43 @@ Private Function LexerPreprocessSourceImplEx(ByRef src As String, ByRef sourcePa
                         UXBOriginInsertGenerated inputOrigins, cursor, tplExpanded, currentOrigin
                         src = Left(src, cursor - 1) & tplExpanded & Mid(src, cursor)
                     End If
+                End If
+                lineNo += 1
+                Continue Do
+            End If
+
+            If UCase(head) = "TEMPLATE_APPLY" Then
+                If active <> 0 Then
+                    ' %%TEMPLATE_APPLY name TO "file": fill a named template and emit one generated artifact.
+                    Dim tplApplyRaw406 As String = Trim(restText)
+                    Dim tplApplyTo406 As Integer = InStr(UCase(tplApplyRaw406), " TO ")
+                    If tplApplyTo406 <= 0 Then
+                        LexerPreprocessFail sourcePath, lineNo, "PREPROCESSOR_TEMPLATE_APPLY_SYNTAX: %%TEMPLATE_APPLY name TO ""file"""
+                        Exit Do
+                    End If
+                    Dim tplApplyName406 As String = UXBPreStripQuotes(Trim(Left(tplApplyRaw406, tplApplyTo406 - 1)))
+                    Dim tplApplyRawPath406 As String = Trim(Mid(tplApplyRaw406, tplApplyTo406 + 4))
+                    Dim tplApplyPath406 As String
+                    If tplApplyName406 = "" Or tplApplyRawPath406 = "" Then
+                        LexerPreprocessFail sourcePath, lineNo, "PREPROCESSOR_TEMPLATE_APPLY_SYNTAX: %%TEMPLATE_APPLY name TO ""file"""
+                        Exit Do
+                    End If
+                    If UXBPreNormalizePath(LexerResolvePathAlias(UXBPreStripQuotes(tplApplyRawPath406), gPreprocessObjectMacros(), gPreprocessObjectMacroCount), "template.apply", sourcePath, lineNo, result, tplApplyPath406) = 0 Then
+                        LexerPreprocessFail sourcePath, lineNo, "PREPROCESSOR_TEMPLATE_PATH_UNSAFE: " & tplApplyRawPath406
+                        Exit Do
+                    End If
+                    Dim tplApplyIdx406 As Integer = PreprocessResultFindTemplate(result, tplApplyName406)
+                    If tplApplyIdx406 < 0 Then
+                        LexerPreprocessFail sourcePath, lineNo, "PREPROCESSOR_TEMPLATE_UNDEFINED: " & tplApplyName406
+                        Exit Do
+                    End If
+                    Dim tplApplyExpanded406 As String, tplApplyErr406 As String
+                    If LexerFillTemplate(result.templates(tplApplyIdx406).bodyText, gPreprocessObjectMacros(), gPreprocessObjectMacroCount, tplApplyExpanded406, tplApplyErr406) = 0 Then
+                        LexerPreprocessFail sourcePath, lineNo, tplApplyErr406
+                        Exit Do
+                    End If
+                    If Right(tplApplyExpanded406, 1) <> Chr(10) Then tplApplyExpanded406 &= Chr(10)
+                    PreprocessResultAddBlock result, "GEN", "DEFAULT", tplApplyPath406, tplApplyExpanded406, sourcePath, lineNo, lineNo
                 End If
                 lineNo += 1
                 Continue Do
@@ -3400,8 +3748,11 @@ Private Function LexerPreprocessSourceImplEx(ByRef src As String, ByRef sourcePa
             If LexerProcessDirective(head, restText, sourcePath, depth, lineNo, hostPlatform, gPreprocessObjectMacros(), gPreprocessObjectMacroCount, stackParent(), stackCond(), stackElseSeen(), stackCount, active, outputText, result) = 0 Then
                 Exit Do
             End If
-            ' %%BREAK / %%CONTINUE ended this turn: the rest of its text is not processed.
-            If gPreprocessLoopControl <> 0 Then Exit Do
+            ' %%BREAK / %%CONTINUE ends this turn, but conditional frames opened
+            ' before the control directive still have to consume their %%ENDIF.
+            ' Exiting immediately left the local frame on the stack and made a
+            ' valid %%IFN ... %%ENDIF inside a loop report IF_WITHOUT_ENDIF.
+            If gPreprocessLoopControl <> 0 And stackCount = 0 Then Exit Do
         Else
             If active <> 0 Then
                 Dim plainDirective As String
@@ -3435,6 +3786,13 @@ Private Function LexerPreprocessSourceImplEx(ByRef src As String, ByRef sourcePa
 
         lineNo += 1
     Loop
+
+    If gPreprocessFailed = 0 And stackCount > 0 Then
+        LexerPreprocessFail sourcePath, lineNo, "PREPROCESSOR_IF_WITHOUT_ENDIF"
+    End If
+    If gPreprocessFailed = 0 And result.bridgeActive <> 0 Then
+        LexerPreprocessFail sourcePath, lineNo, "PREPROCESSOR_BRIDGE_WITHOUT_END: %%BRIDGE_END"
+    End If
 
     If depth = 0 Then LexerIncludeStackPop
     Return outputText

@@ -2000,13 +2000,41 @@ Private Function MIRLowerExprNode(ByRef ps As ParseState, ByVal nodeIdx As Integ
             Return 1
         End If
 
+        If callName = "DIR" AndAlso MIRHasRoutineNamed(ps, "DIR") = 0 Then
+            ' S-362: DIR(pattern) starts a listing, DIR() continues it (one fixed-arity runtime call each).
+            Dim dirArgCount As Integer = MIRChildCount(ps, nodeIdx)
+            If dirArgCount > 1 Then errText = "mir: DIR takes at most one argument, the file pattern as text, e.g. DIR(""*.txt"")": Return 0
+            valueNameOut = MIRNextTemp(tempSeed)
+            If dirArgCount = 1 Then
+                Dim dirArgNode As Integer = MIRChildAt(ps, nodeIdx, 0)
+                Dim dirArgType As String, dirArgErr As String
+                If UXBStep3InferExprType(ps, dirArgNode, dirArgType, dirArgErr) <> 0 AndAlso UXBStep3TypeIsString(dirArgType) = 0 Then
+                    errText = "mir: DIR takes the file pattern as text, e.g. DIR(""*.txt""), not " & IIf(Left(UCase(dirArgType), 5) = "TYPE_", Mid(dirArgType, 6), dirArgType)
+                    Return 0
+                End If
+                Dim dirPattern As String
+                If MIRLowerExprNode(ps, dirArgNode, module, fnIdx, blkIdx, tempSeed, dirPattern, errText) = 0 Then Return 0
+                MIRSetCurrentSourceFromAstNode ps, nodeIdx
+                MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, valueNameOut, 2, "__UXB_DIR_FIRST", dirPattern
+            Else
+                MIRSetCurrentSourceFromAstNode ps, nodeIdx
+                MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, valueNameOut, 1, "__UXB_DIR_NEXT"
+            End If
+            MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "STRING"
+            Return 1
+        End If
+
         If callName = "ERASE" Then
-            If MIRChildCount(ps, nodeIdx) <> 1 Then errText = "mir: ERASE expects exactly one array identifier": Return 0
-            Dim eraseArgNode As Integer = MIRChildAt(ps, nodeIdx, 0)
-            If UCase(Trim(ps.ast.nodes(eraseArgNode).kind)) <> "IDENT" Then errText = "mir: ERASE requires array identifier": Return 0
-            Dim eraseName As String = Trim(ps.ast.nodes(eraseArgNode).value)
-            MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_DIM, "", 6, eraseName, "0", "-1", "0", "", "UNALLOCATED"
-            MIRRegisterArrayGlobal module, eraseName, ""
+            ' S-385: ERASE a[, b ...] (statement, parser_stmt_decl_dim_redim.fbs) and ERASE(a) share this lowering.
+            If MIRChildCount(ps, nodeIdx) < 1 Then errText = "mir: ERASE expects at least one array identifier": Return 0
+            Dim eraseArgPos As Integer
+            For eraseArgPos = 0 To MIRChildCount(ps, nodeIdx) - 1
+                Dim eraseArgNode As Integer = MIRChildAt(ps, nodeIdx, eraseArgPos)
+                If UCase(Trim(ps.ast.nodes(eraseArgNode).kind)) <> "IDENT" Then errText = "mir: ERASE requires array identifier": Return 0
+                Dim eraseName As String = Trim(ps.ast.nodes(eraseArgNode).value)
+                MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_DIM, "", 6, eraseName, "0", "-1", "0", "", "UNALLOCATED"
+                MIRRegisterArrayGlobal module, eraseName, ""
+            Next eraseArgPos
             valueNameOut = "0"
             Return 1
         End If
@@ -2543,6 +2571,12 @@ If callName = "CHAIN" Then Return MIRLowerChainExpr(ps, nodeIdx, module, fnIdx, 
             ' type registry. Without this, calls such as STRING()/CHR() lower
             ' as untyped values even though semantic inference knows their types;
             ' WASM then treats string concatenation as numeric.
+            ' S-856: BIGINIT's type is its first argument (BIGINIT(BIGI, ...) is a BIGINT handle); the registry
+            ' row only says BIGFLOAT. Semantic inference (UXBStep3BigInitReturnType43) knows the real kind and wins.
+            If UCase(Trim(callName)) = "BIGINIT" Then
+                Dim bigInitType As String, bigInitErr As String
+                If UXBStep3InferExprType(ps, nodeIdx, bigInitType, bigInitErr) <> 0 AndAlso Trim(bigInitType) <> "" Then callResultType = MIRCanonicalTypeName(bigInitType)
+            End If
             If callResultType = "" Then UXBStep3BuiltinReturnType(callName, callResultType)
             If callResultType = "" Then
                 Select Case callName

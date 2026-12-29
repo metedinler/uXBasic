@@ -1,0 +1,112 @@
+        ' R2 v5: LIST ROL/ROR/SHL/SHR yeni ve bagimsiz bir LIST uretir (kaynak degismez). Hedef i icin kaynak indeks
+        ' ROL/SHL i+k, ROR/SHR i-k; dondurmede (x MOD n + n) MOD n, kaydirmada aralik disi = eleman turunun varsayilani.
+        ' Negatif k formulde kendiliginden yonu cevirir. Dort motor ayni LISTLEN/LISTGET/LISTADD ABI'sini kullanir.
+        Select Case UCase(Trim(bop))
+        Case "ROL", "ROR", "SHL", "SHR"
+            Dim listShiftLeftType As String
+            If MIRTryInferExprTypeName(ps, n.left, listShiftLeftType) <> 0 Then
+                listShiftLeftType = UCase(Trim(listShiftLeftType))
+                If Left(listShiftLeftType, 5) = "TYPE_" Then listShiftLeftType = Mid(listShiftLeftType, 6)
+            End If
+            If Left(listShiftLeftType, 4) = "LIST" Then
+                Dim lsOp As String = UCase(Trim(bop))
+                Dim lsElem As String = ""
+                If UCase(Trim(ps.ast.nodes(n.left).kind)) = "IDENT" Then MIRListElementTypeFromAst(ps, ps.ast.nodes(n.left).value, lsElem)
+                Dim lsNew As String = MIRNextTemp(tempSeed)
+                MIRSetCurrentSourceFromAstNode ps, nodeIdx
+                MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, lsNew, 1, "LIST_NEW"
+                MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "LIST"
+                Dim lsLen As String = MIRNextTemp(tempSeed)
+                MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, lsLen, 2, "LISTLEN", lName
+                MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "I64"
+                Dim lsIdx As String = MIRNextTemp(tempSeed)
+                MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_LOAD_CONST, lsIdx, 1, "0"
+                MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "I64"
+                Dim lsCheck As Integer = MIRAllocBlock(module, fnIdx)
+                Dim lsBody As Integer = MIRAllocBlock(module, fnIdx)
+                Dim lsInc As Integer = MIRAllocBlock(module, fnIdx)
+                Dim lsDone As Integer = MIRAllocBlock(module, fnIdx)
+                MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_JMP, "", 1, LTrim(Str(lsCheck))
+                blkIdx = lsCheck
+                Dim lsCmp As String = MIRNextTemp(tempSeed)
+                MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_LT, lsCmp, 2, lsIdx, lsLen
+                MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "BOOLEAN"
+                MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_JZ, "", 2, lsCmp, LTrim(Str(lsDone))
+                MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_JMP, "", 1, LTrim(Str(lsBody))
+                blkIdx = lsBody
+                Dim lsSrc As String = MIRNextTemp(tempSeed)
+                If lsOp = "ROL" Or lsOp = "SHL" Then
+                    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_ADD, lsSrc, 2, lsIdx, rName
+                Else
+                    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_SUB, lsSrc, 2, lsIdx, rName
+                End If
+                MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "I64"
+                Dim lsItem As String = MIRNextTemp(tempSeed)
+                Dim lsAdd As String = MIRNextTemp(tempSeed)
+                If lsOp = "ROL" Or lsOp = "ROR" Then
+                    Dim lsM1 As String = MIRNextTemp(tempSeed)
+                    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_MOD, lsM1, 2, lsSrc, lsLen
+                    MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "I64"
+                    Dim lsM2 As String = MIRNextTemp(tempSeed)
+                    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_ADD, lsM2, 2, lsM1, lsLen
+                    MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "I64"
+                    Dim lsM3 As String = MIRNextTemp(tempSeed)
+                    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_MOD, lsM3, 2, lsM2, lsLen
+                    MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "I64"
+                    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, lsItem, 3, "LISTGET", lName, lsM3
+                    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, lsAdd, 3, "LISTADD", lsNew, lsItem
+                    MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "LIST"
+                    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_JMP, "", 1, LTrim(Str(lsInc))
+                Else
+                    Dim lsGet As Integer = MIRAllocBlock(module, fnIdx)
+                    Dim lsLow As Integer = MIRAllocBlock(module, fnIdx)
+                    Dim lsFill As Integer = MIRAllocBlock(module, fnIdx)
+                    Dim lsZero As String = MIRNextTemp(tempSeed)
+                    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_LOAD_CONST, lsZero, 1, "0"
+                    MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "I64"
+                    Dim lsGe As String = MIRNextTemp(tempSeed)
+                    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_GE, lsGe, 2, lsSrc, lsZero
+                    MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "BOOLEAN"
+                    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_JZ, "", 2, lsGe, LTrim(Str(lsFill))
+                    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_JMP, "", 1, LTrim(Str(lsLow))
+                    blkIdx = lsLow
+                    Dim lsLt As String = MIRNextTemp(tempSeed)
+                    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_LT, lsLt, 2, lsSrc, lsLen
+                    MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "BOOLEAN"
+                    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_JZ, "", 2, lsLt, LTrim(Str(lsFill))
+                    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_JMP, "", 1, LTrim(Str(lsGet))
+                    blkIdx = lsGet
+                    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, lsItem, 3, "LISTGET", lName, lsSrc
+                    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, lsAdd, 3, "LISTADD", lsNew, lsItem
+                    MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "LIST"
+                    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_JMP, "", 1, LTrim(Str(lsInc))
+                    blkIdx = lsFill
+                    ' R2 v5 / D-045: bosalan yer eleman turunun varsayilani (sayi 0, metin "")
+                    Dim lsDefault As String = MIRNextTemp(tempSeed)
+                    Dim lsElemCanon As String = UCase(Trim(lsElem))
+                    If lsElemCanon = "STRING" Or lsElemCanon = "STR" Then
+                        MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_LOAD_CONST, lsDefault, 1, Chr(34) & Chr(34)
+                        MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "STRING"
+                    Else
+                        MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_LOAD_CONST, lsDefault, 1, "0"
+                        MIRSetLastInstructionMetadata module, fnIdx, blkIdx, IIf(lsElemCanon <> "", lsElemCanon, "I64")
+                    End If
+                    Dim lsAddFill As String = MIRNextTemp(tempSeed)
+                    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, lsAddFill, 3, "LISTADD", lsNew, lsDefault
+                    MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "LIST"
+                    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_JMP, "", 1, LTrim(Str(lsInc))
+                End If
+                blkIdx = lsInc
+                Dim lsOne As String = MIRNextTemp(tempSeed)
+                MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_LOAD_CONST, lsOne, 1, "1"
+                MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "I64"
+                Dim lsNext As String = MIRNextTemp(tempSeed)
+                MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_ADD, lsNext, 2, lsIdx, lsOne
+                MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "I64"
+                MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_STORE_VAR, lsIdx, 1, lsNext
+                MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_JMP, "", 1, LTrim(Str(lsCheck))
+                blkIdx = lsDone
+                valueNameOut = lsNew
+                Return 1
+            End If
+        End Select

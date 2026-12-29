@@ -1433,9 +1433,33 @@ UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_str_i64(int64_t value) { return hol
 UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_str_u64(int64_t value) { return hold_text(std::to_string(static_cast<uint64_t>(value))); }
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_asc(const char* value) {
     if (!value || !*value) return __uxb_rt_runtime_error_exit("ASC empty string");
-    return static_cast<unsigned char>(*value);
+    // S-841 (Mete 2026-12-29): ASC ilk kod noktasini verir (gecersiz UTF-8 ise ilk bayt; JS ve MIR ile ayni).
+    const unsigned char* u = reinterpret_cast<const unsigned char*>(value);
+    unsigned b0 = u[0];
+    int w = b0 < 0x80 ? 1 : (b0 >= 0xC2 && b0 <= 0xDF) ? 2 : (b0 >= 0xE0 && b0 <= 0xEF) ? 3 : (b0 >= 0xF0 && b0 <= 0xF4) ? 4 : 0;
+    if (w <= 1) return b0;
+    int64_t cp = b0 & (w == 2 ? 0x1F : w == 3 ? 0x0F : 0x07);
+    for (int j = 1; j < w; ++j) {
+        if (u[j] < 0x80 || u[j] > 0xBF) return b0;
+        cp = (cp << 6) | (u[j] & 0x3F);
+    }
+    if ((w == 2 && cp < 0x80) || (w == 3 && cp < 0x800) || (w == 4 && cp < 0x10000) || (cp >= 0xD800 && cp <= 0xDFFF) || cp > 0x10FFFF) return b0;
+    return cp;
 }
-UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_chr(int64_t value) { return hold_text(std::string(1, static_cast<char>(value & 255))); }
+// S-841: CHR(n) U+n kod noktasinin UTF-8 kodlamasidir; gecersiz kod noktasi acik hatadir (eskiden & 255 ile kirpiliyordu).
+UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_chr(int64_t value) {
+    if (value < 0 || value > 0x10FFFF || (value >= 0xD800 && value <= 0xDFFF)) {
+        __uxb_rt_runtime_error_exit("UXB_CHR_RANGE: CHR code point must be 0..&H10FFFF and not a surrogate");
+        return hold_text(std::string());
+    }
+    std::string out;
+    uint32_t cp = static_cast<uint32_t>(value);
+    if (cp < 0x80) out.push_back(static_cast<char>(cp));
+    else if (cp < 0x800) { out.push_back(static_cast<char>(0xC0 | (cp >> 6))); out.push_back(static_cast<char>(0x80 | (cp & 0x3F))); }
+    else if (cp < 0x10000) { out.push_back(static_cast<char>(0xE0 | (cp >> 12))); out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F))); out.push_back(static_cast<char>(0x80 | (cp & 0x3F))); }
+    else { out.push_back(static_cast<char>(0xF0 | (cp >> 18))); out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F))); out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F))); out.push_back(static_cast<char>(0x80 | (cp & 0x3F))); }
+    return hold_text(out);
+}
 UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_left(const char* value, int64_t count) {
     const std::string text = text_or_empty(value);
     return hold_text(text.substr(0, static_cast<std::size_t>(std::min<int64_t>(checked_count(count), text.size()))));
@@ -1627,6 +1651,9 @@ UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_array_resize(int64_t* descriptor, int64
         return 0;
     }
     const uint64_t stride = flags & 0xffffffffULL;
+    // S-385: REDIM a(-1) / ERASE a -> release the storage and reset to the unallocated 0..-1 state.
+    if (descriptor && stride && upper == lower - 1)
+        return __uxb_rt_array_resize(descriptor, 0, -1, flags | (1ULL << 63) | (1ULL << 62));
     if (!descriptor || !stride || lower < INT32_MIN || upper > INT32_MAX || upper < lower)
         return __uxb_rt_runtime_error_exit("array invalid bounds or descriptor");
     const uint64_t count = static_cast<uint64_t>(upper - lower) + 1;
@@ -1707,11 +1734,18 @@ int64_t file_bin_width(const FileBinMeta& meta, int64_t bytes) {
 int64_t file_bin_unit(const FileBinMeta& meta) { return meta.record > 0 ? meta.record : 1; }
 }  // namespace
 
+// S-434: a failed OPEN no longer ends the program here; it leaves its message for __uxb_rt_file_open_error(),
+// which the parser-generated `IF LEN(__UXB_OPEN_ERROR()) > 0 THEN THROW __UXB_OPEN_ERROR()` turns into a
+// catchable THROW -- the same text and the same TRY path as the MIR interpreter, JS and WASM.
+namespace { thread_local std::string tl_fileOpenError; }
+UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_file_open_error(void) { return hold_text(tl_fileOpenError); }
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_file_open(const char* path, const char* mode, int64_t channel, int64_t record_len) {
     // BASIC file channels are a closed public range: 1..255.  Accepting 0 or
     // an arbitrary positive key here made native x64 silently succeed where
     // AST/MIR correctly report UXB_FILE_ERR_BAD_CHANNEL (S-625).
-    if (!path || !mode || channel < 1 || channel > 255) return 0;
+    tl_fileOpenError.clear();
+    if (channel < 1 || channel > 255) { tl_fileOpenError = "UXB_FILE_OPEN: channel must be in 1..255, not " + std::to_string(channel); return 0; }
+    if (!path || !mode) { tl_fileOpenError = "UXB_FILE_OPEN: path and mode required"; return 0; }
     std::lock_guard<std::mutex> lock(file_mutex);
     if (std::FILE* old = channel_file(channel)) std::fclose(old);
     // S-146 adim 2: BASIC kip sozcukleri C fopen kiplerine cevrilir (onceden "OUTPUT" dogrudan fopen'a
@@ -1729,7 +1763,11 @@ UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_file_open(const char* path, const char*
     } else {
         file = std::fopen(path, mode);
     }
-    if (!file) { files.erase(channel); file_bin_meta.erase(channel); return 0; }
+    if (!file) {
+        files.erase(channel); file_bin_meta.erase(channel);
+        tl_fileOpenError = std::string("UXB_FILE_OPEN: could not open ") + path + " (missing, no access, or the folder does not exist)";
+        return 0;
+    }
     files[channel] = file;
     FileBinMeta meta;
     meta.binary = mu == "BINARY" || mu == "B" || mu == "RANDOM" || mu == "R";
@@ -1855,6 +1893,72 @@ UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_file_put(int64_t channel, int64_t posit
     return written;
 }
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_file_delete(const char* path) { return path && std::remove(path) == 0 ? 1 : 0; }
+// S-362 (2026-12-29): KILL / MKDIR / RMDIR / NAME. The parser lowers each statement into
+// IF __UXB_xxx(...) = 0 THEN THROW "UXB_FILE_xxx: ..."; these only answer 1 (done) or 0 (failed),
+// so TRY/CATCH sees the failure through the same THROW path as the MIR interpreter, JS and WASM.
+namespace {
+bool uxb_fs_wide(const char* path, std::wstring& out) {
+    const std::string s = text_or_empty(path);
+    if (s.empty()) return false;
+    const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.c_str(), -1, nullptr, 0);
+    if (n <= 0) return false;
+    out.assign(static_cast<std::size_t>(n), L'\0');
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.c_str(), -1, out.data(), n) <= 0) return false;
+    out.resize(static_cast<std::size_t>(n - 1));
+    return true;
+}
+}  // namespace
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_fs_kill(const char* path) {
+    std::wstring w;
+    return uxb_fs_wide(path, w) && DeleteFileW(w.c_str()) ? 1 : 0;
+}
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_fs_mkdir(const char* path) {
+    std::wstring w;
+    return uxb_fs_wide(path, w) && CreateDirectoryW(w.c_str(), nullptr) ? 1 : 0;
+}
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_fs_rmdir(const char* path) {
+    std::wstring w;
+    return uxb_fs_wide(path, w) && RemoveDirectoryW(w.c_str()) ? 1 : 0;
+}
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_fs_name(const char* old_path, const char* new_path) {
+    std::wstring a, b;
+    // MoveFileW refuses an existing target (NAME never overwrites), as FreeBASIC NAME / Node renameSync-after-check.
+    return uxb_fs_wide(old_path, a) && uxb_fs_wide(new_path, b) && MoveFileW(a.c_str(), b.c_str()) ? 1 : 0;
+}
+// S-362: DIR(pattern) / DIR(): plain files matching the pattern (no directories, no hidden/system files, as the
+// FreeBASIC Dir default), sorted case-insensitively -- the same order the MIR interpreter, JS and WASM hand out.
+namespace {
+std::vector<std::string> g_dirNames;
+std::size_t g_dirPos = 0;
+std::mutex g_dirMutex;
+}  // namespace
+UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_fs_dir_first(const char* pattern) {
+    std::lock_guard<std::mutex> lock(g_dirMutex);
+    g_dirNames.clear();
+    g_dirPos = 0;
+    std::wstring w;
+    if (!uxb_fs_wide(pattern, w) || w.empty()) return hold_text("");
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(w.c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            const DWORD a = fd.dwFileAttributes;
+            if (a & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) continue;
+            g_dirNames.push_back(uxb_wide_to_utf8(fd.cFileName));
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    auto lower = [](const std::string& s) { std::string r(s); for (auto& c : r) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a'); return r; };
+    std::stable_sort(g_dirNames.begin(), g_dirNames.end(), [&](const std::string& x, const std::string& y) { return lower(x) < lower(y); });
+    if (g_dirNames.empty()) return hold_text("");
+    g_dirPos = 1;
+    return hold_text(g_dirNames[0]);
+}
+UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_fs_dir_next(void) {
+    std::lock_guard<std::mutex> lock(g_dirMutex);
+    if (g_dirPos >= g_dirNames.size()) return hold_text("");
+    return hold_text(g_dirNames[g_dirPos++]);
+}
 // S-146 adim 2: metin dosyasi PRINT # / INPUT # (yorumlayicilarla ayni bicim). Satir, is parcacigina
 // ozel tamponda birlesir ve dosyaya TEK kilit altinda yazilir: gorevlerin satirlari karismaz.
 // Ayrac: ";" hicbir sey, "," sekme, " " bosluk; son ayrac ";" ya da "," degilse satir sonu yazilir.
@@ -2165,7 +2269,9 @@ UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_str_f64(double value) {
 // destructors, flushes streams), not std::abort (SIGABRT / no cleanup), since
 // this is an ordinary, expected language-level runtime error, not a fatal
 // internal-invariant violation.
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_rt_trap_raise(const char* message);   // S-301 (uxb_runtime_task_v2.cpp)
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_runtime_error_exit(const char* message) {
+    if (__uxb_rt_rt_trap_raise(message)) return 0;
     uxb::console_flush_current_thread();
     std::fputs(message ? message : "uXBasic runtime error", stderr);
     std::fputc('\n', stderr);

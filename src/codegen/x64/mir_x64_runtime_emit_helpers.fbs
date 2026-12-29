@@ -144,6 +144,7 @@ Private Function MIRX64EmitMemoryErrorExit(ByRef cg As MIRX64Context, ByRef mess
     MIRX64Emit cg, "    sub rsp, 32"
     MIRX64Emit cg, "    call __uxb_rt_runtime_error_exit"
     MIRX64Emit cg, "    add rsp, 32"
+    MIRX64EmitTrapResume cg
     Return 1
 End Function
 
@@ -358,17 +359,9 @@ Function MIRX64EmitRuntimeFileOpen(ByRef cg As MIRX64Context, ByRef fileReg As S
     Else
         MIRX64EmitRuntimeCall4Reg cg, "__uxb_rt_file_open", fileReg, modeReg, handleReg, lenReg
     End If
-    ' S-625/S-434: a failed OPEN is a language-level runtime error, never a
-    ' silent no-op.  The native helper returns zero for bad channels (1..255)
-    ' and I/O failures; stop through the same controlled x64 error exit used by
-    ' other checked runtime operations.
-    Dim openOk As String = MIRX64NextLabel(cg, "file_open_ok")
-    MIRX64Emit cg, "    test rax, rax"
-    MIRX64Emit cg, "    jnz " & openOk
-    Dim openErr As String = "OPEN failed (bad channel or I/O error)"
-    Dim emitErr As String = ""
-    If MIRX64EmitMemoryErrorExit(cg, openErr, emitErr) = 0 Then Return 0
-    MIRX64Emit cg, openOk & ":"
+    ' S-625/S-434: a failed OPEN is a language-level error, never a silent no-op -- but a catchable one: the
+    ' native helper keeps its message (__uxb_rt_file_open_error) and the statement the parser placed after
+    ' OPEN throws it, so TRY/CATCH sees it exactly as on the other engines (an x64 exit here could not be caught).
     Return 1
 End Function
 

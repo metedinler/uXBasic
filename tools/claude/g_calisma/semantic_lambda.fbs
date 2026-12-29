@@ -1,0 +1,249 @@
+#ifndef UXB_SEMANTIC_LAMBDA_FBS
+#define UXB_SEMANTIC_LAMBDA_FBS
+' S-813 / S-843: lambda `DIM f = FUNCTION(x AS I32) AS I32 ==> ifade`, 1. asama.
+' Lambda gizli bir FUNCTION'a acilir (_uxb_lambda_<n>). Govde olusturulurken calismaz (D30-24); govdede gecen
+' dis degiskenler (parametre olmayan adlar) lambda OLUSTURULDUGU ANDA birer kez, soldan saga, gizli genel
+' degiskenlere kopyalanir (BYVAL yakalama, BSS 7 / U075: sonradan degisen dis deger lambdayi etkilemez).
+' `f(...)` cagrilari gizli FUNCTION'a yonlenir. Bu asamada lambda degeri baska yere aktarilamaz/dondurulemez:
+' f'nin cagri disi her kullanimi UXB_LAMBDA_ESCAPE derleme hatasidir (kacis + omur = sonraki asama, S-843).
+
+Private Function SemLambdaRoutineOf(ByRef ps As ParseState, ByVal nodeIdx As Integer) As Integer
+    Dim cur As Integer = nodeIdx
+    Do While cur >= 0
+        Dim k As String = UCase(ps.ast.nodes(cur).kind)
+        If k = "FUNCTION_STMT" Or k = "SUB_STMT" Or k = "METHOD_STMT" Or k = "PROPERTY_STMT" Or k = "CONSTRUCTOR_STMT" Or k = "DESTRUCTOR_STMT" Then Return cur
+        cur = ps.ast.nodes(cur).parent
+    Loop
+    Return -1
+End Function
+
+' Ad -> tur: once lambdanin bulundugu yordamin parametre/DIM bildirimleri, sonra genel DIM'ler.
+Private Function SemLambdaFindDeclType(ByRef ps As ParseState, ByVal scopeNode As Integer, ByVal nameText As String, ByVal topLevelOnly As Integer, ByRef typeOut As String) As Integer
+    If scopeNode < 0 Then Return 0
+    Dim k As String = UCase(ps.ast.nodes(scopeNode).kind)
+    If (k = "DIM_DECL" Or k = "PARAM_DECL") AndAlso LCase(Trim(ps.ast.nodes(scopeNode).value)) = nameText Then
+        If k = "PARAM_DECL" Then
+            typeOut = UCase(Trim(ps.ast.nodes(scopeNode).typeName))
+        Else
+            typeOut = ""
+            Dim c As Integer = ps.ast.nodes(scopeNode).firstChild
+            Do While c <> -1
+                If UCase(ps.ast.nodes(c).kind) = "TYPE_REF" Then typeOut = UCase(Trim(ps.ast.nodes(c).value))
+                If UCase(ps.ast.nodes(c).kind) = "DIM_BOUNDS" Then typeOut = "[]"
+                c = ps.ast.nodes(c).nextSibling
+            Loop
+            If UCase(ps.ast.nodes(scopeNode).op) = "LAMBDA" Then typeOut = "LAMBDA"
+        End If
+        Return 1
+    End If
+    If topLevelOnly <> 0 Then
+        If k = "FUNCTION_STMT" Or k = "SUB_STMT" Or k = "CLASS_STMT" Or k = "TYPE_STMT" Or k = "METHOD_STMT" Then Return 0
+    End If
+    Dim ch As Integer = ps.ast.nodes(scopeNode).firstChild
+    Do While ch <> -1
+        If SemLambdaFindDeclType(ps, ch, nameText, topLevelOnly, typeOut) <> 0 Then Return 1
+        ch = ps.ast.nodes(ch).nextSibling
+    Loop
+    Return 0
+End Function
+
+Private Function SemLambdaIsScalarCaptureType(ByVal t As String) As Integer
+    Select Case t
+    Case "I8", "I16", "I32", "I64", "U8", "U16", "U32", "U64", "F32", "F64", "F80", "BOOLEAN", "STRING"
+        Return 1
+    End Select
+    Return 0
+End Function
+
+Private Function SemLambdaIsParam(ByRef ps As ParseState, ByVal lambdaNode As Integer, ByVal nameText As String) As Integer
+    Dim c As Integer = ps.ast.nodes(lambdaNode).firstChild
+    Do While c <> -1
+        If UCase(ps.ast.nodes(c).kind) = "PARAM_DECL" AndAlso LCase(Trim(ps.ast.nodes(c).value)) = nameText Then Return 1
+        c = ps.ast.nodes(c).nextSibling
+    Loop
+    Return 0
+End Function
+
+' Govdedeki serbest adlari yakalar: IDENT dugumu gizli kopyanin adina cevrilir, ad ilk goruldugunde listeye girer.
+Private Function SemLambdaCaptureWalk(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByVal lambdaNode As Integer, ByVal scopeRoutine As Integer, ByVal prefix As String, capNames() As String, capTypes() As String, ByRef capCount As Integer, ByRef errText As String) As Integer
+    If nodeIdx < 0 Then Return 1
+    Dim k As String = UCase(ps.ast.nodes(nodeIdx).kind)
+    If k = "LAMBDA_EXPR" Then
+        errText = "UXB_LAMBDA_NESTED: a lambda inside a lambda body is not supported yet (S-843)"
+        Return 0
+    End If
+    If k = "IDENT" Or k = "IDENTIFIER" Then
+        Dim nm As String = LCase(Trim(ps.ast.nodes(nodeIdx).value))
+        If nm <> "" AndAlso SemLambdaIsParam(ps, lambdaNode, nm) = 0 Then
+            Dim t As String = ""
+            Dim found As Integer = 0
+            If scopeRoutine >= 0 Then found = SemLambdaFindDeclType(ps, scopeRoutine, nm, 0, t)
+            If found = 0 Then found = SemLambdaFindDeclType(ps, ps.rootNode, nm, 1, t)
+            If found <> 0 Then
+                If t = "LAMBDA" Then
+                    errText = "UXB_LAMBDA_ESCAPE: lambda value '" & nm & "' can only be called inside another lambda body in this stage (S-843)"
+                    Return 0
+                End If
+                If SemLambdaIsScalarCaptureType(t) = 0 Then
+                    errText = "UXB_LAMBDA_CAPTURE_TYPE: lambda captures '" & nm & "' of type " & IIf(t = "", "?", t) & "; only scalar and STRING values can be captured BYVAL in this stage (S-843)"
+                    Return 0
+                End If
+                Dim pos As Integer = -1
+                For i As Integer = 0 To capCount - 1
+                    If capNames(i) = nm Then pos = i: Exit For
+                Next i
+                If pos < 0 Then
+                    ReDim Preserve capNames(capCount), capTypes(capCount)
+                    capNames(capCount) = nm: capTypes(capCount) = t
+                    pos = capCount: capCount += 1
+                End If
+                ps.ast.nodes(nodeIdx).value = prefix & "_c_" & capNames(pos)
+                ps.ast.nodes(nodeIdx).symbolName = ""
+            End If
+        End If
+    End If
+    If SemLambdaCaptureWalk(ps, ps.ast.nodes(nodeIdx).left, lambdaNode, scopeRoutine, prefix, capNames(), capTypes(), capCount, errText) = 0 Then Return 0
+    If SemLambdaCaptureWalk(ps, ps.ast.nodes(nodeIdx).right, lambdaNode, scopeRoutine, prefix, capNames(), capTypes(), capCount, errText) = 0 Then Return 0
+    Dim ch As Integer = ps.ast.nodes(nodeIdx).firstChild
+    Do While ch <> -1
+        If SemLambdaCaptureWalk(ps, ch, lambdaNode, scopeRoutine, prefix, capNames(), capTypes(), capCount, errText) = 0 Then Return 0
+        ch = ps.ast.nodes(ch).nextSibling
+    Loop
+    Return 1
+End Function
+
+' f(...) -> helper(...); f'nin cagri disi kullanimi (IDENT) kacistir.
+Private Function SemLambdaRewriteUses(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByVal varName As String, ByVal helperName As String, ByVal scopeRoutine As Integer, ByVal declNode As Integer, ByRef errText As String) As Integer
+    If nodeIdx < 0 Then Return 1
+    If nodeIdx = declNode Then Return 1
+    Dim k As String = UCase(ps.ast.nodes(nodeIdx).kind)
+    ' Genel lambda: ayni adi kendisi bildiren yordama girilmez (golgeleme).
+    If scopeRoutine < 0 AndAlso (k = "FUNCTION_STMT" Or k = "SUB_STMT" Or k = "METHOD_STMT") Then
+        Dim tt As String
+        If SemLambdaFindDeclType(ps, nodeIdx, varName, 0, tt) <> 0 Then Return 1
+    End If
+    If k = "CALL_EXPR" Or k = "CALL_STMT" Then
+        If LCase(Trim(ps.ast.nodes(nodeIdx).value)) = varName Then
+            ps.ast.nodes(nodeIdx).value = helperName
+            ps.ast.nodes(nodeIdx).symbolName = ""
+            ps.ast.nodes(nodeIdx).kind = "CALL_EXPR"
+        End If
+    ElseIf k = "IDENT" Or k = "IDENTIFIER" Then
+        If LCase(Trim(ps.ast.nodes(nodeIdx).value)) = varName Then
+            errText = "UXB_LAMBDA_ESCAPE: lambda value '" & varName & "' can only be called as " & varName & "(...) in this stage; passing, assigning or returning it is not supported yet (S-843)"
+            Return 0
+        End If
+    End If
+    If SemLambdaRewriteUses(ps, ps.ast.nodes(nodeIdx).left, varName, helperName, scopeRoutine, declNode, errText) = 0 Then Return 0
+    If SemLambdaRewriteUses(ps, ps.ast.nodes(nodeIdx).right, varName, helperName, scopeRoutine, declNode, errText) = 0 Then Return 0
+    Dim ch As Integer = ps.ast.nodes(nodeIdx).firstChild
+    Do While ch <> -1
+        If SemLambdaRewriteUses(ps, ch, varName, helperName, scopeRoutine, declNode, errText) = 0 Then Return 0
+        ch = ps.ast.nodes(ch).nextSibling
+    Loop
+    Return 1
+End Function
+
+Private Sub SemLambdaPrependRoot(ByRef ps As ParseState, ByVal stmt As Integer)
+    ps.ast.nodes(stmt).nextSibling = ps.ast.nodes(ps.rootNode).firstChild
+    ps.ast.nodes(stmt).parent = ps.rootNode
+    ps.ast.nodes(ps.rootNode).firstChild = stmt
+End Sub
+
+Private Function SemLambdaFindStrayLambda(ByRef ps As ParseState, ByVal limit As Integer) As Integer
+    For i As Integer = 0 To limit - 1
+        If UCase(ps.ast.nodes(i).kind) = "LAMBDA_EXPR" AndAlso ps.ast.nodes(i).op = "==>" Then Return i
+    Next i
+    Return -1
+End Function
+
+Private Function SemNormalizeLambdas(ByRef ps As ParseState, ByRef errText As String) As Integer
+    Dim originalCount As Integer = ps.ast.count
+    For i As Integer = 0 To originalCount - 1
+        If UCase(ps.ast.nodes(i).kind) <> "DIM_STMT" Then Continue For
+        Dim decl As Integer = ps.ast.nodes(i).firstChild
+        If decl < 0 Then Continue For
+        If UCase(ps.ast.nodes(decl).op) <> "LAMBDA" Then
+            ' cok bildirimli DIM icinde lambda: desteklenmez
+            Dim d2 As Integer = ps.ast.nodes(decl).nextSibling
+            Do While d2 <> -1
+                If UCase(ps.ast.nodes(d2).op) = "LAMBDA" Then errText = "UXB_LAMBDA_DIM: declare a lambda in its own DIM statement (S-843)": Return 0
+                d2 = ps.ast.nodes(d2).nextSibling
+            Loop
+            Continue For
+        End If
+        If ps.ast.nodes(decl).nextSibling <> -1 Then errText = "UXB_LAMBDA_DIM: declare a lambda in its own DIM statement (S-843)": Return 0
+        Dim varName As String = LCase(Trim(ps.ast.nodes(decl).value))
+        Dim initNode As Integer = ps.ast.nodes(decl).firstChild
+        Dim lambdaNode As Integer = IIf(initNode >= 0, ps.ast.nodes(initNode).left, -1)
+        If lambdaNode < 0 OrElse UCase(ps.ast.nodes(lambdaNode).kind) <> "LAMBDA_EXPR" Then errText = "semantic: lambda DIM without lambda value": Return 0
+        Dim retType As String = UCase(Trim(ps.ast.nodes(lambdaNode).typeName))
+        If retType = "" Then
+            errText = "UXB_LAMBDA_RETURN_TYPE: write the lambda result type, FUNCTION(...) AS <type> ==> ... (S-843)"
+            Return 0
+        End If
+        Dim scopeRoutine As Integer = SemLambdaRoutineOf(ps, i)
+        Dim helperName As String = "_uxb_lambda_" & LTrim(Str(i))
+
+        ' 1) govde: serbest adlar gizli kopyalara
+        Dim body As Integer = ps.ast.nodes(lambdaNode).right
+        Dim capNames(Any) As String, capTypes(Any) As String
+        Dim capCount As Integer = 0
+        If SemLambdaCaptureWalk(ps, body, lambdaNode, scopeRoutine, helperName, capNames(), capTypes(), capCount, errText) = 0 Then Return 0
+
+        ' 2) gizli FUNCTION: parametreler lambdadan, govde RETURN ifadesi
+        Dim fn As Integer = SemStaticNode(ps, i, "FUNCTION_STMT", helperName)
+        Dim pc As Integer = ps.ast.nodes(lambdaNode).firstChild
+        ps.ast.nodes(lambdaNode).firstChild = -1
+        Do While pc <> -1
+            Dim nextP As Integer = ps.ast.nodes(pc).nextSibling
+            ps.ast.nodes(pc).nextSibling = -1
+            ASTAddChild ps.ast, fn, pc
+            pc = nextP
+        Loop
+        Dim rt As Integer = SemStaticNode(ps, i, "RETURN_TYPE", retType)
+        ASTAddChild ps.ast, fn, rt
+        Dim ret As Integer = SemStaticNode(ps, i, "RETURN_STMT")
+        ps.ast.nodes(lambdaNode).right = -1
+        ps.ast.nodes(body).nextSibling = -1
+        ASTAddChild ps.ast, ret, body
+        ASTAddChild ps.ast, fn, ret
+        ASTAddChild ps.ast, ps.rootNode, fn
+
+        ' 3) gizli genel kopyalar (program basinda bildirilir) + olusturma aninda kopyalama
+        For c As Integer = capCount - 1 To 0 Step -1
+            Dim gd As Integer = SemStaticNode(ps, i, "DIM_STMT")
+            Dim gdecl As Integer = SemStaticNode(ps, i, "DIM_DECL", helperName & "_c_" & capNames(c))
+            Dim gt As Integer = SemStaticNode(ps, i, "TYPE_REF", capTypes(c))
+            ASTAddChild ps.ast, gdecl, gt
+            ASTAddChild ps.ast, gd, gdecl
+            SemLambdaPrependRoot ps, gd
+        Next c
+        ' DIM f = lambda deyimi -> IF 1 THEN <kopyalar> (MID atamasindaki kalip)
+        ps.ast.nodes(i).kind = "IF_STMT": ps.ast.nodes(i).op = "LAMBDA_CAPTURE"
+        ps.ast.nodes(i).firstChild = -1: ps.ast.nodes(i).left = -1: ps.ast.nodes(i).right = -1
+        Dim alwaysNode As Integer = SemStaticNode(ps, i, "NUMBER", "1")
+        ASTAddChild ps.ast, i, alwaysNode
+        For c As Integer = 0 To capCount - 1
+            Dim asg As Integer = SemStaticNode(ps, i, "ASSIGN_STMT", "", "=")
+            ASTSetLeft ps.ast, asg, SemStaticNode(ps, i, "IDENT", helperName & "_c_" & capNames(c))
+            ASTSetRight ps.ast, asg, SemStaticNode(ps, i, "IDENT", capNames(c))
+            ASTAddChild ps.ast, i, asg
+        Next c
+
+        ' 4) cagrilar
+        Dim useRoot As Integer = IIf(scopeRoutine >= 0, scopeRoutine, ps.rootNode)
+        If SemLambdaRewriteUses(ps, useRoot, varName, helperName, scopeRoutine, fn, errText) = 0 Then Return 0
+    Next i
+    ' DIM disinda kalan lambda (arguman, atama, RETURN): bu asamada yok
+    Dim stray As Integer = -1
+    For i As Integer = 0 To originalCount - 1
+        If UCase(ps.ast.nodes(i).kind) = "LAMBDA_EXPR" AndAlso ps.ast.nodes(i).right <> -1 Then stray = i: Exit For
+    Next i
+    If stray >= 0 Then
+        errText = "UXB_LAMBDA_ESCAPE: a lambda can only initialise its own DIM variable in this stage, DIM f = FUNCTION(...) AS T ==> ... (S-843)"
+        Return 0
+    End If
+    Return 1
+End Function
+#endif

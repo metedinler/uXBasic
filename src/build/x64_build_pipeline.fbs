@@ -752,12 +752,19 @@ Private Function X64BuildEmitArtifactsCore(ByRef ps As ParseState, ByRef sourceP
     End If
 
     Dim rspText As String
-    rspText = X64BuildRspQuotePath(outDir & "\obj\program.obj") & Chr(13) & Chr(10)
+    ' S-633: the toolchain is invoked from the artifact directory.  Keep the
+    ' primary object paths relative so NASM/ld never have to decode a Turkish
+    ' --out-root component through their legacy command-line code page.
+    ' The linker script is executed after pushd to outDir.  Keep artifacts
+    ' relative to that directory; X64BuildRspQuotePath intentionally resolves
+    ' relative input against CurDir for external libraries, which is wrong for
+    ' the freshly emitted obj files when --out-root is used.
+    rspText = Chr(34) & X64BuildSlashify("obj\program.obj") & Chr(34) & Chr(13) & Chr(10)
     If FileExistsPath(outDir & "\interop\ffi_resolver.c") <> 0 Then
-        rspText &= X64BuildRspQuotePath(outDir & "\obj\ffi_resolver.obj") & Chr(13) & Chr(10)
+        rspText &= Chr(34) & X64BuildSlashify("obj\ffi_resolver.obj") & Chr(34) & Chr(13) & Chr(10)
     End If
     If needsStandaloneFfiStubs <> 0 Then
-        rspText &= X64BuildRspQuotePath(outDir & "\obj\ffi_call_x64_stubs.obj") & Chr(13) & Chr(10)
+        rspText &= Chr(34) & X64BuildSlashify("obj\ffi_call_x64_stubs.obj") & Chr(34) & Chr(13) & Chr(10)
     End If
 
     Dim importRspPath As String
@@ -816,31 +823,31 @@ Private Function X64BuildEmitArtifactsCore(ByRef ps As ParseState, ByRef sourceP
     Dim buildBat As String
     buildBat = "@echo off" & Chr(13) & Chr(10)
     buildBat &= "setlocal EnableExtensions" & Chr(13) & Chr(10)
-    buildBat &= "pushd ""%~dp0\..\..""" & Chr(13) & Chr(10)
+    buildBat &= "pushd ""%~dp0""" & Chr(13) & Chr(10)
     buildBat &= "if errorlevel 1 exit /b 1" & Chr(13) & Chr(10)
     buildBat &= "call ""%~dp0interop\toolchain.env.bat""" & Chr(13) & Chr(10)
     buildBat &= "if errorlevel 1 exit /b 1" & Chr(13) & Chr(10)
-    buildBat &= "if not exist ""%~dp0obj"" mkdir ""%~dp0obj""" & Chr(13) & Chr(10)
-    buildBat &= Chr(34) & "%UXB_ASM_CMD%" & Chr(34) & " -f win64 ""%~dp0program.asm"" -o ""%~dp0obj\program.obj""" & Chr(13) & Chr(10)
+    buildBat &= "if not exist ""obj"" mkdir ""obj""" & Chr(13) & Chr(10)
+    buildBat &= Chr(34) & "%UXB_ASM_CMD%" & Chr(34) & " -f win64 ""program.asm"" -o ""obj\program.obj""" & Chr(13) & Chr(10)
     buildBat &= "if errorlevel 1 (" & Chr(13) & Chr(10)
     buildBat &= "  popd" & Chr(13) & Chr(10)
     buildBat &= "  exit /b 1" & Chr(13) & Chr(10)
     buildBat &= ")" & Chr(13) & Chr(10)
-    buildBat &= "if exist ""%~dp0interop\ffi_resolver.c"" (" & Chr(13) & Chr(10)
-    buildBat &= "  ""%UXB_CC_CMD%"" -c ""%~dp0interop\ffi_resolver.c"" -o ""%~dp0obj\ffi_resolver.obj""" & Chr(13) & Chr(10)
+    buildBat &= "if exist ""interop\ffi_resolver.c"" (" & Chr(13) & Chr(10)
+    buildBat &= "  ""%UXB_CC_CMD%"" -c ""interop\ffi_resolver.c"" -o ""obj\ffi_resolver.obj""" & Chr(13) & Chr(10)
     buildBat &= "  if errorlevel 1 (" & Chr(13) & Chr(10)
     buildBat &= "    popd" & Chr(13) & Chr(10)
     buildBat &= "    exit /b 1" & Chr(13) & Chr(10)
     buildBat &= "  )" & Chr(13) & Chr(10)
     buildBat &= ")" & Chr(13) & Chr(10)
     If needsStandaloneFfiStubs <> 0 Then
-        buildBat &= """%UXB_ASM_CMD%"" -f win64 ""%~dp0interop\ffi_call_x64_stubs.asm"" -o ""%~dp0obj\ffi_call_x64_stubs.obj""" & Chr(13) & Chr(10)
+        buildBat &= """%UXB_ASM_CMD%"" -f win64 ""interop\ffi_call_x64_stubs.asm"" -o ""obj\ffi_call_x64_stubs.obj""" & Chr(13) & Chr(10)
         buildBat &= "if errorlevel 1 (" & Chr(13) & Chr(10)
         buildBat &= "  popd" & Chr(13) & Chr(10)
         buildBat &= "  exit /b 1" & Chr(13) & Chr(10)
         buildBat &= ")" & Chr(13) & Chr(10)
     Else
-        buildBat &= "if exist ""%~dp0obj\ffi_call_x64_stubs.obj"" del /Q ""%~dp0obj\ffi_call_x64_stubs.obj""" & Chr(13) & Chr(10)
+        buildBat &= "if exist ""obj\ffi_call_x64_stubs.obj"" del /Q ""obj\ffi_call_x64_stubs.obj""" & Chr(13) & Chr(10)
     End If
     buildBat &= "if exist ""%~dp0interop\build_import.bat"" (" & Chr(13) & Chr(10)
     buildBat &= "  call ""%~dp0interop\build_import.bat""" & Chr(13) & Chr(10)
@@ -857,11 +864,11 @@ Private Function X64BuildEmitArtifactsCore(ByRef ps As ParseState, ByRef sourceP
     Dim linkBat As String
     linkBat = "@echo off" & Chr(13) & Chr(10)
     linkBat &= "setlocal EnableExtensions" & Chr(13) & Chr(10)
-    linkBat &= "pushd ""%~dp0\..\..""" & Chr(13) & Chr(10)
+    linkBat &= "pushd ""%~dp0""" & Chr(13) & Chr(10)
     linkBat &= "if errorlevel 1 exit /b 1" & Chr(13) & Chr(10)
     linkBat &= "call ""%~dp0interop\toolchain.env.bat""" & Chr(13) & Chr(10)
     linkBat &= "if errorlevel 1 exit /b 1" & Chr(13) & Chr(10)
-    linkBat &= Chr(34) & "%UXB_LINK_CMD%" & Chr(34) & " @""%~dp0program_link_args.rsp"" -o ""%~dp0" & exeFileName & """" & Chr(13) & Chr(10)
+    linkBat &= Chr(34) & "%UXB_LINK_CMD%" & Chr(34) & " @""program_link_args.rsp"" -o """ & exeFileName & """" & Chr(13) & Chr(10)
     linkBat &= "if errorlevel 1 (" & Chr(13) & Chr(10)
     linkBat &= "  popd" & Chr(13) & Chr(10)
     linkBat &= "  exit /b 1" & Chr(13) & Chr(10)

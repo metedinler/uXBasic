@@ -1396,6 +1396,30 @@ Function ParseProgram(ByRef ps As ParseState) As Integer
                 ps.lastError = bigUp & " kaldirildi; BIGI kullanin (S-808) [" & LTrim(Str(bigTok.lineNo)) & ":" & LTrim(Str(bigTok.colNo)) & "]"
                 Return 0
             End If
+            ' S-218 (2026-12-29): eski tip adlari (FreeBASIC/QBASIC) dile girmez; tip konumunda (AS'den sonra) acik ret.
+            ' Degisken adi olarak kullanilmalari serbesttir, bu yuzden yalniz AS ardindaki ad denetlenir.
+            If bigTi > 0 Then
+                Dim oldPrev As Token = TokenListAt(ps.lx.tokens, bigTi - 1)
+                If UCase(oldPrev.lexeme) = "AS" Then
+                    Dim oldNew As String = ""
+                    Select Case bigUp
+                    Case "LONG", "INTEGER": oldNew = "I32"
+                    Case "DOUBLE": oldNew = "F64"
+                    Case "SINGLE": oldNew = "F32"
+                    Case "SHORT": oldNew = "I16"
+                    Case "BYTE": oldNew = "I8"
+                    Case "UBYTE": oldNew = "U8"
+                    Case "USHORT": oldNew = "U16"
+                    Case "ULONG", "UINTEGER": oldNew = "U32"
+                    Case "LONGINT": oldNew = "I64"
+                    Case "ULONGINT": oldNew = "U64"
+                    End Select
+                    If oldNew <> "" Then
+                        ps.lastError = "UXB_OLD_TYPE_NAME: " & bigUp & " eski tip adi; " & oldNew & " kullanin (S-218) [" & LTrim(Str(bigTok.lineNo)) & ":" & LTrim(Str(bigTok.colNo)) & "]"
+                        Return 0
+                    End If
+                End If
+            End If
         End If
     Next bigTi
 

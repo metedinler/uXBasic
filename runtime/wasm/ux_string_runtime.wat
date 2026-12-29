@@ -104,13 +104,9 @@
     (if (i32.eq (local.get $id) (i32.const 1)) (then (return (call $__uxb_str_concat (local.get $a) (local.get $b)))))
     (if (i32.eq (local.get $id) (i32.const 2)) (then (return (call $__uxb_str_compare (local.get $a) (local.get $b)))))
     (if (i32.eq (local.get $id) (i32.const 3)) (then (return (call $__uxb_str_len (local.get $a)))))
-    (if (i32.eq (local.get $id) (i32.const 4)) (then
-      (if (i32.eqz (call $__uxb_str_len (local.get $a))) (then (return (i32.const 0))))
-      (return (i32.load8_u (call $__uxb_str_ptr (local.get $a))))))
-    (if (i32.eq (local.get $id) (i32.const 5)) (then
-      (local.set $r (call $__uxb_str_alloc (i32.const 1)))
-      (i32.store8 (call $__uxb_str_ptr (local.get $r)) (local.get $a))
-      (return (local.get $r))))
+    ;; S-841: ASC (4) ve CHR (5) host'a duser (uxb_string_op): ilk kod noktasi / kod noktasinin UTF-8 baytlari, bos ASC ve
+    ;; gecersiz CHR acik hata; tek gercekleme ux_value_runtime.js icinde (eskiden burada ilk bayt / tek bayt uretiliyordu).
+
     (if (i32.eq (local.get $id) (i32.const 6)) (then
       (return (call $__uxb_str_slice_bytes (local.get $a) (i32.const 0) (local.get $b)))))
     (if (i32.eq (local.get $id) (i32.const 7)) (then

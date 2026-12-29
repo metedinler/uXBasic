@@ -37,6 +37,8 @@ Type UXBDiagnosticList
     strictMode As Integer
 End Type
 
+Declare Function UXBDiagnosticListToJson(ByRef list As UXBDiagnosticList, ByRef jsonOut As String) As Integer
+
 Function UXBDiagnosticSeverityName(ByVal sev As Integer) As String
     Select Case sev
     Case UXB_DIAG_INFO
@@ -126,6 +128,19 @@ Sub UXBDiagnosticEmitTerminal45(ByRef d As UXBDiagnostic)
     UXBErrorEmitStructured45 UXBDiagnosticSeverityName(d.severity), codeUse, d.layer, d.phase, messageEn, messageTr, d.sourceFile, d.lineNo, d.colNo, d.length, "", 1
 End Sub
 
+' S-457: terminal JSON is one document per compiler invocation, not a stream
+' of adjacent JSON objects. Keep the same diagnostics.v1 envelope used by the
+' file output so CLI consumers have one stable schema.
+Sub UXBDiagnosticEmitTerminalList45(ByRef list As UXBDiagnosticList)
+    Dim i As Integer
+    For i = 0 To list.count - 1
+        UXBErrorNormalizeDiagnostic45 list.items(i).code, list.items(i).messageEn, list.items(i).messageTr
+    Next i
+    Dim jsonText As String
+    UXBDiagnosticListToJson list, jsonText
+    UXBDiagTerminalLine jsonText
+End Sub
+
 Function UXBDiagnosticPushBilingual(ByRef list As UXBDiagnosticList, ByRef codeText As String, ByVal sev As Integer, ByRef layerText As String, ByRef phaseText As String, ByRef msgEn As String, ByRef msgTr As String, ByRef sourceLoc As SourceLocation, ByRef relatedSurfaceText As String = "", ByRef hintEn As String = "", ByRef hintTr As String = "") As Integer
     For existing As Integer = 0 To list.count - 1
         With list.items(existing)
@@ -199,6 +214,7 @@ Sub UXBDiagnosticToJsonObject(ByRef b As UXBJsonBuilder, ByRef d As UXBDiagnosti
     UXBJsonFieldInt b, "occurrences", d.occurrences
     UXBJsonFieldString b, "message_tr", d.messageTr
     UXBJsonFieldString b, "message_en", d.messageEn
+    UXBJsonFieldString b, "message", IIf(UXBErrorLanguage45() = "tr", d.messageTr, d.messageEn)
     UXBJsonBeginObjectField b, "source"
     UXBJsonFieldString b, "file", d.sourceFile
     UXBJsonFieldInt b, "line", d.lineNo

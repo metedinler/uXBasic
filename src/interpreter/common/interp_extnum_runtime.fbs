@@ -158,11 +158,14 @@ Function UXBInterpExtNumApplyDeclared(ByRef v As UXBInterpValue, ByRef declaredT
     If InStr(declaredType, "BIG") = 0 AndAlso InStr(declaredType, "big") = 0 AndAlso InStr(declaredType, "Big") = 0 Then Return v
     Dim t As String = UCase(Trim(declaredType))
     If Left(t, 5) = "TYPE_" Then t = Mid(t, 6)
-    If t <> "BIGINT" AndAlso t <> "BIGI" AndAlso t <> "BIGINTEGER" Then Return v
+    ' S-416 (2026-12-29): BIGF / BIGD / BALL get the same widening as BIGI; before this a machine number stored into them
+    ' kept a stale tag and PRINT showed an empty line on the MIR interpreter.
+    Dim bigKind As String = UXBInterpExtNormalizeKind(t)
+    If bigKind <> "BIGI" AndAlso bigKind <> "BIGF" AndAlso bigKind <> "BIGD" AndAlso bigKind <> "BALL" Then Return v
     If UXBInterpExtNumIsValue(v) <> 0 OrElse UXBInterpIsMachineNumeric(v) = 0 Then Return v
     handled = 1
     Dim bigErr As String
-    Return UXBInterpExtNumCreate("BIGI", UXBInterpValueToString(v), 0, bigErr)
+    Return UXBInterpExtNumCreate(bigKind, UXBInterpValueToString(v), 0, bigErr)
 End Function
 
 Private Function UXBInterpExtNumCoerce(ByRef sourceValue As UXBInterpValue, ByRef peerValue As UXBInterpValue, ByRef errText As String) As UXBInterpValue

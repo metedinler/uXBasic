@@ -100,7 +100,7 @@ Meta kayıt defteri olmasa da derleyicinin iç bilgisine **bugün** şu yollarla
 | Tip çıkarımı | `--type-infer-report-csv-out` | CSV: `name,return_type,arg_policy,target_policy,source`; yerleşik işlevlerin tip tablosu | ✔ (Ek B'nin kaynağı) |
 | Tanılar | `--diag-format json` | `code`, `severity`, `layer`, `message`, `source` (dosya, satır, sütun), `details`. **Art arda JSON nesneleri**, tek belge değil (✖ G-CLI-18); kod ve katman ileti sözcüklerinden tahmin edilir (✖ G-HATA-10) | ◐ |
 | Çalışma zamanı yol matrisi | `--runtime-route-matrix-json-out` | Gerçek bir matris: 76 çalışma zamanı hizmeti × `x64_status`, `js_status`, `wasm_status`, `browser_status`, `gate_status` | ✔ |
-| Arka uç sonucu | `--backend-matrix-json-out`, `--backend-report-json-out` | **Tek çalıştırmanın** sonucu: `target`, `status`, `code`, `emitted_path`, `error`. Yüzey × hedef matrisi **değildir** (✖ G-CLI-17) | ◐ |
+| Arka uç sonucu | `--backend-matrix-json-out`, `--backend-report-json-out` | **Tek çalıştırmanın** sonucu: `schema=uxb.backend_result.v1`, `target`, `status`, `code`, `emitted_path`, `error`. İki seçenek ayrı yollar verildiğinde iki dosya da yazılır; yüzey × hedef matrisi **değildir** (✖ G-CLI-17) | ✔ |
 | AST sözleşme çizelgesi | `--ast-contract-matrix-out` | CSV (JSON değil): düğüm, model, durum, tanı | ✔ |
 | Tarayıcı manifesti | `--manifest-out` (`--emit-browser` ile) | `html`, `js`, `wat`, `wasm`, iç içe bölümler (`bundle`, `entries`, `files`, `exports`, `api`, `routes`, `capabilities`, `security`, `sandbox`, `hostImports`, `features`, `tests`, `docs`, `meta`), `preprocess_blocks`, `preprocess_assets` (`status`, `final`, `bytes`, `hash` ile). `--emit-browser` olmadan dosya **yazılmaz**, uyarı da çıkmaz (✖ G-CLI-16) | ◐ |
 

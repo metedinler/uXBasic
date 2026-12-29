@@ -79,9 +79,29 @@ Function MIRX64EmitLoadTripleToRaxR10R11(ByRef cg As MIRX64Context, ByRef aText 
     Return 1
 End Function
 
+' S-439/S-301: integer division by zero is a run-time error with the shared text, as on MIR/JS/WASM (the old shared
+' divzero label returned 2 from the routine: a silent wrong value, rc 2 in MAIN). Inside TRY it is caught.
+Sub MIRX64EmitDivZeroGuard(ByRef cg As MIRX64Context)
+    Dim okLabel As String = MIRX64NextLabel(cg, "div_ok")
+    Dim litLabel As String
+    MIRX64Emit cg, "    test r10, r10"
+    MIRX64Emit cg, "    jnz " & okLabel
+    If MIRX64EnsureStringLiteralLabel(cg, Chr(34) & "uXBasic runtime error: division by zero" & Chr(34), litLabel) <> 0 Then
+        ' Keep this early allocator include independent from the later runtime
+        ' helper include; the extern emitter is already available here.
+        MIRX64EmitExtern cg, "extern __uxb_rt_runtime_error_exit"
+        MIRX64Emit cg, "    lea rcx, [rel " & litLabel & "]"
+        MIRX64Emit cg, "    sub rsp, 32"
+        MIRX64Emit cg, "    call __uxb_rt_runtime_error_exit"
+        MIRX64Emit cg, "    add rsp, 32"
+        MIRX64EmitTrapResume cg
+    End If
+    MIRX64Emit cg, "    jmp " & MIRX64CurrentDivZeroLabel(cg)
+    MIRX64Emit cg, okLabel & ":"
+End Sub
+
 Function MIRX64EmitSafeIDivRaxByR10(ByRef cg As MIRX64Context) As Integer
-    MIRX64Emit cg, "    cmp r10, 0"
-    MIRX64Emit cg, "    je " & MIRX64CurrentDivZeroLabel(cg)
+    MIRX64EmitDivZeroGuard cg
     MIRX64Emit cg, "    cqo"
     MIRX64Emit cg, "    idiv r10"
     Return 1
@@ -89,8 +109,7 @@ End Function
 
 ' S-077: unsigned 64-bit rax \ r10 (quotient in rax, remainder in rdx).
 Function MIRX64EmitSafeUDivRaxByR10(ByRef cg As MIRX64Context) As Integer
-    MIRX64Emit cg, "    cmp r10, 0"
-    MIRX64Emit cg, "    je " & MIRX64CurrentDivZeroLabel(cg)
+    MIRX64EmitDivZeroGuard cg
     MIRX64Emit cg, "    xor edx, edx"
     MIRX64Emit cg, "    div r10"
     Return 1

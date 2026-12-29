@@ -2444,9 +2444,8 @@ Private Function MIRX64EmitFunction(ByRef fn As MIRFunction, ByVal fnIdx As Inte
         For declarationIndex As Integer = 0 To fn.blocks(declarationBlock).instructionCount - 1
             Dim declaration As MIRIRInstruction = fn.blocks(declarationBlock).instructions(declarationIndex)
             If MIRX64CanonicalEmitterOpcode(declaration.opcode) <> "DIM" Then Continue For
-            If declaration.operandCount < 6 OrElse declaration.operands(5) <> "LIVE_DESCRIPTOR" Then Continue For
-            Dim arraySlot As Integer
-            If MIRX64EnsureArraySlot(cg, declaration.operands(0), 0, 0, arraySlot, errText, ValInt(declaration.operands(3)), declaration.operands(4), 1) = 0 Then Return 0
+            ' S-203: every DIM (static, run-time bound, UNALLOCATED, LIVE_DESCRIPTOR) is declared here.
+            If MIRX64PredeclareDimArray(declaration, cg, errText) = 0 Then Return 0
         Next declarationIndex
     Next declarationBlock
 
@@ -2457,9 +2456,38 @@ Private Function MIRX64EmitFunction(ByRef fn As MIRFunction, ByVal fnIdx As Inte
 
         Dim ii As Integer
         For ii = 0 To fn.blocks(b).instructionCount - 1
+            cg.rtTrapResume = ""
+            If cg.rtTrap <> 0 AndAlso ii + 1 < fn.blocks(b).instructionCount Then
+                With fn.blocks(b).instructions(ii + 1)
+                    If UCase(Trim(.opcode)) = "LOAD_VAR" AndAlso .operandCount >= 1 AndAlso UCase(Trim(.operands(0))) = "__MIR_EXC_ACTIVE" Then cg.rtTrapResume = MIRX64NextLabel(cg, "rt_trap_resume")
+                End With
+            End If
+            If cg.rtTrap <> 0 AndAlso UCase(Trim(fn.blocks(b).instructions(ii).opcode)) = "STORE_VAR" AndAlso UCase(Trim(fn.blocks(b).instructions(ii).result)) = "__MIR_RT_TRAP" Then
+                MIRX64EmitRuntimeExtern cg, "__uxb_rt_rt_trap_on"
+                MIRX64Emit cg, "    sub rsp, 32"
+                MIRX64Emit cg, "    call __uxb_rt_rt_trap_on"
+                MIRX64Emit cg, "    add rsp, 32"
+            End If
+            If cg.rtTrapResume <> "" Then
+                MIRX64EmitRuntimeExtern cg, "__uxb_rt_rt_trap_arm"
+                ' armed value = ((line + 1) << 20) | column: the runtime fills e.Line/e.Col from it.
+                Dim rtArmValue As LongInt = ((CLngInt(fn.blocks(b).instructions(ii).srcLoc.lineNo) + 1) Shl 20) Or (CLngInt(fn.blocks(b).instructions(ii).srcLoc.colNo) And &HFFFFF)
+                MIRX64Emit cg, "    mov rcx, " & LTrim(Str(rtArmValue))
+                MIRX64Emit cg, "    sub rsp, 32"
+                MIRX64Emit cg, "    call __uxb_rt_rt_trap_arm"
+                MIRX64Emit cg, "    add rsp, 32"
+            End If
             If MIRX64EmitInstruction(fn.blocks(b).instructions(ii), cg, errText) = 0 Then
                 Return 0
             End If
+            If cg.rtTrapResume <> "" Then
+                MIRX64Emit cg, cg.rtTrapResume & ":"
+                MIRX64Emit cg, "    xor ecx, ecx"
+                MIRX64Emit cg, "    sub rsp, 32"
+                MIRX64Emit cg, "    call __uxb_rt_rt_trap_arm"
+                MIRX64Emit cg, "    add rsp, 32"
+            End If
+            cg.rtTrapResume = ""
         Next ii
     Next b
 
@@ -2654,6 +2682,17 @@ Function MIRX64EmitModule(ByRef m As MIRModule, ByRef outPath As String, ByRef e
     Dim cg As MIRX64Context
     MIRX64Init(cg)
     cg.modulePtr = @m
+    ' S-301: a program with TRY (mir_exc_pass.fbs stores __mir_rt_trap at MAIN entry) traps run-time errors.
+    cg.rtTrap = 0
+    cg.rtTrapResume = ""
+    For rtFi As Integer = 0 To m.functionCount - 1
+        If UCase(Trim(m.functions(rtFi).name)) <> "MAIN" Then Continue For
+        For rtBi As Integer = 0 To m.functions(rtFi).blockCount - 1
+            For rtIi As Integer = 0 To m.functions(rtFi).blocks(rtBi).instructionCount - 1
+                If UCase(Trim(m.functions(rtFi).blocks(rtBi).instructions(rtIi).opcode)) = "STORE_VAR" AndAlso UCase(Trim(m.functions(rtFi).blocks(rtBi).instructions(rtIi).result)) = "__MIR_RT_TRAP" Then cg.rtTrap = 1
+            Next rtIi
+        Next rtBi
+    Next rtFi
     MIRX64CollectSpawnLanes m
     MIRX64PrepareModuleGlobals cg
     If MIRX64EmitOopVTables(cg, m, errText) = 0 Then Return 0

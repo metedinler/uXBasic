@@ -35,6 +35,7 @@ Private Function UXBPreBlockTarget(ByRef beginHead As String) As String
     Case "MD_BEGIN": Return "MD"
     Case "TEMPLATE_BEGIN": Return "TEMPLATE"
     Case "GEN_BLOCK": Return "GEN"
+    Case "PATCH_BLOCK": Return "PATCH"
     Case Else: Return ""
     End Select
 End Function
@@ -52,6 +53,7 @@ Private Function UXBPreBlockEndHead(ByRef beginHead As String) As String
     Case "MD_BEGIN": Return "MD_END"
     Case "TEMPLATE_BEGIN": Return "TEMPLATE_END"
     Case "GEN_BLOCK": Return "GEN_END"
+    Case "PATCH_BLOCK": Return "PATCH_END"
     Case Else: Return ""
     End Select
 End Function
@@ -79,6 +81,7 @@ Private Function UXBPreDefaultSection(ByRef targetText As String) As String
     Case "JSON", "JSON_ARRAY": Return "RAW"
     Case "MD": Return "RAW"
     Case "TEMPLATE": Return "RAW"
+    Case "PATCH": Return "RAW"
     Case Else: Return "DEFAULT"
     End Select
 End Function
@@ -253,7 +256,8 @@ Private Function UXBPreScanTemplate(ByRef src As String, ByRef cursor As Integer
     Return 1
 End Function
 
-Function UXBPreTryScanKnownBlock(ByRef src As String, ByRef cursor As Integer, ByRef lineNo As Integer, ByRef head As String, ByRef restText As String, ByRef sourcePath As String, ByRef result As PreprocessResult, ByVal active As Integer = 1) As Integer
+Function UXBPreTryScanKnownBlock(ByRef src As String, ByRef cursor As Integer, ByRef lineNo As Integer, ByRef head As String, ByRef restText As String, ByRef sourcePath As String, ByRef result As PreprocessResult, ByRef generatedSourceOut As String, ByVal active As Integer = 1) As Integer
+    generatedSourceOut = ""
     Dim targetText As String
     targetText = UXBPreBlockTarget(head)
     If targetText = "" Then Return 0
@@ -267,7 +271,25 @@ Function UXBPreTryScanKnownBlock(ByRef src As String, ByRef cursor As Integer, B
     Dim sectionText As String
     Dim outFileRaw As String
     Dim sectionExplicit As Integer
-    UXBPreParseBlockArgs targetText, restText, sectionText, outFileRaw, sectionExplicit
+    Dim sourceMode As Integer = 0
+    Dim generatorName As String = ""
+    If targetText = "GEN" And UCase(Left(Trim(restText), 6)) = "SOURCE" Then
+        Dim sourceArgs As String = LTrim(Mid(Trim(restText), 7))
+        If sourceArgs <> "" Then
+            Dim sourceArgTail As String = ""
+            If UXBPreTakeArg(sourceArgs, generatorName, sourceArgTail) = 0 Or sourceArgTail <> "" Then
+                PreprocessResultAddDiagnostic result, "META_GEN_SOURCE_ARGUMENTS: %%GEN_BLOCK SOURCE accepts at most one generator name at " & sourcePath & ":" & LTrim(Str(lineNo))
+                Return -1
+            End If
+            generatorName = UXBPreStripQuotes(generatorName)
+        End If
+        sourceMode = 1
+        sectionText = "SOURCE"
+        outFileRaw = ""
+        sectionExplicit = 1
+    Else
+        UXBPreParseBlockArgs targetText, restText, sectionText, outFileRaw, sectionExplicit
+    End If
     ' %%SECTION name ... %%ENDSECTION: a block without an explicit section takes the current one.
     If active <> 0 And sectionExplicit = 0 Then
         Dim currentSection As String = PreprocessResultCurrentSection(result)
@@ -281,7 +303,8 @@ Function UXBPreTryScanKnownBlock(ByRef src As String, ByRef cursor As Integer, B
     End If
 
     Dim outFile As String
-    If active <> 0 Then
+    outFile = ""
+    If active <> 0 And sourceMode = 0 Then
         If UXBPreNormalizeBlockOutFile(targetText, outFileRaw, sourcePath, lineNo, result, outFile) = 0 Then Return -1
     End If
 
@@ -299,7 +322,13 @@ Function UXBPreTryScanKnownBlock(ByRef src As String, ByRef cursor As Integer, B
 
     If active = 0 Then Return 1
     PreprocessResultAddBlock result, targetText, sectionText, outFile, payload, sourcePath, startLine, endLine
-    PreprocessResultAddManifest result, "files." & LCase(targetText) & ".out", outFile
+    If sourceMode <> 0 Then
+        result.blocks(result.blockCount - 1).generatorName = generatorName
+        If generatorName <> "" Then PreprocessResultAddManifest result, "generators." & LCase(generatorName) & ".target", "SOURCE"
+        generatedSourceOut = payload
+    Else
+        PreprocessResultAddManifest result, "files." & LCase(targetText) & ".out", outFile
+    End If
     Return 1
 End Function
 

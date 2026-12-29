@@ -538,6 +538,75 @@ Private Function UXBWasmEmitTaskCall(ByRef module As MIRModule, ByRef ins As MIR
     Return ""
 End Function
 
+' S-301: run-time errors inside TRY. mir_exc_pass.fbs stores 1 in __mir_rt_trap at MAIN entry of a program with TRY
+' and puts its exception check after every instruction that can fail. WASM cannot catch a host exception or a
+' div_s trap inside the module, so: the bridge records a failing host call (op 69 switches it on), integer
+' division checks its divisor first (op 72), and the check calls $uxb_rt_trap_check, which copies a pending error
+' into the shared exception state (Kind RUNTIME, Code 1099, Message = the error text).
+Dim Shared gWasmRtTrap As Integer
+Dim Shared gWasmRtTrapInDiv As Integer
+
+Private Function UXBWasmModuleHasRtTrap(ByRef module As MIRModule) As Integer
+    Dim fi As Integer, bi As Integer, ii As Integer
+    For fi = 0 To module.functionCount - 1
+        If UCase(Trim(module.functions(fi).name)) <> "MAIN" Then Continue For
+        For bi = 0 To module.functions(fi).blockCount - 1
+            For ii = 0 To module.functions(fi).blocks(bi).instructionCount - 1
+                With module.functions(fi).blocks(bi).instructions(ii)
+                    If UCase(Trim(.opcode)) = "STORE_VAR" AndAlso UCase(Trim(.result)) = "__MIR_RT_TRAP" Then Return 1
+                End With
+            Next ii
+        Next bi
+    Next fi
+    Return 0
+End Function
+
+Private Function UXBWasmGlobalTypeOf(ByRef module As MIRModule, ByVal nameText As String) As String
+    Dim i As Integer
+    For i = 0 To module.globalVarCount - 1
+        If UCase(Trim(module.globalVars(i))) = UCase(nameText) Then Return UXBWasmCarrier(module.globalVarTypes(i))
+    Next i
+    Return ""
+End Function
+
+Private Function UXBWasmRtTrapSetNum(ByRef module As MIRModule, ByVal fieldIndex As Integer, ByVal valueWat As String) As String
+    Dim nm As String = UXBExcFieldMirName(fieldIndex)
+    Dim safe As String = UXBWasmSafeName(nm)
+    If InStr(gUxbWasmGlobalNames, "|" & safe & "|") = 0 Then Return ""
+    Dim t As String = UXBWasmGlobalTypeOf(module, nm)
+    If t = "" Then t = "i32"
+    Select Case t
+    Case "i64": valueWat = "(i64.extend_i32_s " & valueWat & ")"
+    Case "f64": valueWat = "(f64.convert_i32_s " & valueWat & ")"
+    Case "f32": valueWat = "(f32.convert_i32_s " & valueWat & ")"
+    End Select
+    Return "      (global.set $__G_" & safe & " " & valueWat & ")" & Chr(10)
+End Function
+
+Private Function UXBWasmRtTrapCheckWat(ByRef module As MIRModule) As String
+    Dim s As String
+    Dim kindLit As String = Trim(Mid(Trim(UXBWasmStringLiteral(Chr(34) & "RUNTIME" & Chr(34))), Len("i32.const ") + 1))
+    Dim typeLit As String = Trim(Mid(Trim(UXBWasmStringLiteral(Chr(34) & "STRING" & Chr(34))), Len("i32.const ") + 1))
+    s = "  (func $uxb_rt_trap_check (param $l i32) (param $c i32) (result i32) (local $m i32)" & Chr(10)
+    s &= "    (if (i32.ne (call $uxb_host_call4 (i32.const 70) (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 0)) (i32.const 0)) (then" & Chr(10)
+    s &= "      (local.set $m (call $uxb_host_call4 (i32.const 71) (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 0)))" & Chr(10)
+    s &= "      (global.set $__G___MIR_EXC_ACTIVE (i32.const 1))" & Chr(10)
+    s &= "      (global.set $__G___MIR_EXC_VALUE (local.get $m))" & Chr(10)
+    s &= UXBWasmRtTrapSetNum(module, UXB_EXC_FIELD_CODE, "(i32.const " & UXB_EXC_CODE_RUNTIME & ")")
+    s &= UXBWasmRtTrapSetNum(module, UXB_EXC_FIELD_LINE, "(local.get $l)")
+    s &= UXBWasmRtTrapSetNum(module, UXB_EXC_FIELD_COL, "(local.get $c)")
+    s &= UXBWasmRtTrapSetNum(module, UXB_EXC_FIELD_VALUE, "(i32.const 0)")
+    s &= UXBWasmRtTrapSetNum(module, UXB_EXC_FIELD_IS_STRING, "(i32.const 1)")
+    s &= UXBWasmRtTrapSetNum(module, UXB_EXC_FIELD_KIND, "(i32.const " & kindLit & ")")
+    s &= UXBWasmRtTrapSetNum(module, UXB_EXC_FIELD_MESSAGE, "(local.get $m)")
+    s &= UXBWasmRtTrapSetNum(module, UXB_EXC_FIELD_ROUTINE, "(i32.const 0)")
+    s &= UXBWasmRtTrapSetNum(module, UXB_EXC_FIELD_VALUE_TYPE, "(i32.const " & typeLit & ")")
+    s &= UXBWasmRtTrapSetNum(module, UXB_EXC_FIELD_VALUE_TEXT, "(local.get $m)")
+    s &= "    ))" & Chr(10)
+    s &= "    (global.get $__G___MIR_EXC_ACTIVE))" & Chr(10)
+    Return s
+End Function
+
 Private Function UXBWasmEmitOneInstruction(ByRef module As MIRModule, ByRef ins As MIRIRInstruction, ByVal nextBlockId As Integer, ByRef errText As String) As String
     Dim op As String
     Dim outText As String
@@ -573,6 +642,35 @@ Private Function UXBWasmEmitOneInstruction(ByRef module As MIRModule, ByRef ins 
     End If
     ' S-828: TASK_* always go to the task emitter (the typed path would treat an I64 argument as a number service).
     If (op = "CALL" Or op = "HOST_IMPORT") AndAlso ins.operandCount >= 1 AndAlso Left(UCase(Trim(ins.operands(0))), 5) = "TASK_" Then Return outText & UXBWasmEmitTaskCall(module, ins, UCase(Trim(ins.operands(0))), errText)
+    If gWasmRtTrap <> 0 Then
+        Dim trapRaw As String = UCase(Trim(ins.opcode))
+        If trapRaw = "STORE_VAR" AndAlso UCase(Trim(ins.result)) = "__MIR_RT_TRAP" Then
+            outText &= "      (drop (call $uxb_host_call4 (i32.const 69) (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 0)))" & Chr(10)
+            Return outText
+        End If
+        If trapRaw = "LOAD_VAR" AndAlso ins.operandCount >= 1 AndAlso UCase(Trim(ins.operands(0))) = "__MIR_EXC_ACTIVE" AndAlso Trim(ins.result) <> "" Then
+            outText &= "      (call $uxb_rt_trap_check (i32.const " & ins.srcLoc.lineNo & ") (i32.const " & ins.srcLoc.colNo & "))" & Chr(10)
+            outText &= UXBWasmConvert("I32", ins.resultType) & UXBWasmEmitVarSet(ins.result)
+            Return outText
+        End If
+    End If
+    ' S-439: integer division by zero checks its divisor first on every WASM program (op 72): inside TRY it becomes the
+    ' exception, otherwise the run-time error "division by zero" as on JS (before: the engine's own div_s trap text).
+    Dim divRaw As String = UCase(Trim(ins.opcode))
+    Dim divResType As String = UCase(Trim(ins.resultType))
+    If gWasmRtTrapInDiv = 0 AndAlso ins.operandCount >= 2 AndAlso (divRaw = "IDIV" Or divRaw = "MOD" Or divRaw = "MIR_IDIV" Or divRaw = "MIR_MOD") AndAlso _
+       (divResType = "I8" Or divResType = "U8" Or divResType = "I16" Or divResType = "U16" Or divResType = "I32" Or divResType = "U32" Or divResType = "I64" Or divResType = "U64") Then
+            Dim divText As String
+        gWasmRtTrapInDiv = 1
+        divText = UXBWasmEmitOneInstruction(module, ins, nextBlockId, errText)
+        gWasmRtTrapInDiv = 0
+        If errText <> "" Then Return ""
+        outText &= UXBWasmTypedValue(ins.operands(1), "I64")
+        outText &= "      i64.eqz" & Chr(10) & "      if" & Chr(10)
+        outText &= "      (drop (call $uxb_host_call4 (i32.const 72) (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 0)))" & Chr(10)
+        outText &= "      else" & Chr(10) & divText & "      end" & Chr(10)
+        Return outText
+    End If
     Dim typedIns As MIRIRInstruction = ins
     If op = "CALL" Then typedIns.opcode = "CALL"
     Dim typedHandled As Integer
@@ -1487,6 +1585,52 @@ Private Function UXBWasmExtendedFloatRefusal(ByRef module As MIRModule) As Strin
     Return ""
 End Function
 
+' S-347: a "ux" host import is kept only when the module refers to its function name outside the import
+' line itself (call, return_call, ref.func ...). Before, every module carried all host imports, so even a
+' module using only print_i32 could not run under a host that does not provide host_call16 (uxwasmrt).
+' WAT names may contain punctuation; a reference ends at space, ")" or line end.
+Private Function UXBWasmNameReferenced(ByRef watText As String, ByRef nameText As String, ByVal skipStart As Integer, ByVal skipEnd As Integer) As Integer
+    Dim posValue As Integer = InStr(watText, nameText)
+    Do While posValue > 0
+        If posValue < skipStart Or posValue > skipEnd Then
+            Dim nextChar As String = Mid(watText, posValue + Len(nameText), 1)
+            If nextChar = "" Or nextChar = " " Or nextChar = ")" Or nextChar = Chr(10) Or nextChar = Chr(13) Or nextChar = Chr(9) Then Return 1
+        End If
+        posValue = InStr(posValue + 1, watText, nameText)
+    Loop
+    Return 0
+End Function
+
+Private Function UXBWasmPruneUnusedHostImports(ByRef watText As String) As String
+    Dim resultText As String = ""
+    Dim lineStart As Integer = 1
+    Dim textLen As Integer = Len(watText)
+    Dim importPrefix As String = "  (import " & Chr(34) & "ux" & Chr(34) & " "
+    Do While lineStart <= textLen
+        Dim lineEnd As Integer = InStr(lineStart, watText, Chr(10))
+        If lineEnd = 0 Then lineEnd = textLen
+        Dim lineText As String = Mid(watText, lineStart, lineEnd - lineStart + 1)
+        Dim keepLine As Integer = 1
+        If Left(lineText, Len(importPrefix)) = importPrefix Then
+            Dim funcAt As Integer = InStr(lineText, "(func $")
+            If funcAt > 0 Then
+                Dim nameStart As Integer = funcAt + 6
+                Dim nameEnd As Integer = nameStart
+                Do While nameEnd <= Len(lineText)
+                    Dim ch As String = Mid(lineText, nameEnd, 1)
+                    If ch = " " Or ch = ")" Or ch = Chr(10) Or ch = Chr(13) Then Exit Do
+                    nameEnd += 1
+                Loop
+                Dim fnName As String = Mid(lineText, nameStart, nameEnd - nameStart)
+                If UXBWasmNameReferenced(watText, fnName, lineStart, lineEnd) = 0 Then keepLine = 0
+            End If
+        End If
+        If keepLine <> 0 Then resultText &= lineText
+        lineStart = lineEnd + 1
+    Loop
+    Return resultText
+End Function
+
 Public Function UXBWasmEmitWatFromMIR(ByRef module As MIRModule, ByRef watPath As String, ByRef manifestPath As String, ByRef errText As String) As Integer
     Dim outText As String
     Dim i As Integer
@@ -1591,6 +1735,9 @@ Public Function UXBWasmEmitWatFromMIR(ByRef module As MIRModule, ByRef watPath A
         outText &= "  (global $__U_" & unionRootSafe & " i32 (i32.const " & Trim(Str(unionRootStart)) & "))" & Chr(10)
     Next unionRootIndex
 
+    gWasmRtTrap = UXBWasmModuleHasRtTrap(module)
+    gWasmRtTrapInDiv = 0
+    If gWasmRtTrap <> 0 Then outText &= UXBWasmRtTrapCheckWat(module)
     For i = 0 To module.functionCount - 1
         fnText = UXBWasmEmitFunction(module, module.functions(i), errText)
         If errText <> "" Then Return 0
@@ -1601,6 +1748,7 @@ Public Function UXBWasmEmitWatFromMIR(ByRef module As MIRModule, ByRef watPath A
     If gUxbWasmNeedIpow64 <> 0 Then outText &= UXBWasmIpow64Wat()
     If gUxbWasmNeedShift <> 0 Then outText &= UXBWasmShiftWat("i32", 31) & UXBWasmShiftWat("i64", 63)
     outText &= gWasmStringData & ")" & Chr(10)
+    outText = UXBWasmPruneUnusedHostImports(outText)
     ' Literal pages precede memory.grow (GOSUB); never overlap VIRTUAL or UNION.
     Dim memoryPages As Integer = (gWasmStringCursor + 65535) \ 65536
     Dim memoryAt As Integer = InStr(outText, "(memory $memory 20)")

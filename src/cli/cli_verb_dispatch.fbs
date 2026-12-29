@@ -59,6 +59,9 @@ Private Sub UXBCliParseCommonOptions(ByRef s As UXBCliState)
     If UXBCliValidateOutputOptionAdim41("--emit-js", s.route.emitJsOut, contractErr) = 0 Then UXBCliSetError s, "CLI_OUTPUT_CONTRACT", contractErr
     If UXBCliValidateOutputOptionAdim41("--emit-wat", s.route.emitWatOut, contractErr) = 0 Then UXBCliSetError s, "CLI_OUTPUT_CONTRACT", contractErr
     If UXBCliValidateOutputOptionAdim41("--emit-wasm", s.route.emitWasmOut, contractErr) = 0 Then UXBCliSetError s, "CLI_OUTPUT_CONTRACT", contractErr
+    If UXBCliArgListHasKey(s.expandedArgs, "--emit-wasm") <> 0 And Trim(s.route.emitWasmOut) = "" Then
+        UXBCliSetError s, "CLI_WASM_OUT_REQUIRED", "--emit-wasm requires --wasm-out <dosya.wasm>"
+    End If
 
     ' R2: --stop-after ve --dump degerleri CLI kapisinda denetlenir (gecersiz deger sessizce yok sayilmaz).
     If s.route.stopAfter <> "" Then
@@ -228,6 +231,21 @@ Function UXBCliBuildCompatibilityAliases(ByRef s As UXBCliState) As Integer
     ' Fiilsiz kullanim: yalniz calistirma secenekleriyle `run`.
     If v = "" Then
         If UXBCliR2VerblessShouldRun(s) <> 0 Then v = "run": s.route.verb = "run"
+    End If
+
+    ' S-462: program-output/final-screen artifacts require a real runtime run.
+    ' Analysis and code-generation verbs must not silently create an empty
+    ' "program output" file that implies execution happened.
+    Dim programArtifactRequested As Integer = IIf(UXBCliArgListHasKey(s.expandedArgs, "--program-output-out") <> 0 Or _
+        UXBCliArgListHasKey(s.expandedArgs, "--program-output-json-out") <> 0 Or _
+        UXBCliArgListHasKey(s.expandedArgs, "--final-screen-json-out") <> 0, 1, 0)
+    If programArtifactRequested <> 0 Then
+        Dim hasRuntimeRoute As Integer = 0
+        If (v = "run" Or v = "int" Or v = "cmp") And s.route.stopAfter = "" Then hasRuntimeRoute = 1
+        If (v = "bld" Or v = "jsw") And UXBCliArgListHasKey(s.expandedArgs, "--run") <> 0 Then hasRuntimeRoute = 1
+        If hasRuntimeRoute = 0 Then
+            Return UXBCliSetError(s, "CLI_PROGRAM_OUTPUT_REQUIRES_RUN", "program-output/final-screen artefaktlari programi calistiran bir rota ister (run|int|cmp veya bld/jsw --run); secilen fiil programi calistirmadi")
+        End If
     End If
 
     Dim outV As String = ""

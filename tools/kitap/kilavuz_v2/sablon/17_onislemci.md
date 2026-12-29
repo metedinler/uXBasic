@@ -57,6 +57,34 @@ kapsam ve sonuçları `reports/mir_pp_20261020/SONUC.md` içindedir; eski197 kit
 **Hedef:** REM META aynı PP işleyicisini kullanacak. Bu bağlantı henüz yoktur;
 AST/MIR sorgu/patch/bootstrap ileri hedeflerdir, çalışan komut olarak sunulmaz.
 
+**Güncel durum:** `PATCH_BLOCK` ailesinin kontrollü artifact yolu uygulanmıştır.
+`DATA_*` ailesi manifest/asset sözleşmesi olarak uygulanmıştır; `USE`, `POST`,
+`TEMPLATE_FILE`, `TEMPLATE_PARAM` ve `TEMPLATE_APPLY` de uygulanmıştır.
+Runtime veri sorgu/dönüşüm özellikleri ayrı kapsamdır. Uygulanmamış komutlar çalışan özellik gibi
+sunulmaz.
+
+### 17.3.1 Kontrollü artifact yamaları (S-406 alt işi)
+
+Browser artifact üretirken paket kökü altında bulunan bir dosya, shell komutu
+çalıştırmadan yama alabilir:
+
+```basic
+%%PATCH_BLOCK "index.html"
+%%PATCH_FILE "index.html"
+%%PATCH_REPLACE "eski metin" "yeni metin"
+%%PATCH_PREPEND "başlangıç"
+%%PATCH_APPEND "son"
+%%PATCH_END
+```
+
+`PATCH_FILE` sonraki işlemler için hedefi değiştirir. `PATCH_REPLACE` tüm
+eşleşmeleri değiştirir; `PREPEND` ve `APPEND` metni dosyanın başına/sonuna
+ekler. Mutlak yollar, `..` ve sürücü yolu reddedilir. Tüm işlemler bellekte
+başarılı ayrıştırıldıktan sonra yazılır; eksik hedef veya bilinmeyen işlem
+derlemeyi `PREPROCESSOR_PATCH_*` tanısıyla durdurur. Kabul kanıtı:
+`tests/kv_codex/s406_patch_block.uxb` (MIR/x64/JS/WASM pozitif) ve
+`s406_patch_block_negative.uxb` (dört motor güvenli yol reddi).
+
 ## 17.4 Tanımlar ve makrolar
 
 Makro, bir adı başka bir metinle **yer değiştirme** işlemidir. Önişlemcinin en temel aracıdır.
