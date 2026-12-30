@@ -1,0 +1,1176 @@
+#ifndef UXB_SEMANTIC_GENERATOR_FBS
+#define UXB_SEMANTIC_GENERATOR_FBS
+
+' ===========================================================================
+' S-791 / R2 D30 satir 611-623: uretec islevleri.
+'
+'   FUNCTION F(n AS I32) AS STREAM OF I32      DIM s AS STREAM OF I32 = F(5)
+'       FOR i AS I32 = 1 TO n                  DO EACH x IN s
+'           YIELD i                                PRINT x
+'       NEXT                                   LOOP
+'   END FUNCTION
+'
+' Indirgeme (motorlardan once, kaynak duzeyinde; motorlar yeni bir sey ogrenmez):
+'   * Her oge tipi T icin bir kez taban sinif  CLASS UXBSTREAM_<T> IMPLEMENTS IIterator
+'     (VIRTUAL NEXT() AS BOOLEAN -> FALSE, CURRENT() AS T, bos CLOSE()). `STREAM OF T` tipi bu sinifa doner.
+'   * Her uretec icin  CLASS UXBGEN_<k> EXTENDS UXBSTREAM_<T>: parametreler ve govde yerelleri alan olur,
+'     OVERRIDE NEXT() bir durum makinesidir: YIELD e -> uxbgcur = e / uxbgst = r / RETURN TRUE / uxbgr<r>:
+'     YIELD iceren FOR / DO / WHILE / IF etiket + GOTO bicimine acilir; YIELD icermeyen deyimler oldugu gibi tasinir.
+'   * F'nin govdesi: nesne kurulur, argumanlar alanlara BIR KEZ kopyalanir, nesne dondurulur. Govde ilk NEXT'te baslar.
+' Kurallar (D30:623): YIELD yalniz `AS STREAM OF T` islevinde; sonucsuz RETURN ureteci bitirir; degerli RETURN yasak;
+' hata ureteci sonlandirir (NEXT icinden yayilir). DO EACH tuketimi semantic_iter_protocol.fbs'dedir (Mete D6: akis
+' FOR EACH ile gezilmez, UXB_STREAM_FOR_EACH_UNBOUNDED). Tek tuketim: ikinci tuketici UXB_STREAM_CONSUMED (UXBCLAIM).
+' YIELD iceren SELECT CASE: secim bir kez, gercek SELECT ile dal numarasina; dallar etiketlere acilir.
+' YIELD iceren FOR EACH (sonlu kap): kaynak once LIST'e kopyalanir (FOR EACH zaten anlik kopya okur); DO EACH: LIST canli,
+'   akis/IIterator kaynagi NEXT/CURRENT ile, sonunda CLOSE.
+' YIELD iceren TRY: govde etiketler arasi parcalara bolunur, her parca kendi TRY'si icinde; yakalanan hata ic TRY'de yeniden
+'   firlatilir (RETHROW) ve kullanicinin CATCH/FINALLY parcalarinin klonlari isler. Bolgeden atlayan EXIT/RETURN once FINALLY'yi
+'   kosar; askidayken Close (CLOSE metodu) acik bolgelerin FINALLY'sini icten disa kosar.
+' Yerel dizi alana doner (sinirlar alanda sabit olmali); kayit yereli alana doner; dongu icindeki DIM her geciste sifirlar.
+' Acik kurallar: CATCH/FINALLY icinde YIELD, FINALLY'den disari atlama, LOCK icinde YIELD (kilit askida tutulamaz).
+' ===========================================================================
+
+Dim Shared gSemGenSeq As Integer
+Dim Shared gSemGenSeqTag As String
+Dim Shared gSemGenLbl As Integer
+Dim Shared gSemGenStmt() As Integer
+Dim Shared gSemGenStmtCount As Integer
+Dim Shared gSemGenResume As Integer
+' alanlar: ad + tip dugumu (TYPE_REF, klonlanir) + tip metni
+Dim Shared gSemGenFieldName() As String
+Dim Shared gSemGenFieldType() As String
+Dim Shared gSemGenFieldRef() As Integer
+Dim Shared gSemGenFieldCount As Integer
+' duzlestirilmis dongu baglamlari (EXIT/CONTINUE hedefi)
+Dim Shared gSemGenCtxKind(63) As String
+Dim Shared gSemGenCtxCont(63) As String
+Dim Shared gSemGenCtxEnd(63) As String
+Dim Shared gSemGenCtxTop As Integer
+Dim Shared gSemGenBases() As String
+Dim Shared gSemGenBaseCount As Integer
+Dim Shared gSemGenFieldBounds() As Integer
+' NEXT icindeki gizli yereller (tipi asilamadan sonra konur)
+Dim Shared gSemGenLocName(63) As String
+Dim Shared gSemGenLocType(63) As String
+Dim Shared gSemGenLocRef(63) As Integer
+Dim Shared gSemGenLocCount As Integer
+' YIELD iceren TRY bolgeleri: acik bolge yigini + uretec basina kayit
+Dim Shared gSemGenTryTop As Integer
+Dim Shared gSemGenTryStackId(31) As Integer
+Dim Shared gSemGenTryCtxBase(31) As Integer
+Dim Shared gSemGenTryTramp(31) As String
+Dim Shared gSemGenTryCnt As Integer
+Dim Shared gSemGenTryUser(63) As Integer
+Dim Shared gSemGenTryFin(63) As Integer
+Dim Shared gSemGenTryDepth(63) As Integer
+Dim Shared gSemGenTryFld(63) As String
+
+Private Function SemGenNl() As String
+    Return Chr(10)
+End Function
+
+Private Function SemGenNewLabel(ByRef prefix As String) As String
+    gSemGenLbl += 1
+    Return prefix & LTrim(Str(gSemGenLbl))
+End Function
+
+Private Function SemGenStmtPh(ByVal node As Integer) As String
+    If gSemGenStmtCount > UBound(gSemGenStmt) Then ReDim Preserve gSemGenStmt(gSemGenStmtCount * 2 + 8)
+    gSemGenStmt(gSemGenStmtCount) = node
+    gSemGenStmtCount += 1
+    Return "UXBGPH(" & LTrim(Str(gSemGenStmtCount - 1)) & ")" & SemGenNl()
+End Function
+
+Private Function SemGenTypeRefOf(ByRef ps As ParseState, ByVal node As Integer) As Integer
+    Dim ch As Integer = ps.ast.nodes(node).firstChild
+    Do While ch <> -1
+        If UCase(Trim(ps.ast.nodes(ch).kind)) = "TYPE_REF" Then Return ch
+        ch = ps.ast.nodes(ch).nextSibling
+    Loop
+    Return -1
+End Function
+
+Private Function SemGenFieldIndex(ByRef nameText As String) As Integer
+    For f As Integer = 0 To gSemGenFieldCount - 1
+        If gSemGenFieldName(f) = UCase(Trim(nameText)) Then Return f
+    Next f
+    Return -1
+End Function
+
+Private Sub SemGenAddField(ByRef nameText As String, ByRef typeText As String, ByVal typeRef As Integer)
+    If SemGenFieldIndex(nameText) <> -1 Then Exit Sub
+    If gSemGenFieldCount > UBound(gSemGenFieldName) Then
+        ReDim Preserve gSemGenFieldName(gSemGenFieldCount * 2 + 8)
+        ReDim Preserve gSemGenFieldType(gSemGenFieldCount * 2 + 8)
+        ReDim Preserve gSemGenFieldRef(gSemGenFieldCount * 2 + 8)
+    End If
+    If gSemGenFieldCount > UBound(gSemGenFieldBounds) Then ReDim Preserve gSemGenFieldBounds(UBound(gSemGenFieldName))
+    gSemGenFieldName(gSemGenFieldCount) = UCase(Trim(nameText))
+    gSemGenFieldType(gSemGenFieldCount) = UCase(Trim(typeText))
+    gSemGenFieldRef(gSemGenFieldCount) = typeRef
+    gSemGenFieldBounds(gSemGenFieldCount) = -1
+    gSemGenFieldCount += 1
+End Sub
+
+Private Function SemGenHasYield(ByRef ps As ParseState, ByVal node As Integer) As Integer
+    If node < 0 Then Return 0
+    Dim k As String = UCase(Trim(ps.ast.nodes(node).kind))
+    If k = "YIELD_STMT" Then Return 1
+    If k = "SUB_STMT" Or k = "FUNCTION_STMT" Or k = "LAMBDA_EXPR" Then Return 0
+    Dim ch As Integer = ps.ast.nodes(node).firstChild
+    Do While ch <> -1
+        If SemGenHasYield(ps, ch) <> 0 Then Return 1
+        ch = ps.ast.nodes(ch).nextSibling
+    Loop
+    Return 0
+End Function
+
+' Tip adini sinif adinda kullanilabilir parcaya cevirir (LIST OF I32 -> LIST_OF_I32).
+Private Function SemGenTypeTag(ByRef t As String) As String
+    Dim r As String = ""
+    For c As Integer = 1 To Len(t)
+        Dim ch As String = Mid(t, c, 1)
+        If (ch >= "A" AndAlso ch <= "Z") OrElse (ch >= "0" AndAlso ch <= "9") Then r &= ch Else r &= "_"
+    Next c
+    Return r
+End Function
+
+' `LIST OF <oge>` tip dugumu (ayristiricinin bicimi: deger metni + COLLECTION_ELEMENT_TYPE cocugu); anlik kopya
+' listesi bundan okununca oge tipini tasir (LISTGET tipsiz LIST'ten tipli degiskene dogrudan atanamaz).
+Private Function SemGenListTypeRef(ByRef ps As ParseState, ByVal anchor As Integer, ByRef elemText As String, ByVal elemRef As Integer) As Integer
+    Dim r As Integer = SemStaticNode(ps, anchor, "TYPE_REF", "LIST OF " & elemText)
+    ps.ast.nodes(r).role = "COLLECTION_TYPE_REF"
+    Dim e As Integer
+    If elemRef >= 0 Then
+        e = SemMidCloneExpr(ps, elemRef)
+    Else
+        e = SemStaticNode(ps, anchor, "TYPE_REF", elemText)
+    End If
+    ps.ast.nodes(e).role = "COLLECTION_ELEMENT_TYPE"
+    ASTAddChild ps.ast, r, e
+    ps.ast.nodes(r).parent = -1
+    Return r
+End Function
+
+' Bir tipin varsayilan (sifir) degeri; kayit icin "" (cagiran sifir alanini kullanir). Ad gecisi (LISTNEW -> LIST_NEW)
+' bu geciten once kostugu icin ic adlar yazilir; NONE ise sonradan kosan yokluk gecisinde cozulur.
+Private Function SemGenZeroOf(ByRef ps As ParseState, ByRef tt As String) As String
+    If Left(tt, 4) = "LIST" Then Return "LIST_NEW()"
+    If Left(tt, 4) = "DICT" Then Return "DICT_NEW()"
+    If Left(tt, 3) = "SET" Then Return "SET_NEW()"
+    If tt = "STRING" Then Return """"""
+    If tt = "BOOLEAN" Then Return "FALSE"
+    If SemVcFindRecord(ps, tt) >= 0 Then Return ""
+    If SemFindClassNode(ps, tt) <> -1 Or tt = "OBJECT" Or Left(tt, 10) = "STREAM OF " Then Return "NONE"
+    Return "0"
+End Function
+
+Private Sub SemGenSetFieldBounds(ByRef nameText As String, ByVal boundsNode As Integer)
+    Dim f As Integer = SemGenFieldIndex(nameText)
+    If f <> -1 Then gSemGenFieldBounds(f) = boundsNode
+End Sub
+
+' FINALLY govdesi CLOSE icinde de kosar: govdeden disari atlayan deyim olamaz (ic dongunun EXIT/CONTINUE'su serbest).
+Private Function SemGenHasFlow(ByRef ps As ParseState, ByVal node As Integer, ByVal inLoop As Integer) As Integer
+    If node < 0 Then Return 0
+    Dim k As String = UCase(Trim(ps.ast.nodes(node).kind))
+    If k = "SUB_STMT" Or k = "FUNCTION_STMT" Or k = "LAMBDA_EXPR" Then Return 0
+    If k = "RETURN_STMT" Or k = "GOTO_STMT" Or k = "GOSUB_STMT" Then Return 1
+    If (k = "EXIT_STMT" Or k = "CONTINUE_STMT") AndAlso inLoop = 0 Then Return 1
+    Dim l2 As Integer = inLoop
+    If k = "FOR_STMT" Or k = "FOR_EACH_STMT" Or k = "DO_STMT" Or k = "DO_EACH_STMT" Then l2 = 1
+    Dim ch As Integer = ps.ast.nodes(node).firstChild
+    Do While ch <> -1
+        If SemGenHasFlow(ps, ch, l2) <> 0 Then Return 1
+        ch = ps.ast.nodes(ch).nextSibling
+    Loop
+    Return 0
+End Function
+
+' FINALLY deyimlerinin taze klonlari (her kullanim yeri kendi kopyasini alir).
+Private Function SemGenFinallyCode(ByRef ps As ParseState, ByVal finNode As Integer) As String
+    If finNode < 0 Then Return ""
+    Dim r As String = ""
+    Dim st As Integer = ps.ast.nodes(finNode).firstChild
+    Do While st <> -1
+        r &= SemGenStmtPh(SemTnClone(ps, st))
+        st = ps.ast.nodes(st).nextSibling
+    Loop
+    Return r
+End Function
+
+' Acik TRY bolgelerinden disaridaki bir hedefe atlama: cikilan her bolgenin FINALLY'si icten disa kosar
+' (bolge basina bir sicrama tahtasi; ctxIdx = hedef dongunun baglam sirasi, -1 = ureteci bitir).
+Private Function SemGenRouteOut(ByRef ps As ParseState, ByRef target As String, ByVal ctxIdx As Integer) As String
+    Dim m As Integer = gSemGenTryTop
+    Do While m > 0 AndAlso gSemGenTryCtxBase(m - 1) > ctxIdx
+        m -= 1
+    Loop
+    Dim l As String = target
+    For r As Integer = m To gSemGenTryTop - 1
+        Dim rid As Integer = gSemGenTryStackId(r)
+        Dim tl As String = SemGenNewLabel("uxbgtl")
+        gSemGenTryTramp(r) &= tl & ":" & SemGenNl() & gSemGenTryFld(rid) & " = 0" & SemGenNl() & SemGenFinallyCode(ps, gSemGenTryFin(rid)) & "GOTO " & l & SemGenNl()
+        l = tl
+    Next r
+    Return l
+End Function
+
+Private Function SemGenIsLabelLine(ByRef s As String) As Integer
+    Dim t As String = Trim(s)
+    If Len(t) < 2 OrElse Right(t, 1) <> ":" Then Return 0
+    For c As Integer = 1 To Len(t) - 1
+        Dim ch As String = UCase(Mid(t, c, 1))
+        If Not ((ch >= "A" AndAlso ch <= "Z") OrElse (ch >= "0" AndAlso ch <= "9") OrElse ch = "_") Then Return 0
+    Next c
+    Return 1
+End Function
+
+Private Function SemGenWrapChunk(ByRef chunk As String, ByVal rid As Integer, ByRef endL As String) As String
+    If Trim(chunk) = "" Then Return ""
+    Dim nl As String = SemGenNl()
+    Dim r As String = "TRY" & nl & chunk & "CATCH" & nl & gSemGenTryFld(rid) & " = 0" & nl
+    r &= "TRY" & nl & "UXBGRT(" & LTrim(Str(rid)) & ")" & nl & "CATCH" & nl & "END TRY" & nl
+    r &= "GOTO " & endL & nl & "END TRY" & nl
+    Return r
+End Function
+
+' Bolge kodunu etiket satirlarindan parcalara boler; her parca kendi TRY'sine girer (etiketler TRY disinda kalir,
+' askidan donus ve dongu atlamalari hicbir TRY'nin icine atlamaz).
+Private Function SemGenWrapChunks(ByRef text As String, ByVal rid As Integer, ByRef endL As String) As String
+    Dim nl As String = SemGenNl()
+    Dim r As String = "", chunk As String = ""
+    Dim p As Integer = 1
+    Do While p <= Len(text)
+        Dim q As Integer = InStr(p, text, nl)
+        If q = 0 Then q = Len(text) + 1
+        Dim lineText As String = Mid(text, p, q - p)
+        If SemGenIsLabelLine(lineText) Then
+            r &= SemGenWrapChunk(chunk, rid, endL) & lineText & nl
+            chunk = ""
+        ElseIf Trim(lineText) <> "" Then
+            chunk &= lineText & nl
+        End If
+        p = q + 1
+    Loop
+    r &= SemGenWrapChunk(chunk, rid, endL)
+    Return r
+End Function
+
+Private Sub SemGenNeutralizeTree(ByRef ps As ParseState, ByVal node As Integer)
+    If node < 0 Then Exit Sub
+    Dim ch As Integer = ps.ast.nodes(node).firstChild
+    Do While ch <> -1
+        Dim nx As Integer = ps.ast.nodes(ch).nextSibling
+        SemGenNeutralizeTree ps, ch
+        ch = nx
+    Loop
+    Dim l As Integer = ps.ast.nodes(node).left, r As Integer = ps.ast.nodes(node).right
+    ps.ast.nodes(node).left = -1: ps.ast.nodes(node).right = -1
+    SemGenNeutralizeTree ps, l
+    SemGenNeutralizeTree ps, r
+    ps.ast.nodes(node).kind = "BLOCK": ps.ast.nodes(node).firstChild = -1
+    ps.ast.nodes(node).parent = -1: ps.ast.nodes(node).nextSibling = -1
+End Sub
+
+' Tasinan (YIELD icermeyen) deyimin icinde, duzlestirilmis bir donguyu hedefleyen EXIT/CONTINUE -> GOTO;
+' sonucsuz RETURN -> GOTO uxbgfin; degerli RETURN -> hata.
+Private Function SemGenRetarget(ByRef ps As ParseState, ByVal node As Integer, ByVal inFor As Integer, ByVal inDo As Integer, ByRef finLabel As String, ByRef errText As String) As Integer
+    If node < 0 Then Return 1
+    Dim k As String = UCase(Trim(ps.ast.nodes(node).kind))
+    If k = "SUB_STMT" Or k = "FUNCTION_STMT" Or k = "LAMBDA_EXPR" Then Return 1
+    If k = "RETURN_STMT" Then
+        If ps.ast.nodes(node).firstChild <> -1 Then
+            errText = "semantic: UXB_GEN_RETURN_VALUE: RETURN with a value is not allowed in a STREAM function; use YIELD, or RETURN alone to end the stream (line " & LTrim(Str(ps.ast.nodes(node).lineNo)) & ")"
+            Return 0
+        End If
+        ps.ast.nodes(node).kind = "GOTO_STMT": ps.ast.nodes(node).value = SemGenRouteOut(ps, finLabel, -1): ps.ast.nodes(node).op = ""
+        Return 1
+    End If
+    If k = "EXIT_STMT" Or k = "CONTINUE_STMT" Then
+        Dim tgt As String = UCase(Trim(ps.ast.nodes(node).op))
+        If (tgt = "FOR" AndAlso inFor = 0) OrElse (tgt = "DO" AndAlso inDo = 0) Then
+            Dim c As Integer = gSemGenCtxTop - 1
+            Do While c >= 0 AndAlso gSemGenCtxKind(c) <> tgt
+                c -= 1
+            Loop
+            If c >= 0 Then
+                Dim tgtLabel As String = IIf(k = "EXIT_STMT", gSemGenCtxEnd(c), gSemGenCtxCont(c))
+                ps.ast.nodes(node).value = SemGenRouteOut(ps, tgtLabel, c)
+                ps.ast.nodes(node).kind = "GOTO_STMT": ps.ast.nodes(node).op = ""
+            End If
+        End If
+        Return 1
+    End If
+    Dim cFor As Integer = inFor, cDo As Integer = inDo
+    If k = "FOR_STMT" Or k = "FOR_EACH_STMT" Then cFor = 1
+    If k = "DO_STMT" Or k = "DO_EACH_STMT" Then cDo = 1
+    If SemGenRetarget(ps, ps.ast.nodes(node).left, cFor, cDo, finLabel, errText) = 0 Then Return 0
+    If SemGenRetarget(ps, ps.ast.nodes(node).right, cFor, cDo, finLabel, errText) = 0 Then Return 0
+    Dim ch As Integer = ps.ast.nodes(node).firstChild
+    Do While ch <> -1
+        If SemGenRetarget(ps, ch, cFor, cDo, finLabel, errText) = 0 Then Return 0
+        ch = ps.ast.nodes(ch).nextSibling
+    Loop
+    Return 1
+End Function
+
+' Duzlestirilmis duzeydeki DIM: yerel alana tasinir, deyim ilk deger ya da varsayilan atamasina doner.
+Private Function SemGenHoistDim(ByRef ps As ParseState, ByVal dimStmt As Integer, ByRef code As String, ByRef errText As String) As Integer
+    If UCase(Trim(ps.ast.nodes(dimStmt).op)) <> "" Then
+        errText = "semantic: UXB_GEN_LOCAL_KIND: DIM " & ps.ast.nodes(dimStmt).op & " is not allowed in a STREAM function body (line " & LTrim(Str(ps.ast.nodes(dimStmt).lineNo)) & ")"
+        Return 0
+    End If
+    Dim decl As Integer = ps.ast.nodes(dimStmt).firstChild
+    Do While decl <> -1
+        If UCase(Trim(ps.ast.nodes(decl).kind)) = "DIM_DECL" Then
+            Dim nm As String = Trim(ps.ast.nodes(decl).value)
+            Dim bnd As Integer = SemVcDimBounds(ps, decl)
+            Dim tr As Integer = SemGenTypeRefOf(ps, decl)
+            Dim tt As String = ""
+            If tr <> -1 Then tt = UCase(Trim(ps.ast.nodes(tr).value))
+            If tt = "" Then tt = UCase(Trim(ps.ast.nodes(decl).typeName))
+            If tt = "" Then
+                errText = "semantic: UXB_GEN_LOCAL_TYPE: local " & nm & " in a STREAM function needs AS <type> (line " & LTrim(Str(ps.ast.nodes(dimStmt).lineNo)) & ")"
+                Return 0
+            End If
+            Dim ie As Integer = ps.ast.nodes(decl).firstChild
+            Do While ie <> -1
+                If UCase(Trim(ps.ast.nodes(ie).kind)) = "INIT_EXPR" Then Exit Do
+                ie = ps.ast.nodes(ie).nextSibling
+            Loop
+            Dim hasInit As Integer = 0
+            If ie <> -1 AndAlso ps.ast.nodes(ie).left >= 0 Then hasInit = 1
+            SemGenAddField nm, tt, tr
+            Dim zv As String = SemGenZeroOf(ps, tt)
+            If zv = "" Then
+                ' kayit: sifir degeri ayni tipte, hic yazilmayan gizli bir alandan kopyalanir
+                Dim zf As String = "uxbgz" & LTrim(Str(gSemGenLbl + 1))
+                gSemGenLbl += 1
+                SemGenAddField zf, tt, tr
+                zv = zf
+            End If
+            If bnd >= 0 Then
+                ' yerel dizi -> alan dizisi (sinirlar asilamadan sonra ozgun sinir dugumlerinin klonudur)
+                If hasInit <> 0 Then
+                    errText = "semantic: UXB_GEN_LOCAL_ARRAY: array " & nm & " with an initializer is not supported in a STREAM function; assign the elements after DIM (line " & LTrim(Str(ps.ast.nodes(dimStmt).lineNo)) & ")"
+                    Return 0
+                End If
+                SemGenSetFieldBounds nm, bnd
+                ' dongu icindeki DIM her geciste sifirlar (ilk kurulus zaten sifirdir)
+                ' (sayac NEXT'in kendi yereli: alan sayacli FOR yontemde calismiyor, S-863)
+                If gSemGenCtxTop > 0 Then
+                    Dim opens As String = "", closes As String = "", idxs As String = ""
+                    Dim b As Integer = ps.ast.nodes(bnd).firstChild
+                    Do While b <> -1
+                        Dim zi As String = "uxbgz" & LTrim(Str(gSemGenLbl + 1))
+                        gSemGenLbl += 1
+                        code &= "DIM " & zi & " AS I64" & SemGenNl()
+                        Dim loText As String = "0", hiText As String
+                        If UCase(Trim(ps.ast.nodes(b).kind)) = "RANGE_EXPR" Then
+                            loText = SemFiPlaceholder(ps.ast.nodes(b).left)
+                            hiText = SemFiPlaceholder(ps.ast.nodes(b).right)
+                        Else
+                            hiText = SemFiPlaceholder(b)
+                        End If
+                        opens &= "FOR " & zi & " = " & loText & " TO " & hiText & SemGenNl()
+                        closes = "NEXT" & SemGenNl() & closes
+                        If idxs <> "" Then idxs &= ", "
+                        idxs &= zi
+                        b = ps.ast.nodes(b).nextSibling
+                    Loop
+                    code &= opens & nm & "(" & idxs & ") = " & zv & SemGenNl() & closes
+                End If
+            ElseIf hasInit <> 0 Then
+                code &= nm & " = " & SemFiPlaceholder(ps.ast.nodes(ie).left) & SemGenNl()
+            Else
+                code &= nm & " = " & zv & SemGenNl()
+            End If
+        End If
+        decl = ps.ast.nodes(decl).nextSibling
+    Loop
+    Return 1
+End Function
+
+Private Function SemGenFlatten(ByRef ps As ParseState, ByVal st As Integer, ByVal stopAtParts As Integer, ByRef code As String, ByRef finLabel As String, ByRef errText As String) As Integer
+    Do While st <> -1
+        Dim nextSt As Integer = ps.ast.nodes(st).nextSibling
+        Dim k As String = UCase(Trim(ps.ast.nodes(st).kind))
+        If stopAtParts <> 0 AndAlso (k = "ELSEIF_PART" Or k = "ELSE_PART") Then Exit Do
+        Dim ln As String = LTrim(Str(ps.ast.nodes(st).lineNo))
+        If k = "DIM_STMT" Then
+            If SemGenHoistDim(ps, st, code, errText) = 0 Then Return 0
+        ElseIf SemGenHasYield(ps, st) = 0 Then
+            If SemGenRetarget(ps, st, 0, 0, finLabel, errText) = 0 Then Return 0
+            code &= SemGenStmtPh(st)
+        ElseIf k = "YIELD_STMT" Then
+            gSemGenResume += 1
+            Dim r As String = LTrim(Str(gSemGenResume))
+            code &= "THIS.uxbgcur = " & SemFiPlaceholder(ps.ast.nodes(st).firstChild) & SemGenNl()
+            code &= "THIS.uxbgst = " & r & SemGenNl() & "RETURN TRUE" & SemGenNl() & "uxbgr" & gSemGenSeqTag & "_" & r & ":" & SemGenNl()
+        ElseIf k = "IF_STMT" Then
+            Dim cond As Integer = ps.ast.nodes(st).firstChild
+            Dim endL As String = SemGenNewLabel("uxbgie")
+            Dim nextL As String = SemGenNewLabel("uxbgin")
+            code &= "IF NOT (" & SemFiPlaceholder(cond) & ") THEN GOTO " & nextL & SemGenNl()
+            If SemGenFlatten(ps, ps.ast.nodes(cond).nextSibling, 1, code, finLabel, errText) = 0 Then Return 0
+            code &= "GOTO " & endL & SemGenNl() & nextL & ":" & SemGenNl()
+            Dim part As Integer = ps.ast.nodes(cond).nextSibling
+            Do While part <> -1
+                Dim pk As String = UCase(Trim(ps.ast.nodes(part).kind))
+                If pk = "ELSEIF_PART" Then
+                    Dim pc As Integer = ps.ast.nodes(part).firstChild
+                    Dim nl2 As String = SemGenNewLabel("uxbgin")
+                    code &= "IF NOT (" & SemFiPlaceholder(pc) & ") THEN GOTO " & nl2 & SemGenNl()
+                    If SemGenFlatten(ps, ps.ast.nodes(pc).nextSibling, 0, code, finLabel, errText) = 0 Then Return 0
+                    code &= "GOTO " & endL & SemGenNl() & nl2 & ":" & SemGenNl()
+                ElseIf pk = "ELSE_PART" Then
+                    If SemGenFlatten(ps, ps.ast.nodes(part).firstChild, 0, code, finLabel, errText) = 0 Then Return 0
+                End If
+                part = ps.ast.nodes(part).nextSibling
+            Loop
+            code &= endL & ":" & SemGenNl()
+        ElseIf k = "FOR_STMT" Then
+            Dim v As String = Trim(ps.ast.nodes(st).value)
+            Dim sExpr As Integer = ps.ast.nodes(st).firstChild
+            Dim eExpr As Integer = ps.ast.nodes(sExpr).nextSibling
+            Dim pExpr As Integer = ps.ast.nodes(eExpr).nextSibling
+            Dim vt As String = ""
+            Dim vf As Integer = SemGenFieldIndex(v)
+            If vf <> -1 Then
+                vt = gSemGenFieldType(vf)
+            ElseIf UXBFindDeclaredTypeForMemoryOperand(ps, v, vt) = 0 Then
+                vt = ""
+            End If
+            If vt = "" Then
+                errText = "semantic: UXB_GEN_FOR_TYPE: FOR variable " & v & " in a STREAM function needs a declared type (FOR " & v & " AS <type>) (line " & ln & ")"
+                Return 0
+            End If
+            Dim n As String = LTrim(Str(gSemGenLbl + 1))
+            gSemGenLbl += 1
+            Dim fe As String = "uxbge" & n, fs As String = "uxbgs" & n
+            SemGenAddField fe, vt, -1
+            SemGenAddField fs, vt, -1
+            code &= v & " = " & SemFiPlaceholder(sExpr) & SemGenNl()
+            code &= fe & " = " & SemFiPlaceholder(eExpr) & SemGenNl()
+            code &= fs & " = " & SemFiPlaceholder(pExpr) & SemGenNl()
+            code &= "uxbgt" & n & ":" & SemGenNl()
+            code &= "IF " & fs & " >= 0 THEN" & SemGenNl() & "IF " & v & " > " & fe & " THEN GOTO uxbgx" & n & SemGenNl()
+            code &= "ELSE" & SemGenNl() & "IF " & v & " < " & fe & " THEN GOTO uxbgx" & n & SemGenNl() & "END IF" & SemGenNl()
+            If gSemGenCtxTop > 63 Then errText = "semantic: UXB_GEN_NESTING: loops nested too deeply in a STREAM function": Return 0
+            gSemGenCtxKind(gSemGenCtxTop) = "FOR": gSemGenCtxCont(gSemGenCtxTop) = "uxbgc" & n: gSemGenCtxEnd(gSemGenCtxTop) = "uxbgx" & n
+            gSemGenCtxTop += 1
+            If SemGenFlatten(ps, ps.ast.nodes(pExpr).nextSibling, 0, code, finLabel, errText) = 0 Then Return 0
+            gSemGenCtxTop -= 1
+            code &= "uxbgc" & n & ":" & SemGenNl() & v & " = " & v & " + " & fs & SemGenNl() & "GOTO uxbgt" & n & SemGenNl() & "uxbgx" & n & ":" & SemGenNl()
+        ElseIf k = "DO_STMT" Then
+            Dim mode As String = UCase(Trim(ps.ast.nodes(st).op))
+            Dim n2 As String = LTrim(Str(gSemGenLbl + 1))
+            gSemGenLbl += 1
+            Dim first As Integer = ps.ast.nodes(st).firstChild
+            Dim headCond As Integer = -1, tailCond As Integer = -1
+            If mode = "DO_WHILE" Or mode = "DO_UNTIL" Or mode = "WHILE_WEND" Then
+                headCond = first
+                first = ps.ast.nodes(first).nextSibling
+            ElseIf mode = "LOOP_WHILE" Or mode = "LOOP_UNTIL" Then
+                Dim lastCh As Integer = first
+                Do While lastCh <> -1 AndAlso ps.ast.nodes(lastCh).nextSibling <> -1
+                    lastCh = ps.ast.nodes(lastCh).nextSibling
+                Loop
+                tailCond = lastCh
+            End If
+            code &= "uxbgt" & n2 & ":" & SemGenNl()
+            If headCond <> -1 Then
+                If mode = "DO_UNTIL" Then
+                    code &= "IF (" & SemFiPlaceholder(headCond) & ") THEN GOTO uxbgx" & n2 & SemGenNl()
+                Else
+                    code &= "IF NOT (" & SemFiPlaceholder(headCond) & ") THEN GOTO uxbgx" & n2 & SemGenNl()
+                End If
+            End If
+            If gSemGenCtxTop > 63 Then errText = "semantic: UXB_GEN_NESTING: loops nested too deeply in a STREAM function": Return 0
+            gSemGenCtxKind(gSemGenCtxTop) = "DO": gSemGenCtxCont(gSemGenCtxTop) = "uxbgc" & n2: gSemGenCtxEnd(gSemGenCtxTop) = "uxbgx" & n2
+            gSemGenCtxTop += 1
+            ' govde: kuyruk kosulu son cocuktur, govdeye girmez
+            Dim bodyCode As String = ""
+            Dim b As Integer = first
+            Do While b <> -1 AndAlso b <> tailCond
+                Dim nb As Integer = ps.ast.nodes(b).nextSibling
+                ' tek deyimlik alt-liste: kardeslerini koparmadan duzlestir
+                Dim keepNext As Integer = ps.ast.nodes(b).nextSibling
+                ps.ast.nodes(b).nextSibling = -1
+                If SemGenFlatten(ps, b, 0, bodyCode, finLabel, errText) = 0 Then Return 0
+                ps.ast.nodes(b).nextSibling = keepNext
+                b = nb
+            Loop
+            code &= bodyCode
+            gSemGenCtxTop -= 1
+            code &= "uxbgc" & n2 & ":" & SemGenNl()
+            If mode = "LOOP_WHILE" Then
+                code &= "IF (" & SemFiPlaceholder(tailCond) & ") THEN GOTO uxbgt" & n2 & SemGenNl()
+            ElseIf mode = "LOOP_UNTIL" Then
+                code &= "IF NOT (" & SemFiPlaceholder(tailCond) & ") THEN GOTO uxbgt" & n2 & SemGenNl()
+            Else
+                code &= "GOTO uxbgt" & n2 & SemGenNl()
+            End If
+            code &= "uxbgx" & n2 & ":" & SemGenNl()
+        ElseIf k = "SELECT_STMT" Then
+            ' secim bir kez, gercek SELECT CASE ile dal numarasina; dallar etiketlere acilir
+            Dim nlS As String = SemGenNl()
+            Dim selE As Integer = ps.ast.nodes(st).firstChild
+            Dim n3 As String = LTrim(Str(gSemGenLbl + 1))
+            gSemGenLbl += 1
+            Dim bf As String = "uxbgb" & n3, xl As String = "uxbgx" & n3
+            SemGenAddField bf, "I32", -1
+            Dim sc As String = bf & " = 0" & nlS & "SELECT CASE " & SemFiPlaceholder(selE) & nlS
+            Dim dispatch As String = "", bodies As String = ""
+            Dim cb As Integer = ps.ast.nodes(selE).nextSibling
+            Dim bi As Integer = 0
+            Do While cb <> -1
+                bi += 1
+                Dim bs As String = LTrim(Str(bi))
+                Dim firstStmt As Integer = ps.ast.nodes(cb).firstChild
+                If UCase(Trim(ps.ast.nodes(cb).kind)) = "CASE_ELSE" Then
+                    sc &= "CASE ELSE" & nlS
+                Else
+                    Dim vals As String = ""
+                    Do While firstStmt <> -1 AndAlso Right(UCase(Trim(ps.ast.nodes(firstStmt).kind)), 5) <> "_STMT"
+                        Dim vk As String = UCase(Trim(ps.ast.nodes(firstStmt).kind))
+                        If vals <> "" Then vals &= ", "
+                        If vk = "CASE_IS_VALUE" Then
+                            vals &= "IS " & Trim(ps.ast.nodes(firstStmt).op) & " " & SemFiPlaceholder(ps.ast.nodes(firstStmt).left)
+                        ElseIf vk = "CASE_RANGE_VALUE" Then
+                            vals &= SemFiPlaceholder(ps.ast.nodes(firstStmt).left) & " TO " & SemFiPlaceholder(ps.ast.nodes(firstStmt).right)
+                        Else
+                            vals &= SemFiPlaceholder(firstStmt)
+                        End If
+                        firstStmt = ps.ast.nodes(firstStmt).nextSibling
+                    Loop
+                    sc &= "CASE " & vals & nlS
+                End If
+                sc &= bf & " = " & bs & nlS
+                Dim bl As String = "uxbgk" & n3 & "_" & bs
+                dispatch &= "IF " & bf & " = " & bs & " THEN GOTO " & bl & nlS
+                Dim bcode As String = ""
+                If firstStmt <> -1 Then
+                    If SemGenFlatten(ps, firstStmt, 0, bcode, finLabel, errText) = 0 Then Return 0
+                End If
+                bodies &= bl & ":" & nlS & bcode & "GOTO " & xl & nlS
+                cb = ps.ast.nodes(cb).nextSibling
+            Loop
+            code &= sc & "END SELECT" & nlS & dispatch & "GOTO " & xl & nlS & bodies & xl & ":" & nlS
+        ElseIf k = "FOR_EACH_STMT" Or k = "DO_EACH_STMT" Then
+            Dim nlE As String = SemGenNl()
+            Dim itemsN As Integer = ps.ast.nodes(st).firstChild
+            Dim bodyN As Integer = ps.ast.nodes(itemsN).nextSibling
+            Dim itemV As String = Trim(ps.ast.nodes(st).value)
+            Dim idxV As String = Trim(ps.ast.nodes(st).op)
+            Dim missV As String = ""
+            If SemGenFieldIndex(itemV) = -1 Then
+                missV = itemV
+            ElseIf idxV <> "" AndAlso SemGenFieldIndex(idxV) = -1 Then
+                missV = idxV
+            End If
+            If missV <> "" Then
+                errText = "semantic: UXB_GEN_EACH_TYPE: EACH variable " & missV & " in a STREAM function must be declared with DIM " & missV & " AS <type> before the loop (line " & ln & ")"
+                Return 0
+            End If
+            Dim srcN As Integer = ps.ast.nodes(itemsN).firstChild
+            Dim n4 As String = LTrim(Str(gSemGenLbl + 1))
+            gSemGenLbl += 1
+            Dim iterCls As String = "", stxt As String = ""
+            Dim iterNode As Integer = -1
+            If srcN <> -1 AndAlso ps.ast.nodes(srcN).nextSibling = -1 Then
+                Dim sk As String = UCase(Trim(ps.ast.nodes(srcN).kind))
+                Dim sName As String = Trim(ps.ast.nodes(srcN).value)
+                If (sk = "IDENT" Or sk = "IDENTIFIER") AndAlso SemGenFieldIndex(sName) <> -1 Then
+                    stxt = gSemGenFieldType(SemGenFieldIndex(sName))
+                Else
+                    stxt = SemItSourceClass(ps, srcN)
+                End If
+                If Left(stxt, 10) = "STREAM OF " Then
+                    iterCls = "UXBSTREAM_" & SemGenTypeTag(Trim(Mid(stxt, 11)))
+                ElseIf stxt <> "" Then
+                    iterNode = SemFindClassNode(ps, stxt)
+                    If iterNode <> -1 AndAlso SemItClassImplementsIter(ps, iterNode, 0) <> 0 Then iterCls = stxt
+                End If
+            End If
+            Dim fk As String = "uxbgk" & n4
+            SemGenAddField fk, "I32", -1
+            If iterCls <> "" Then
+                If k = "FOR_EACH_STMT" Then
+                    errText = "semantic: UXB_STREAM_FOR_EACH_UNBOUNDED: FOR EACH needs a finite collection; " & iterCls & " is a stream (IIterator), use DO EACH ... LOOP (line " & ln & ")"
+                    Return 0
+                End If
+                Dim fi As String = "uxbgi" & n4
+                SemGenAddField fi, iterCls, -1
+                code &= fi & " = " & SemFiPlaceholder(srcN) & nlE
+                If Left(iterCls, 10) = "UXBSTREAM_" Then code &= fi & ".UXBCLAIM()" & nlE
+                code &= fk & " = -1" & nlE
+                code &= "uxbgt" & n4 & ":" & nlE & "IF NOT " & fi & ".NEXT() THEN GOTO uxbgx" & n4 & nlE
+                code &= fk & " = " & fk & " + 1" & nlE
+                If idxV <> "" Then code &= idxV & " = " & fk & nlE
+                code &= itemV & " = " & fi & ".CURRENT()" & nlE
+                If gSemGenCtxTop > 63 Then errText = "semantic: UXB_GEN_NESTING: loops nested too deeply in a STREAM function": Return 0
+                gSemGenCtxKind(gSemGenCtxTop) = "DO": gSemGenCtxCont(gSemGenCtxTop) = "uxbgt" & n4: gSemGenCtxEnd(gSemGenCtxTop) = "uxbgx" & n4
+                gSemGenCtxTop += 1
+                If SemGenFlatten(ps, ps.ast.nodes(bodyN).firstChild, 0, code, finLabel, errText) = 0 Then Return 0
+                gSemGenCtxTop -= 1
+                code &= "GOTO uxbgt" & n4 & nlE & "uxbgx" & n4 & ":" & nlE
+                Dim hasClose As Integer = 0
+                If Left(iterCls, 10) = "UXBSTREAM_" Then
+                    hasClose = 1
+                ElseIf SemIterMethodOf(ps, iterNode, "CLOSE") <> -1 Then
+                    hasClose = 1
+                End If
+                If hasClose <> 0 Then code &= fi & ".CLOSE()" & nlE
+            Else
+                Dim fl As String = "uxbgl" & n4, fm As String = "uxbgm" & n4, fn As String = "uxbgn" & n4
+                SemGenAddField fn, "I32", -1
+                If k = "FOR_EACH_STMT" Then
+                    Dim itf As Integer = SemGenFieldIndex(itemV)
+                    SemGenAddField fl, "LIST OF " & gSemGenFieldType(itf), SemGenListTypeRef(ps, st, gSemGenFieldType(itf), gSemGenFieldRef(itf))
+                    ' FOR EACH anlik kopya okur: kaynak bir kez, ozgun FOR EACH ile LIST'e kopyalanir
+                    code &= fl & " = LIST_NEW()" & nlE
+                    If idxV <> "" Then
+                        Dim ixf As Integer = SemGenFieldIndex(idxV)
+                        SemGenAddField fm, "LIST OF " & gSemGenFieldType(ixf), SemGenListTypeRef(ps, st, gSemGenFieldType(ixf), gSemGenFieldRef(ixf))
+                        code &= fm & " = LIST_NEW()" & nlE
+                    End If
+                    ' kopya dongusunun degiskenleri NEXT'in kendi yerelleri (alan sayacli dongu yontemde calismiyor, S-863)
+                    Dim cv As String = "uxbgv" & n4, cw As String = "uxbgw" & n4
+                    If gSemGenLocCount > 61 Then errText = "semantic: UXB_GEN_NESTING: too many EACH loops with YIELD in a STREAM function": Return 0
+                    gSemGenLocName(gSemGenLocCount) = UCase(cv): gSemGenLocType(gSemGenLocCount) = gSemGenFieldType(itf): gSemGenLocRef(gSemGenLocCount) = gSemGenFieldRef(itf)
+                    gSemGenLocCount += 1
+                    code &= "DIM " & cv & " AS OBJECT" & nlE
+                    If idxV <> "" Then
+                        Dim ixf2 As Integer = SemGenFieldIndex(idxV)
+                        gSemGenLocName(gSemGenLocCount) = UCase(cw): gSemGenLocType(gSemGenLocCount) = gSemGenFieldType(ixf2): gSemGenLocRef(gSemGenLocCount) = gSemGenFieldRef(ixf2)
+                        gSemGenLocCount += 1
+                        code &= "DIM " & cw & " AS OBJECT" & nlE
+                    End If
+                    Dim srcList As String = ""
+                    Dim sx As Integer = srcN
+                    Do While sx <> -1
+                        If srcList <> "" Then srcList &= ", "
+                        srcList &= SemFiPlaceholder(sx)
+                        sx = ps.ast.nodes(sx).nextSibling
+                    Loop
+                    code &= "FOR EACH " & cv
+                    If idxV <> "" Then code &= ", " & cw
+                    code &= " IN " & srcList & nlE & "LISTADD(" & fl & ", " & cv & ")" & nlE
+                    If idxV <> "" Then code &= "LISTADD(" & fm & ", " & cw & ")" & nlE
+                    code &= "NEXT" & nlE
+                Else
+                    ' DO EACH canli okur: yalniz LIST (sayi bir kez, oge her geciste)
+                    If Left(stxt, 4) <> "LIST" Then
+                        errText = "semantic: UXB_GEN_YIELD_CONTEXT: YIELD inside DO EACH is supported over a LIST or a stream; use FOR EACH (snapshot) for this collection (line " & ln & ")"
+                        Return 0
+                    End If
+                    ' canli okuma: alan kaynagin kendi tipini alir (LIST OF T ise oge tipi korunur)
+                    Dim srcRef As Integer = -1
+                    If SemGenFieldIndex(Trim(ps.ast.nodes(srcN).value)) <> -1 Then srcRef = gSemGenFieldRef(SemGenFieldIndex(Trim(ps.ast.nodes(srcN).value)))
+                    SemGenAddField fl, stxt, srcRef
+                    code &= fl & " = " & SemFiPlaceholder(srcN) & nlE
+                End If
+                code &= fk & " = 0" & nlE & fn & " = LISTLEN(" & fl & ")" & nlE
+                code &= "uxbgt" & n4 & ":" & nlE & "IF " & fk & " >= " & fn & " THEN GOTO uxbgx" & n4 & nlE
+                code &= itemV & " = LISTGET(" & fl & ", " & fk & ")" & nlE
+                If idxV <> "" Then
+                    If k = "FOR_EACH_STMT" Then
+                        code &= idxV & " = LISTGET(" & fm & ", " & fk & ")" & nlE
+                    Else
+                        code &= idxV & " = " & fk & nlE
+                    End If
+                End If
+                If gSemGenCtxTop > 63 Then errText = "semantic: UXB_GEN_NESTING: loops nested too deeply in a STREAM function": Return 0
+                gSemGenCtxKind(gSemGenCtxTop) = IIf(k = "FOR_EACH_STMT", "FOR", "DO"): gSemGenCtxCont(gSemGenCtxTop) = "uxbgc" & n4: gSemGenCtxEnd(gSemGenCtxTop) = "uxbgx" & n4
+                gSemGenCtxTop += 1
+                If SemGenFlatten(ps, ps.ast.nodes(bodyN).firstChild, 0, code, finLabel, errText) = 0 Then Return 0
+                gSemGenCtxTop -= 1
+                code &= "uxbgc" & n4 & ":" & nlE & fk & " = " & fk & " + 1" & nlE & "GOTO uxbgt" & n4 & nlE & "uxbgx" & n4 & ":" & nlE
+            End If
+        ElseIf k = "TRY_STMT" Then
+            Dim nlT As String = SemGenNl()
+            Dim tb As Integer = ps.ast.nodes(st).firstChild
+            Dim finNode As Integer = -1
+            Dim part As Integer = ps.ast.nodes(tb).nextSibling
+            Do While part <> -1
+                Dim pk As String = UCase(Trim(ps.ast.nodes(part).kind))
+                If SemGenHasYield(ps, part) <> 0 Then
+                    errText = "semantic: UXB_GEN_YIELD_CONTEXT: YIELD inside " & IIf(pk = "FINALLY_PART", "FINALLY", "CATCH") & " is not allowed in a STREAM function (a handler cannot suspend; FINALLY also runs from Close) (line " & ln & ")"
+                    Return 0
+                End If
+                If pk = "FINALLY_PART" Then
+                    finNode = part
+                    If SemGenHasFlow(ps, part, 0) <> 0 Then
+                        errText = "semantic: UXB_GEN_FINALLY_FLOW: RETURN/EXIT/CONTINUE/GOTO leaving FINALLY is not allowed in a STREAM function (FINALLY also runs from Close) (line " & ln & ")"
+                        Return 0
+                    End If
+                ElseIf SemGenRetarget(ps, part, 0, 0, finLabel, errText) = 0 Then
+                    Return 0
+                End If
+                part = ps.ast.nodes(part).nextSibling
+            Loop
+            If gSemGenTryCnt >= 63 OrElse gSemGenTryTop >= 31 Then
+                errText = "semantic: UXB_GEN_NESTING: too many TRY blocks with YIELD in a STREAM function (line " & ln & ")"
+                Return 0
+            End If
+            gSemGenTryCnt += 1
+            Dim rid As Integer = gSemGenTryCnt
+            gSemGenTryUser(rid) = st: gSemGenTryFin(rid) = finNode: gSemGenTryDepth(rid) = gSemGenTryTop
+            gSemGenTryFld(rid) = "uxbgtr" & LTrim(Str(rid))
+            SemGenAddField gSemGenTryFld(rid), "I32", -1
+            gSemGenTryStackId(gSemGenTryTop) = rid: gSemGenTryCtxBase(gSemGenTryTop) = gSemGenCtxTop: gSemGenTryTramp(gSemGenTryTop) = ""
+            gSemGenTryTop += 1
+            Dim inner As String = ""
+            If SemGenFlatten(ps, ps.ast.nodes(tb).firstChild, 0, inner, finLabel, errText) = 0 Then Return 0
+            gSemGenTryTop -= 1
+            Dim tramp As String = gSemGenTryTramp(gSemGenTryTop)
+            Dim endL As String = SemGenNewLabel("uxbgte")
+            code &= gSemGenTryFld(rid) & " = 1" & nlT
+            code &= SemGenWrapChunks(inner, rid, endL)
+            code &= gSemGenTryFld(rid) & " = 0" & nlT & SemGenFinallyCode(ps, finNode) & "GOTO " & endL & nlT
+            code &= tramp & endL & ":" & nlT
+        Else
+            errText = "semantic: UXB_GEN_YIELD_CONTEXT: YIELD inside " & k & " is not allowed in a STREAM function (a lock or scope cannot stay held while the stream is suspended); move the YIELD out of that block (line " & ln & ")"
+            Return 0
+        End If
+        st = nextSt
+    Loop
+    Return 1
+End Function
+
+' Grafted sinif icinde adi verilen alanin (CLASS_FIELD) ya da yerelin (DIM_DECL) tipini ozgun TYPE_REF klonuyla degistirir.
+Private Sub SemGenPatchType(ByRef ps As ParseState, ByVal root As Integer, ByRef nameUpper As String, ByRef kindText As String, ByVal typeRef As Integer, ByRef typeText As String)
+    If root < 0 Then Exit Sub
+    If UCase(Trim(ps.ast.nodes(root).kind)) = kindText AndAlso UCase(Trim(ps.ast.nodes(root).value)) = nameUpper Then
+        ps.ast.nodes(root).typeName = typeText
+        Dim tr As Integer = SemGenTypeRefOf(ps, root)
+        If tr <> -1 Then
+            If typeRef >= 0 Then
+                SemTnHoist ps, tr, SemMidCloneExpr(ps, typeRef)
+            Else
+                ps.ast.nodes(tr).value = typeText
+                ps.ast.nodes(tr).firstChild = -1
+            End If
+        End If
+        Exit Sub
+    End If
+    Dim ch As Integer = ps.ast.nodes(root).firstChild
+    Do While ch <> -1
+        SemGenPatchType ps, ch, nameUpper, kindText, typeRef, typeText
+        ch = ps.ast.nodes(ch).nextSibling
+    Loop
+End Sub
+
+' CURRENT() donus tipini oge tipine cevirir.
+Private Sub SemGenPatchReturn(ByRef ps As ParseState, ByVal root As Integer, ByRef methodUpper As String, ByVal elemRef As Integer, ByRef elemText As String)
+    If root < 0 Then Exit Sub
+    If UCase(Trim(ps.ast.nodes(root).kind)) = "CLASS_METHOD_DECL" AndAlso UCase(Trim(ps.ast.nodes(root).value)) = methodUpper Then
+        Dim ch As Integer = ps.ast.nodes(root).firstChild
+        Do While ch <> -1
+            If UCase(Trim(ps.ast.nodes(ch).kind)) = "RETURN_TYPE" Then
+                ps.ast.nodes(ch).value = elemText
+                ps.ast.nodes(ch).firstChild = -1
+                Dim ec As Integer = ps.ast.nodes(elemRef).firstChild
+                Do While ec <> -1
+                    ASTAddChild ps.ast, ch, SemMidCloneExpr(ps, ec)
+                    ec = ps.ast.nodes(ec).nextSibling
+                Loop
+            End If
+            ch = ps.ast.nodes(ch).nextSibling
+        Loop
+        Exit Sub
+    End If
+    Dim c2 As Integer = ps.ast.nodes(root).firstChild
+    Do While c2 <> -1
+        SemGenPatchReturn ps, c2, methodUpper, elemRef, elemText
+        c2 = ps.ast.nodes(c2).nextSibling
+    Loop
+End Sub
+
+' UXBGPH(k) yer tutucu deyimlerini ozgun deyimlerle degistirir.
+Private Sub SemGenFillStmts(ByRef ps As ParseState, ByVal root As Integer)
+    If root < 0 Then Exit Sub
+    Dim ch As Integer = ps.ast.nodes(root).firstChild
+    Do While ch <> -1
+        Dim nxt As Integer = ps.ast.nodes(ch).nextSibling
+        Dim k As String = UCase(Trim(ps.ast.nodes(ch).kind))
+        ' yer tutucu deyim `UXBGPH(k)` = EXPR_STMT(left = CALL_EXPR uxbgph(NUMBER k))
+        Dim phCall As Integer = -1
+        If k = "EXPR_STMT" AndAlso ps.ast.nodes(ch).left >= 0 Then
+            If UCase(Trim(ps.ast.nodes(ps.ast.nodes(ch).left).kind)) = "CALL_EXPR" AndAlso UCase(Trim(ps.ast.nodes(ps.ast.nodes(ch).left).value)) = "UXBGPH" Then phCall = ps.ast.nodes(ch).left
+        ElseIf (k = "CALL_STMT" Or k = "CALL_EXPR") AndAlso UCase(Trim(ps.ast.nodes(ch).value)) = "UXBGPH" Then
+            phCall = ch
+        End If
+        If phCall <> -1 Then
+            Dim a As Integer = ps.ast.nodes(phCall).firstChild
+            If a <> -1 Then
+                Dim idx As Integer = ValInt(ps.ast.nodes(a).value)
+                Dim orig As Integer = gSemGenStmt(idx)
+                SemTnHoist ps, ch, orig
+                ' yer tutucunun kendi cagri dugumleri de sahipsiz kalir (tanimsiz cagri denetimi diziyi tarar)
+                If phCall <> ch Then
+                    ps.ast.nodes(a).kind = "BLOCK": ps.ast.nodes(a).parent = -1
+                    ps.ast.nodes(phCall).kind = "BLOCK": ps.ast.nodes(phCall).firstChild = -1: ps.ast.nodes(phCall).parent = -1
+                End If
+                ' ozgun dizin: dizi taramali gecitler gormesin
+                ps.ast.nodes(orig).kind = "BLOCK": ps.ast.nodes(orig).firstChild = -1
+                ps.ast.nodes(orig).left = -1: ps.ast.nodes(orig).right = -1
+                ps.ast.nodes(orig).nextSibling = -1: ps.ast.nodes(orig).parent = -1
+            End If
+        Else
+            SemGenFillStmts ps, ch
+        End If
+        ch = nxt
+    Loop
+End Sub
+
+' Parca TRY'lerinin ic TRY'si: `UXBGRT(k)` -> RETHROW; CATCH/FINALLY = kullanicinin k. bolgesinin parcalarinin klonlari.
+Private Sub SemGenFixRethrow(ByRef ps As ParseState, ByVal root As Integer)
+    If root < 0 Then Exit Sub
+    Dim ch As Integer = ps.ast.nodes(root).firstChild
+    Do While ch <> -1
+        Dim nxt As Integer = ps.ast.nodes(ch).nextSibling
+        Dim k As String = UCase(Trim(ps.ast.nodes(ch).kind))
+        Dim rtCall As Integer = -1
+        If k = "EXPR_STMT" AndAlso ps.ast.nodes(ch).left >= 0 Then
+            If UCase(Trim(ps.ast.nodes(ps.ast.nodes(ch).left).kind)) = "CALL_EXPR" AndAlso UCase(Trim(ps.ast.nodes(ps.ast.nodes(ch).left).value)) = "UXBGRT" Then rtCall = ps.ast.nodes(ch).left
+        ElseIf (k = "CALL_STMT" Or k = "CALL_EXPR") AndAlso UCase(Trim(ps.ast.nodes(ch).value)) = "UXBGRT" Then
+            rtCall = ch
+        End If
+        If rtCall <> -1 Then
+            Dim a As Integer = ps.ast.nodes(rtCall).firstChild
+            Dim rid As Integer = ValInt(ps.ast.nodes(a).value)
+            Dim bodyN As Integer = ps.ast.nodes(ch).parent
+            Dim tryN As Integer = ps.ast.nodes(bodyN).parent
+            ps.ast.nodes(a).kind = "BLOCK": ps.ast.nodes(a).parent = -1
+            If rtCall <> ch Then
+                ps.ast.nodes(rtCall).kind = "BLOCK": ps.ast.nodes(rtCall).firstChild = -1: ps.ast.nodes(rtCall).parent = -1
+            End If
+            ps.ast.nodes(ch).kind = "THROW_STMT": ps.ast.nodes(ch).value = "RETHROW": ps.ast.nodes(ch).op = ""
+            ps.ast.nodes(ch).left = -1: ps.ast.nodes(ch).right = -1: ps.ast.nodes(ch).firstChild = -1
+            Dim part As Integer = ps.ast.nodes(bodyN).nextSibling
+            ps.ast.nodes(bodyN).nextSibling = -1
+            Do While part <> -1
+                Dim np As Integer = ps.ast.nodes(part).nextSibling
+                SemGenNeutralizeTree ps, part
+                part = np
+            Loop
+            Dim up As Integer = ps.ast.nodes(gSemGenTryUser(rid)).firstChild
+            Do While up <> -1
+                Dim uk As String = UCase(Trim(ps.ast.nodes(up).kind))
+                If uk = "CATCH_PART" Or uk = "FINALLY_PART" Then ASTAddChild ps.ast, tryN, SemTnClone(ps, up)
+                up = ps.ast.nodes(up).nextSibling
+            Loop
+        Else
+            SemGenFixRethrow ps, ch
+        End If
+        ch = nxt
+    Loop
+End Sub
+
+' Alan dizisinin sinirlari: yardimci ayristiricida `(0)` yazilir, sonra ozgun sinir dugumlerinin klonlari konur.
+Private Sub SemGenPatchBounds(ByRef ps As ParseState, ByVal root As Integer, ByRef nameUpper As String, ByVal boundsNode As Integer)
+    If root < 0 Then Exit Sub
+    If UCase(Trim(ps.ast.nodes(root).kind)) = "CLASS_FIELD" AndAlso UCase(Trim(ps.ast.nodes(root).value)) = nameUpper Then
+        Dim db As Integer = SemVcDimBounds(ps, root)
+        If db = -1 Then Exit Sub
+        Dim old As Integer = ps.ast.nodes(db).firstChild
+        ps.ast.nodes(db).firstChild = -1
+        Do While old <> -1
+            Dim nx As Integer = ps.ast.nodes(old).nextSibling
+            SemGenNeutralizeTree ps, old
+            old = nx
+        Loop
+        Dim b As Integer = ps.ast.nodes(boundsNode).firstChild
+        Do While b <> -1
+            ASTAddChild ps.ast, db, SemTnClone(ps, b)
+            b = ps.ast.nodes(b).nextSibling
+        Loop
+        Exit Sub
+    End If
+    Dim ch As Integer = ps.ast.nodes(root).firstChild
+    Do While ch <> -1
+        SemGenPatchBounds ps, ch, nameUpper, boundsNode
+        ch = ps.ast.nodes(ch).nextSibling
+    Loop
+End Sub
+
+Private Function SemGenFindMethod(ByRef ps As ParseState, ByVal root As Integer, ByRef nameUpper As String) As Integer
+    If root < 0 Then Return -1
+    If UCase(Trim(ps.ast.nodes(root).kind)) = "CLASS_METHOD_DECL" AndAlso UCase(Trim(ps.ast.nodes(root).value)) = nameUpper Then Return root
+    Dim ch As Integer = ps.ast.nodes(root).firstChild
+    Do While ch <> -1
+        Dim r As Integer = SemGenFindMethod(ps, ch, nameUpper)
+        If r <> -1 Then Return r
+        ch = ps.ast.nodes(ch).nextSibling
+    Loop
+    Return -1
+End Function
+
+Private Function SemGenLastChild(ByRef ps As ParseState, ByVal owner As Integer) As Integer
+    Dim c As Integer = ps.ast.nodes(owner).firstChild
+    If c = -1 Then Return -1
+    Do While ps.ast.nodes(c).nextSibling <> -1
+        c = ps.ast.nodes(c).nextSibling
+    Loop
+    Return c
+End Function
+
+' owner sonuna kod ekler; eklenen ilk dugumu dondurur (-1 = hata).
+Private Function SemGenGraftEnd(ByRef ps As ParseState, ByVal owner As Integer, ByVal origin As Integer, ByRef code As String, ByRef errText As String) As Integer
+    Dim before As Integer = SemGenLastChild(ps, owner)
+    If SemVcGraft(ps, owner, origin, code, errText) = 0 Then Return -1
+    Dim first As Integer = IIf(before = -1, ps.ast.nodes(owner).firstChild, ps.ast.nodes(before).nextSibling)
+    Dim it As Integer = first
+    Do While it <> -1
+        SemFiSubstitute ps, it
+        it = ps.ast.nodes(it).nextSibling
+    Loop
+    Return first
+End Function
+
+Private Function SemGenEnsureBase(ByRef ps As ParseState, ByVal programNode As Integer, ByVal origin As Integer, ByVal elemRef As Integer, ByRef elemText As String, ByRef baseName As String, ByRef errText As String) As Integer
+    baseName = "UXBSTREAM_" & SemGenTypeTag(elemText)
+    For b As Integer = 0 To gSemGenBaseCount - 1
+        If gSemGenBases(b) = baseName Then Return 1
+    Next b
+    Dim nl As String = SemGenNl()
+    Dim code As String = "CLASS " & baseName & " IMPLEMENTS IIterator" & nl & "PUBLIC" & nl & "DIM uxbgcur AS OBJECT" & nl
+    code &= "VIRTUAL METHOD NEXT() AS BOOLEAN" & nl & "RETURN FALSE" & nl & "END METHOD" & nl
+    code &= "METHOD CURRENT() AS OBJECT" & nl & "RETURN THIS.uxbgcur" & nl & "END METHOD" & nl
+    code &= "VIRTUAL METHOD CLOSE()" & nl & "END METHOD" & nl
+    ' D30 tek tuketim: DO EACH tuketimden once talep eder; ikinci tuketici hata alir
+    code &= "DIM uxbgused AS BOOLEAN" & nl & "METHOD UXBCLAIM()" & nl
+    code &= "IF THIS.uxbgused THEN THROW ""UXB_STREAM_CONSUMED: a STREAM can be consumed only once""" & nl
+    code &= "THIS.uxbgused = TRUE" & nl & "END METHOD" & nl & "END CLASS" & nl
+    Dim first As Integer = SemGenGraftEnd(ps, programNode, origin, code, errText)
+    If first < 0 Then Return 0
+    SemGenPatchType ps, first, "UXBGCUR", "CLASS_FIELD", elemRef, elemText
+    SemGenPatchReturn ps, first, "CURRENT", elemRef, elemText
+    If gSemGenBaseCount > UBound(gSemGenBases) Then ReDim Preserve gSemGenBases(gSemGenBaseCount * 2 + 4)
+    gSemGenBases(gSemGenBaseCount) = baseName
+    gSemGenBaseCount += 1
+    Return 1
+End Function
+
+' `STREAM OF T` metni -> taban sinif adi (butun dugumlerde; oge alt dugumleri birakilir).
+Private Function SemGenRetypeStreams(ByRef ps As ParseState, ByVal programNode As Integer, ByRef errText As String) As Integer
+    Dim n As Integer = ps.ast.count
+    For i As Integer = 0 To n - 1
+        Dim k As String = UCase(Trim(ps.ast.nodes(i).kind))
+        If k <> "TYPE_REF" And k <> "RETURN_TYPE" Then Continue For
+        If Left(UCase(Trim(ps.ast.nodes(i).value)), 10) <> "STREAM OF " Then Continue For
+        Dim elemRef As Integer = ps.ast.nodes(i).firstChild
+        If elemRef = -1 Then Continue For
+        Dim elemText As String = UCase(Trim(ps.ast.nodes(elemRef).value))
+        Dim baseName As String
+        If SemGenEnsureBase(ps, programNode, i, elemRef, elemText, baseName, errText) = 0 Then Return 0
+        ps.ast.nodes(i).value = baseName
+        ps.ast.nodes(i).firstChild = -1
+        ps.ast.nodes(i).role = ""
+        Dim owner As Integer = ps.ast.nodes(i).parent
+        If owner >= 0 AndAlso Left(UCase(Trim(ps.ast.nodes(owner).typeName)), 10) = "STREAM OF " Then ps.ast.nodes(owner).typeName = baseName
+    Next i
+    For i As Integer = 0 To n - 1
+        If Left(UCase(Trim(ps.ast.nodes(i).typeName)), 10) = "STREAM OF " Then
+            errText = "semantic: UXB_GEN_STREAM_TYPE: STREAM OF type without element type node (line " & LTrim(Str(ps.ast.nodes(i).lineNo)) & ")"
+            Return 0
+        End If
+    Next i
+    Return 1
+End Function
+
+Private Function SemGenReturnTypeNode(ByRef ps As ParseState, ByVal fn As Integer) As Integer
+    Dim ch As Integer = ps.ast.nodes(fn).firstChild
+    Do While ch <> -1
+        If UCase(Trim(ps.ast.nodes(ch).kind)) = "RETURN_TYPE" Then Return ch
+        ch = ps.ast.nodes(ch).nextSibling
+    Loop
+    Return -1
+End Function
+
+Private Function SemGenFindRoutine(ByRef ps As ParseState, ByVal node As Integer) As Integer
+    Dim p As Integer = node
+    Do While p >= 0
+        Dim k As String = UCase(Trim(ps.ast.nodes(p).kind))
+        If k = "FUNCTION_STMT" Or k = "SUB_STMT" Or k = "CLASS_METHOD_DECL" Or k = "LAMBDA_EXPR" Then Return p
+        p = ps.ast.nodes(p).parent
+    Loop
+    Return -1
+End Function
+
+Private Function SemGenLowerOne(ByRef ps As ParseState, ByVal fn As Integer, ByVal programNode As Integer, ByRef errText As String) As Integer
+    Dim rt As Integer = SemGenReturnTypeNode(ps, fn)
+    Dim elemRef As Integer = ps.ast.nodes(rt).firstChild
+    Dim elemText As String = UCase(Trim(ps.ast.nodes(elemRef).value))
+    Dim baseName As String
+    If SemGenEnsureBase(ps, programNode, fn, elemRef, elemText, baseName, errText) = 0 Then Return 0
+    gSemGenSeq += 1
+    Dim genName As String = "UXBGEN_" & LTrim(Str(gSemGenSeq))
+    gSemGenSeqTag = LTrim(Str(gSemGenSeq))
+    gSemGenFieldCount = 0: gSemGenStmtCount = 0: gSemGenResume = 0: gSemGenCtxTop = 0
+    gSemGenTryTop = 0: gSemGenTryCnt = 0: gSemGenLocCount = 0
+    If UBound(gSemGenFieldName) < 0 Then ReDim gSemGenFieldName(15): ReDim gSemGenFieldType(15): ReDim gSemGenFieldRef(15)
+    If UBound(gSemGenFieldBounds) < UBound(gSemGenFieldName) Then ReDim Preserve gSemGenFieldBounds(UBound(gSemGenFieldName))
+    If UBound(gSemGenStmt) < 0 Then ReDim gSemGenStmt(15)
+
+    ' parametreler -> alanlar
+    Dim paramNames(Any) As String
+    Dim paramCount As Integer = 0
+    Dim ch As Integer = ps.ast.nodes(fn).firstChild
+    Dim firstBody As Integer = -1
+    Do While ch <> -1
+        Dim k As String = UCase(Trim(ps.ast.nodes(ch).kind))
+        If k = "PARAM_DECL" Then
+            Dim tr As Integer = SemGenTypeRefOf(ps, ch)
+            Dim tt As String = ""
+            If tr <> -1 Then tt = UCase(Trim(ps.ast.nodes(tr).value))
+            If tt = "" Then tt = UCase(Trim(ps.ast.nodes(ch).typeName))
+            SemGenAddField Trim(ps.ast.nodes(ch).value), tt, tr
+            ReDim Preserve paramNames(paramCount)
+            paramNames(paramCount) = Trim(ps.ast.nodes(ch).value)
+            paramCount += 1
+        ElseIf k <> "RETURN_TYPE" And k <> "TYPE_REF" And Left(k, 5) <> "PROC_" And Left(k, 6) <> "PARAM_" Then
+            If firstBody = -1 Then firstBody = ch
+        End If
+        ch = ps.ast.nodes(ch).nextSibling
+    Loop
+
+    ' etiketler program genelinde benzersiz olmali (MIR etiketleri rutin sinirina bakmadan cozer)
+    Dim finLabel As String = "uxbgfin" & gSemGenSeqTag
+    Dim body As String = ""
+    If firstBody <> -1 Then
+        If SemGenFlatten(ps, firstBody, 0, body, finLabel, errText) = 0 Then Return 0
+    End If
+    Dim nl As String = SemGenNl()
+    ' EXTENDS da asilamadan sonra baglanir (yardimci ayristirici taban sinifin yerlesimini cozemez)
+    Dim code As String = "CLASS " & genName & nl & "PUBLIC" & nl & "DIM uxbgst AS I32" & nl
+    For f As Integer = 0 To gSemGenFieldCount - 1
+        If gSemGenFieldBounds(f) >= 0 Then
+            code &= "DIM " & gSemGenFieldName(f) & "(0) AS OBJECT" & nl
+        Else
+            code &= "DIM " & gSemGenFieldName(f) & " AS OBJECT" & nl
+        End If
+    Next f
+    ' yardimci ayristirici taban sinifi gormez: OVERRIDE isareti asilamadan sonra eklenir
+    code &= "METHOD NEXT() AS BOOLEAN" & nl & "IF THIS.uxbgst = -1 THEN RETURN FALSE" & nl
+    For r As Integer = 1 To gSemGenResume
+        code &= "IF THIS.uxbgst = " & LTrim(Str(r)) & " THEN GOTO uxbgr" & gSemGenSeqTag & "_" & LTrim(Str(r)) & nl
+    Next r
+    code &= body & finLabel & ":" & nl & "THIS.uxbgst = -1" & nl & "RETURN FALSE" & nl & "END METHOD" & nl
+    ' Close: askidaki TRY bolgelerinin FINALLY'si icten disa kosar, akis biter (sonraki NEXT FALSE)
+    code &= "METHOD CLOSE()" & nl & "IF THIS.uxbgst <> -1 THEN" & nl
+    For dpt As Integer = 31 To 0 Step -1
+        For q As Integer = 1 To gSemGenTryCnt
+            If gSemGenTryDepth(q) <> dpt OrElse gSemGenTryFin(q) < 0 Then Continue For
+            code &= "IF " & gSemGenTryFld(q) & " = 1 THEN" & nl & gSemGenTryFld(q) & " = 0" & nl & SemGenFinallyCode(ps, gSemGenTryFin(q)) & "END IF" & nl
+        Next q
+    Next dpt
+    code &= "THIS.uxbgst = -1" & nl & "END IF" & nl & "END METHOD" & nl & "END CLASS" & nl
+    Dim first As Integer = SemGenGraftEnd(ps, programNode, fn, code, errText)
+    If first < 0 Then Return 0
+    For f As Integer = 0 To gSemGenFieldCount - 1
+        SemGenPatchType ps, first, gSemGenFieldName(f), "CLASS_FIELD", gSemGenFieldRef(f), gSemGenFieldType(f)
+        If gSemGenFieldBounds(f) >= 0 Then SemGenPatchBounds ps, first, gSemGenFieldName(f), gSemGenFieldBounds(f)
+    Next f
+    For q As Integer = 0 To gSemGenLocCount - 1
+        SemGenPatchType ps, first, gSemGenLocName(q), "DIM_DECL", gSemGenLocRef(q), gSemGenLocType(q)
+    Next q
+    SemGenFillStmts ps, first
+    SemGenFixRethrow ps, first
+    ' kullanicinin ozgun TRY'leri: CATCH/FINALLY parcalari klonlandi; ozgunler dizi taramali gecitlerden gizlenir
+    For q As Integer = 1 To gSemGenTryCnt
+        Dim ut As Integer = gSemGenTryUser(q)
+        Dim upart As Integer = ps.ast.nodes(ut).firstChild
+        Do While upart <> -1
+            Dim unx As Integer = ps.ast.nodes(upart).nextSibling
+            Dim ukk As String = UCase(Trim(ps.ast.nodes(upart).kind))
+            If ukk = "CATCH_PART" Or ukk = "FINALLY_PART" Then
+                SemGenNeutralizeTree ps, upart
+            Else
+                ps.ast.nodes(upart).kind = "BLOCK": ps.ast.nodes(upart).firstChild = -1: ps.ast.nodes(upart).parent = -1: ps.ast.nodes(upart).nextSibling = -1
+            End If
+            upart = unx
+        Loop
+        ps.ast.nodes(ut).kind = "BLOCK": ps.ast.nodes(ut).firstChild = -1: ps.ast.nodes(ut).parent = -1
+    Next q
+    Dim baseRef As Integer = SemStaticNode(ps, first, "CLASS_BASE_REF", baseName)
+    ps.ast.nodes(baseRef).parent = first
+    ps.ast.nodes(baseRef).nextSibling = ps.ast.nodes(first).firstChild
+    ps.ast.nodes(first).firstChild = baseRef
+    Dim nextM As Integer = SemGenFindMethod(ps, first, "NEXT")
+    If nextM = -1 Then errText = "semantic: UXB_GEN_LOWER: generated NEXT missing": Return 0
+    ASTAddChild ps.ast, nextM, SemStaticNode(ps, nextM, "CLASS_METHOD_FLAG", "OVERRIDE")
+    Dim closeM As Integer = SemGenFindMethod(ps, first, "CLOSE")
+    If closeM = -1 Then errText = "semantic: UXB_GEN_LOWER: generated CLOSE missing": Return 0
+    ASTAddChild ps.ast, closeM, SemStaticNode(ps, closeM, "CLASS_METHOD_FLAG", "OVERRIDE")
+
+    ' islev govdesi: kur, argumanlari kopyala, dondur
+    Dim keep As Integer = -1
+    ch = ps.ast.nodes(fn).firstChild
+    Dim prev As Integer = -1
+    Do While ch <> -1
+        If ch = firstBody Then Exit Do
+        prev = ch
+        ch = ps.ast.nodes(ch).nextSibling
+    Loop
+    If prev = -1 Then ps.ast.nodes(fn).firstChild = -1 Else ps.ast.nodes(prev).nextSibling = -1
+    ' yerel ad her uretecte benzersiz (ad aramasi rutinleri karistirmasin)
+    Dim oName As String = "uxbgo" & LTrim(Str(gSemGenSeq))
+    Dim fcode As String = "DIM " & oName & " AS OBJECT" & nl & oName & " = NEW " & genName & "()" & nl
+    For q As Integer = 0 To paramCount - 1
+        fcode &= oName & "." & paramNames(q) & " = " & paramNames(q) & nl
+    Next q
+    fcode &= "RETURN " & oName & nl
+    Dim ff As Integer = SemGenGraftEnd(ps, fn, fn, fcode, errText)
+    If ff < 0 Then Return 0
+    SemGenPatchType ps, ff, UCase(oName), "DIM_DECL", -1, genName
+    Return 1
+End Function
+
+Private Function SemNormalizeGenerators(ByRef ps As ParseState, ByRef errText As String) As Integer
+    Dim originalCount As Integer = ps.ast.count
+    Dim anyStream As Integer = 0
+    For i As Integer = 0 To originalCount - 1
+        Dim k As String = UCase(Trim(ps.ast.nodes(i).kind))
+        If k = "YIELD_STMT" Then
+            Dim r As Integer = SemGenFindRoutine(ps, i)
+            Dim ok As Integer = 0
+            If r >= 0 AndAlso UCase(Trim(ps.ast.nodes(r).kind)) = "FUNCTION_STMT" Then
+                Dim rt As Integer = SemGenReturnTypeNode(ps, r)
+                If rt >= 0 AndAlso Left(UCase(Trim(ps.ast.nodes(rt).value)), 10) = "STREAM OF " Then ok = 1
+            End If
+            If ok = 0 Then
+                errText = "semantic: UXB_YIELD_OUTSIDE_GENERATOR: YIELD is only allowed in a FUNCTION that returns STREAM OF T (line " & LTrim(Str(ps.ast.nodes(i).lineNo)) & ")"
+                Return 0
+            End If
+        ElseIf (k = "TYPE_REF" Or k = "RETURN_TYPE") AndAlso Left(UCase(Trim(ps.ast.nodes(i).value)), 10) = "STREAM OF " Then
+            anyStream = 1
+        End If
+    Next i
+    If anyStream = 0 Then Return 1
+    Dim programNode As Integer = ps.rootNode
+    If UBound(gSemGenFieldName) < 0 Then ReDim gSemGenFieldName(15): ReDim gSemGenFieldType(15): ReDim gSemGenFieldRef(15)
+    If UBound(gSemGenStmt) < 0 Then ReDim gSemGenStmt(15)
+    For i As Integer = 0 To originalCount - 1
+        If UCase(Trim(ps.ast.nodes(i).kind)) <> "FUNCTION_STMT" Then Continue For
+        If ps.ast.nodes(i).parent < 0 Then Continue For
+        Dim rt As Integer = SemGenReturnTypeNode(ps, i)
+        If rt < 0 OrElse Left(UCase(Trim(ps.ast.nodes(rt).value)), 10) <> "STREAM OF " Then Continue For
+        Dim yk As Integer = 0
+        Dim c As Integer = ps.ast.nodes(i).firstChild
+        Do While c <> -1
+            If SemGenHasYield(ps, c) <> 0 Then yk = 1
+            c = ps.ast.nodes(c).nextSibling
+        Loop
+        ' YIELD'siz STREAM islevi baska bir akisi dondurur: govde oldugu gibi kalir
+        If yk = 0 Then Continue For
+        If SemGenLowerOne(ps, i, programNode, errText) = 0 Then Return 0
+    Next i
+    If SemGenRetypeStreams(ps, programNode, errText) = 0 Then Return 0
+    Return 1
+End Function
+
+#endif

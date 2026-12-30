@@ -188,7 +188,255 @@
   })();
 
   const rational = (n, d) => { if (d < 0) { n = -n; d = -d; } let a = Math.abs(n), b = Math.abs(d); while (b) { const t = a % b; a = b; b = t; } const g = a || 1; return { __uxbRational: true, n: n / g, d: d / g }; };
-  const formatNumber = (value) => value && value.__uxbRational ? `${value.n}/${value.d}` : formatSignificantNumber(value, 16);
+  // S-854: BIGF/BIGD/BALL cannot use JavaScript Number.  Keep a decimal
+  // coefficient and a base-10 scale in BigInt so the JS and WASM-facing
+  // runtimes have an exact managed carrier instead of silently falling to F64.
+  const isExtBig = (value) => !!(value && value.__uxbExtBig === true);
+  // BIGF follows the native extended-binary contract: a 256-bit significand
+  // with a binary exponent.  BIGD/BALL keep their decimal/interval carriers.
+  const extBigBinaryRound = (mantissa, exponent) => {
+    if (mantissa === 0n) return { mantissa: 0n, exponent: 0 };
+    const negative = mantissa < 0n;
+    let magnitude = negative ? -mantissa : mantissa;
+    let bits = magnitude.toString(2).length;
+    const precisionBits = 256;
+    if (bits > precisionBits) {
+      const shift = bits - precisionBits;
+      const mask = (1n << BigInt(shift)) - 1n;
+      const remainder = magnitude & mask;
+      const half = 1n << BigInt(shift - 1);
+      magnitude >>= BigInt(shift);
+      if (remainder > half || (remainder === half && (magnitude & 1n) !== 0n)) magnitude++;
+      exponent += shift;
+      if (magnitude >= (1n << BigInt(precisionBits))) { magnitude >>= 1n; exponent++; }
+    } else if (bits < precisionBits) {
+      const shift = precisionBits - bits;
+      magnitude <<= BigInt(shift);
+      exponent -= shift;
+    }
+    return { mantissa: negative ? -magnitude : magnitude, exponent };
+  };
+  const extBigBinaryFromDecimal = (source) => {
+    let text = String(source ?? "0").trim();
+    if (text === "") text = "0";
+    let sign = 1n;
+    if (text[0] === "+") text = text.slice(1);
+    else if (text[0] === "-") { sign = -1n; text = text.slice(1); }
+    let exponent10 = 0;
+    const ep = text.search(/[eE]/);
+    if (ep >= 0) { exponent10 = Number(text.slice(ep + 1)); text = text.slice(0, ep); }
+    if (!/^\d*(?:\.\d*)?$/.test(text)) return fail("UXB_BIG_VALUE", `rejected value for BIGF: ${text}`);
+    const dot = text.indexOf(".");
+    const fractionDigits = dot < 0 ? 0 : text.length - dot - 1;
+    const digitsText = (dot < 0 ? text : text.slice(0, dot) + text.slice(dot + 1)).replace(/^0+(?=\d)/, "") || "0";
+    let numerator = BigInt(digitsText), denominator = 10n ** BigInt(Math.max(0, fractionDigits - exponent10));
+    if (fractionDigits - exponent10 < 0) numerator *= 10n ** BigInt(-(fractionDigits - exponent10));
+    if (numerator === 0n) return { mantissa: 0n, exponent: 0 };
+    let e = numerator.toString(2).length - denominator.toString(2).length;
+    const belowOne = e >= 0 ? numerator < (denominator << BigInt(e)) : (numerator << BigInt(-e)) < denominator;
+    if (belowOne) e--;
+    const shift = 255 - e;
+    let scaledNumerator = numerator, scaledDenominator = denominator;
+    if (shift >= 0) scaledNumerator <<= BigInt(shift); else scaledDenominator <<= BigInt(-shift);
+    let mantissa = scaledNumerator / scaledDenominator;
+    const remainder = scaledNumerator % scaledDenominator;
+    const half = scaledDenominator / 2n;
+    if (remainder > half || (remainder === half && (mantissa & 1n) !== 0n)) mantissa++;
+    if (mantissa >= (1n << 256n)) { mantissa >>= 1n; e++; }
+    return extBigBinaryRound(sign * mantissa, e - 255);
+  };
+  const extBigBinaryText = (value) => {
+    let mantissa = value.binMantissa, exponent = value.binExponent | 0;
+    if (mantissa === 0n) return "0";
+    const negative = mantissa < 0n;
+    if (negative) mantissa = -mantissa;
+    // Native BIGF text uses 79 fractional decimal digits for its default
+    // diagnostic representation; round at that boundary, do not truncate.
+    const scale = 79;
+    let numerator = mantissa, denominator = 1n;
+    if (exponent >= 0) numerator <<= BigInt(exponent); else denominator <<= BigInt(-exponent);
+    const scaledNumerator = numerator * (10n ** BigInt(scale));
+    let scaled = scaledNumerator / denominator;
+    const remainder = scaledNumerator % denominator;
+    const half = denominator / 2n;
+    if (remainder > half || (remainder === half && (scaled & 1n) !== 0n)) scaled++;
+    let digits = scaled.toString();
+    if (digits.length <= scale) digits = "0".repeat(scale + 1 - digits.length) + digits;
+    let body = digits.slice(0, digits.length - scale) + "." + digits.slice(digits.length - scale);
+    body = body.replace(/(\.[0-9]*?)0+$/, "$1").replace(/\.$/, "");
+    return (negative ? "-" : "") + body;
+  };
+  const extBigBinaryValue = (kind, mantissa, exponent) => {
+    const rounded = extBigBinaryRound(mantissa, exponent);
+    return { __uxbExtBig: true, kind: String(kind).toUpperCase(), binMantissa: rounded.mantissa, binExponent: rounded.exponent };
+  };
+  const extBigText = (value) => {
+    if (!isExtBig(value)) return String(value ?? "0");
+    if (value.binMantissa !== undefined) return extBigBinaryText(value);
+    const decimalText = (coeffValue, scaleValue) => {
+      let coeff = coeffValue, scale = scaleValue | 0;
+      if (coeff === 0n) return "0";
+      const neg = coeff < 0n; if (neg) coeff = -coeff;
+      let digits = coeff.toString(), body;
+      if (scale <= 0) body = digits + "0".repeat(-scale);
+      else if (digits.length <= scale) body = "0." + "0".repeat(scale - digits.length) + digits;
+      else body = digits.slice(0, digits.length - scale) + "." + digits.slice(digits.length - scale);
+      body = body.replace(/(\.[0-9]*?)0+$/, "$1").replace(/\.$/, "");
+      return (neg ? "-" : "") + body;
+    };
+    if (value.ballMidCoeff !== undefined) {
+      return decimalText(value.ballMidCoeff, value.ballMidScale) + " +/- " + decimalText(value.ballRadCoeff, value.ballRadScale);
+    }
+    let coeff = value.coeff, scale = value.scale | 0;
+    if (coeff === 0n) return "0";
+    const neg = coeff < 0n; if (neg) coeff = -coeff;
+    let digits = coeff.toString();
+    let body;
+    if (scale <= 0) body = digits + "0".repeat(-scale);
+    else if (digits.length <= scale) body = "0." + "0".repeat(scale - digits.length) + digits;
+    else body = digits.slice(0, digits.length - scale) + "." + digits.slice(digits.length - scale);
+    body = body.replace(/(\.[0-9]*?)0+$/, "$1").replace(/\.$/, "");
+    return (neg ? "-" : "") + body;
+  };
+  const extBig = (value, kind = "BIGF") => {
+    const requestedKind = String(kind).toUpperCase();
+    if (isExtBig(value)) {
+      if (value.kind === requestedKind) return value;
+      if (requestedKind === "BALL") {
+        if (value.ballMidCoeff !== undefined) return { ...value, kind: requestedKind };
+        const source = value.binMantissa !== undefined ? extBigBinaryText(value) : extBigText(value);
+        const parsed = source.match(/^\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*$/);
+        if (parsed) return extBig(parsed[1], requestedKind);
+      }
+      return { ...value, kind: requestedKind };
+    }
+    let source = typeof value === "bigint" ? value.toString() : String(value ?? "0").trim();
+    if (source === "") source = "0";
+    if (requestedKind === "BIGF") {
+      const parsedBinary = extBigBinaryFromDecimal(source);
+      return extBigBinaryValue(kind, parsedBinary.mantissa, parsedBinary.exponent);
+    }
+    let sign = 1n;
+    if (source[0] === "+") source = source.slice(1);
+    else if (source[0] === "-") { sign = -1n; source = source.slice(1); }
+    let exponent = 0;
+    const ep = source.search(/[eE]/);
+    if (ep >= 0) { exponent = Number(source.slice(ep + 1)); source = source.slice(0, ep); }
+    if (!/^\d*(?:\.\d*)?$/.test(source)) return fail("UXB_BIG_VALUE", `rejected value for ${kind}: ${source}`);
+    const dot = source.indexOf(".");
+    const scale = Math.max(0, (dot < 0 ? 0 : source.length - dot - 1) - exponent);
+    const digits = (dot < 0 ? source : source.slice(0, dot) + source.slice(dot + 1)).replace(/^0+(?=\d)/, "") || "0";
+    let coeff = sign * BigInt(digits);
+    let normalizedScale = scale;
+    while (coeff !== 0n && normalizedScale > 0 && coeff % 10n === 0n) { coeff /= 10n; normalizedScale--; }
+    if (requestedKind === "BALL") return { __uxbExtBig: true, kind: requestedKind, ballMidCoeff: coeff, ballMidScale: normalizedScale, ballRadCoeff: 0n, ballRadScale: 0 };
+    return { __uxbExtBig: true, kind: String(kind).toUpperCase(), coeff, scale: normalizedScale };
+  };
+  const extBigAlign = (a, b) => {
+    const scale = Math.max(a.scale, b.scale);
+    return [a.coeff * 10n ** BigInt(scale - a.scale), b.coeff * 10n ** BigInt(scale - b.scale), scale];
+  };
+  const extBigOp = (op, left, right, kind = "BIGF") => {
+    const name = String(op).toUpperCase(), a = extBig(left, kind), b = extBig(right, kind);
+    if (a.ballMidCoeff !== undefined && b.ballMidCoeff !== undefined) {
+      const align = (x, y) => {
+        const scale = Math.max(x.scale | 0, y.scale | 0);
+        return [x.coeff * 10n ** BigInt(scale - (x.scale | 0)), y.coeff * 10n ** BigInt(scale - (y.scale | 0)), scale];
+      };
+      const norm = (coeff, scale) => {
+        let s = scale | 0, c = coeff;
+        while (c !== 0n && s > 0 && c % 10n === 0n) { c /= 10n; s--; }
+        return { coeff: c, scale: s };
+      };
+      const add = (x, y) => { const [xc, yc, scale] = align(x, y); return norm(xc + yc, scale); };
+      const sub = (x, y) => { const [xc, yc, scale] = align(x, y); return norm(xc - yc, scale); };
+      const midA = { coeff: a.ballMidCoeff, scale: a.ballMidScale }, midB = { coeff: b.ballMidCoeff, scale: b.ballMidScale };
+      const radA = { coeff: a.ballRadCoeff, scale: a.ballRadScale }, radB = { coeff: b.ballRadCoeff, scale: b.ballRadScale };
+      if (["EQ", "NE", "LT", "LE", "GT", "GE"].includes(name)) {
+        const [x, y] = align(midA, midB);
+        if (name === "EQ") return x === y ? -1 : 0;
+        if (name === "NE") return x !== y ? -1 : 0;
+        if (name === "LT") return x < y ? -1 : 0;
+        if (name === "LE") return x <= y ? -1 : 0;
+        if (name === "GT") return x > y ? -1 : 0;
+        return x >= y ? -1 : 0;
+      }
+      let mid, rad;
+      if (name === "ADD" || name === "SUB") {
+        mid = name === "ADD" ? add(midA, midB) : sub(midA, midB);
+        rad = add(radA, radB);
+      } else if (name === "MUL") {
+        mid = norm(a.ballMidCoeff * b.ballMidCoeff, a.ballMidScale + b.ballMidScale);
+        const t1 = norm((a.ballMidCoeff < 0n ? -a.ballMidCoeff : a.ballMidCoeff) * b.ballRadCoeff, a.ballMidScale + b.ballRadScale);
+        const t2 = norm((b.ballMidCoeff < 0n ? -b.ballMidCoeff : b.ballMidCoeff) * a.ballRadCoeff, b.ballMidScale + a.ballRadScale);
+        const t3 = norm(a.ballRadCoeff * b.ballRadCoeff, a.ballRadScale + b.ballRadScale);
+        rad = add(add(t1, t2), t3);
+      } else if (name === "DIV") {
+        if (b.ballMidCoeff === 0n) return fail("UXB_BIG_OP_FAILED", "BALL operation failed: /");
+        mid = norm(a.ballMidCoeff * 10n ** 80n / b.ballMidCoeff, a.ballMidScale + 80 - b.ballMidScale);
+        rad = add(radA, radB);
+      } else if (name === "NEG") {
+        mid = norm(-a.ballMidCoeff, a.ballMidScale); rad = radA;
+      } else return fail("UXB_BIG_OP_UNSUPPORTED", `external-number operation unsupported: ${name}`);
+      return { __uxbExtBig: true, kind: "BALL", ballMidCoeff: mid.coeff, ballMidScale: mid.scale, ballRadCoeff: rad.coeff, ballRadScale: rad.scale };
+    }
+    if (a.binMantissa !== undefined && b.binMantissa !== undefined) {
+      const am = a.binMantissa, bm = b.binMantissa;
+      if (["EQ", "NE", "LT", "LE", "GT", "GE"].includes(name)) {
+        const negative = (x) => x < 0n;
+        let cmp;
+        if (negative(am) !== negative(bm)) cmp = negative(am) ? -1 : 1;
+        else {
+          const e = Math.min(a.binExponent, b.binExponent);
+          const x = am << BigInt(a.binExponent - e), y = bm << BigInt(b.binExponent - e);
+          cmp = x < y ? -1 : x > y ? 1 : 0;
+        }
+        if (name === "EQ") return cmp === 0 ? -1 : 0;
+        if (name === "NE") return cmp !== 0 ? -1 : 0;
+        if (name === "LT") return cmp < 0 ? -1 : 0;
+        if (name === "LE") return cmp <= 0 ? -1 : 0;
+        if (name === "GT") return cmp > 0 ? -1 : 0;
+        return cmp >= 0 ? -1 : 0;
+      }
+      if (name === "ADD" || name === "SUB") {
+        const e = Math.min(a.binExponent, b.binExponent);
+        const x = am << BigInt(a.binExponent - e), y = bm << BigInt(b.binExponent - e);
+        return extBigBinaryValue(kind, name === "ADD" ? x + y : x - y, e);
+      }
+      if (name === "MUL") return extBigBinaryValue(kind, am * bm, a.binExponent + b.binExponent);
+      if (name === "DIV" || name === "IDIV") {
+        if (bm === 0n) return fail("UXB_BIG_OP_FAILED", "BIGF operation failed: /");
+        const guard = 264;
+        const q = (am < 0n) === (bm < 0n) ? ((am < 0n ? -am : am) << BigInt(guard)) / (bm < 0n ? -bm : bm) : -(((am < 0n ? -am : am) << BigInt(guard)) / (bm < 0n ? -bm : bm));
+        return extBigBinaryValue(kind, q, a.binExponent - b.binExponent - guard);
+      }
+      if (name === "NEG") return extBigBinaryValue(kind, -am, a.binExponent);
+    }
+    if (["EQ", "NE", "LT", "LE", "GT", "GE"].includes(name)) {
+      const [x, y] = extBigAlign(a, b);
+      if (name === "EQ") return x === y ? -1 : 0;
+      if (name === "NE") return x !== y ? -1 : 0;
+      if (name === "LT") return x < y ? -1 : 0;
+      if (name === "LE") return x <= y ? -1 : 0;
+      if (name === "GT") return x > y ? -1 : 0;
+      return x >= y ? -1 : 0;
+    }
+    if (name === "ADD" || name === "SUB") {
+      const [x, y, scale] = extBigAlign(a, b);
+      return extBig({ __uxbExtBig: true, kind, coeff: name === "ADD" ? x + y : x - y, scale }, kind);
+    }
+    if (name === "MUL") return extBig({ __uxbExtBig: true, kind, coeff: a.coeff * b.coeff, scale: a.scale + b.scale }, kind);
+    if (name === "DIV" || name === "IDIV") {
+      if (b.coeff === 0n) return fail("UXB_BIG_OP_FAILED", `BIG${kind === "BIGD" ? "D" : "F"} operation failed: /`);
+      const precision = 80;
+      const numerator = a.coeff * 10n ** BigInt(precision + b.scale);
+      const denominator = b.coeff * 10n ** BigInt(a.scale);
+      return extBig({ __uxbExtBig: true, kind, coeff: numerator / denominator, scale: precision }, kind);
+    }
+    if (name === "NEG") return extBig({ __uxbExtBig: true, kind, coeff: -a.coeff, scale: a.scale }, kind);
+    return fail("UXB_BIG_OP_UNSUPPORTED", `external-number operation unsupported: ${name}`);
+  };
+  const formatNumber = (value) => isExtBig(value) ? extBigText(value) : (value && value.__uxbRational ? `${value.n}/${value.d}` : formatSignificantNumber(value, 16));
 
   // R2 D-022/D-056/D-057: STRING indexing is UTF-8-byte based, while FOR EACH
   // and the explicit Unicode selectors remain text/code-point based.  A sliced
@@ -1702,6 +1950,9 @@ const shiftBig = (v, n, kind, uns) => {
     get wasm() { return uxb.wasm.instance || null; },
     set wasm(value) { uxb.wasm.instance = value; },
     big: toBig,
+    extBig,
+    extBigText,
+    extBigOp,
   shiftBig,
   powWrap,
     i64,

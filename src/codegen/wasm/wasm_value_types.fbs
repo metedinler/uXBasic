@@ -24,6 +24,8 @@ Dim Shared gUxbWasmNeedIpow64 As Integer   ' module uses the exact 64-bit intege
 
 Declare Function UXBWasmCanonicalOpcode(ByRef opcodeText As String) As String
 Declare Function UXBWasmRadixLiteralDecimal(ByRef s As String) As String
+Declare Function UXBWasmHostCallId(ByRef callName As String) As Integer
+Declare Function UXBWasmValueType(ByVal rawValue As String) As String
 
 Private Function UXBWasmVtSlot(ByRef n As String, ByVal create As Integer) As Integer
     If gWasmVtMask < 0 Or n = "" Then Return -1
@@ -122,11 +124,16 @@ End Function
 Public Function UXBWasmCarrier(ByVal t As String) As String
     t = UXBWasmSourceType(t)
     If t = "F32" Then Return "f32"
-    ' S-422: BIGF / BIGD / BALL ride on f64 like F80/F128 (the type bridge, uxb_wasm_type_bridge_adim14.fbs, already
-    ' said so) -- before, they fell to i32 and 2.5 became 2. Same values as the JS backend; full precision is S-854.
-    If t = "F64" Or t = "F80" Or t = "F128" Or t = "EXTENDED" Or t = "BIGF" Or t = "BIGD" Or t = "BALL" Then Return "f64"
+    ' S-854: external precision values are managed decimal-text handles, not f64 lanes.
+    If t = "BIGF" Or t = "BIGD" Or t = "BALL" Then Return "i32"
+    If t = "F64" Or t = "F80" Or t = "F128" Or t = "EXTENDED" Then Return "f64"
     If t = "I64" Or t = "U64" Then Return "i64"
     Return "i32"
+End Function
+
+Public Function UXBWasmIsExternalBig(ByVal t As String) As Integer
+    t = UXBWasmSourceType(t)
+    Return IIf(t = "BIGF" Or t = "BIGD" Or t = "BALL", 1, 0)
 End Function
 
 Public Function UXBWasmIsIntegral(ByVal t As String) As Integer
@@ -196,6 +203,15 @@ Public Sub UXBWasmPrepareValueTypes(ByRef m As MIRModule, ByRef fn As MIRFunctio
         For j = 0 To fn.blocks(b).instructionCount - 1
             With fn.blocks(b).instructions(j)
                 UXBWasmRememberType .result, .resultType, 0
+                If .operandCount >= 2 AndAlso Trim(.result) <> "" Then
+                    Dim extOperandType As String = ""
+                    If UXBWasmIsExternalBig(UXBWasmValueType(.operands(0))) <> 0 Then extOperandType = UXBWasmValueType(.operands(0))
+                    If extOperandType = "" And UXBWasmIsExternalBig(UXBWasmValueType(.operands(1))) <> 0 Then extOperandType = UXBWasmValueType(.operands(1))
+                    If extOperandType <> "" Then
+                        Dim extResultSlot As Integer = UXBWasmVtSlot(UXBWasmSafeName(.result), 1)
+                        If extResultSlot >= 0 Then gWasmVtTypes(extResultSlot) = extOperandType
+                    End If
+                End If
                 UXBWasmCountAssignment .result
                 Select Case UXBWasmCanonicalOpcode(.opcode)
                 Case "STORE_VAR", "DIM", "UNION_FIELD_LOAD"
@@ -375,6 +391,30 @@ End Function
 Public Function UXBWasmTypedValue(ByVal rawValue As String, ByVal targetType As String) As String
     Dim litBits As ULongInt
     Dim bigSourceType As String = UXBWasmValueType(rawValue)
+    If UXBWasmIsExternalBig(targetType) <> 0 AndAlso UXBWasmIsExternalBig(bigSourceType) = 0 AndAlso UXBWasmIsBigInteger(bigSourceType) = 0 AndAlso UXBWasmIsText(bigSourceType) = 0 Then
+        Dim extFirst As String = Left(Trim(rawValue), 1)
+        If (extFirst >= "0" And extFirst <= "9") Or extFirst = "." Or extFirst = "+" Or extFirst = "-" Then
+            Dim extLiteralText As String = Trim(rawValue)
+            If InStr(extLiteralText, ".") = 0 And InStr(UCase(extLiteralText), "E") = 0 Then extLiteralText &= ".0"
+            Return UXBWasmBigService(0, UXBWasmStringLiteral(Chr(34) & extLiteralText & Chr(34)))
+        End If
+        Dim extSourceCarrier As String = UXBWasmCarrier(bigSourceType)
+        If extSourceCarrier = "i32" Then
+            Dim extBits As ULongInt, extLiteralKind As Integer = UXBWasmLiteralKind(rawValue, extBits)
+            If extLiteralKind <> 0 Then Return UXBWasmBigService(0, UXBWasmStringLiteral(Chr(34) & UXBWasmBitsI64Text(extBits) & ".0" & Chr(34)))
+            Return UXBWasmBigService(16, UXBWasmEmitValue(rawValue))
+        End If
+        If extSourceCarrier = "i64" Then
+            Return UXBWasmEmitValue(rawValue) & "      i32.const 0" & Chr(10) & "      call $ux_str_i64" & Chr(10)
+        End If
+        Dim extTextCode As String = "      i32.const " & LTrim(Str(UXBWasmHostCallId("STR"))) & Chr(10)
+        extTextCode &= UXBWasmTypedValue(rawValue, "F64")
+        extTextCode &= "      f64.const 0" & Chr(10) & "      f64.const 0" & Chr(10) & "      f64.const 0" & Chr(10) & "      call $uxb_host_number4" & Chr(10)
+        Return UXBWasmBigService(0, extTextCode & UXBWasmConvert("F64", "STRING"))
+    End If
+    If UXBWasmIsExternalBig(targetType) <> 0 AndAlso UXBWasmIsExternalBig(bigSourceType) = 0 AndAlso UXBWasmIsText(bigSourceType) <> 0 Then
+        Return UXBWasmBigService(0, UXBWasmEmitValue(rawValue))
+    End If
     If UXBWasmIsBigInteger(targetType) <> 0 AndAlso UXBWasmIsBigInteger(bigSourceType) = 0 AndAlso UXBWasmIsText(bigSourceType) = 0 Then
         ' A number becomes BIGINT text: the 64-bit lane exactly through the host BigInt text, narrower lanes through op 16.
         If UXBWasmCarrier(bigSourceType) = "i32" Then Return UXBWasmBigService(16, UXBWasmTypedValue(rawValue, "I32"))

@@ -1704,6 +1704,19 @@ End Function
 
 ' Return 0 for a scalar value list, 1 for a statically typed ARRAY, 2 for an
 ' existing provider path outside this scalar/ARRAY contract, and -1 on error.
+' S-221/S-222: kap ailesi (tipsiz LIST/DICT/SET ya da LIST OF T / SET OF T / DICT OF K, V).
+' Tipli LIST/SET icin eleman tipi gStep3EachElemType'a yazilir ve 4 doner.
+Dim Shared gStep3EachElemType As String
+Private Function Step3EachCollectionKind(ByRef sourceType As String) As Integer
+    gStep3EachElemType = ""
+    Dim st As String = UCase(Trim(sourceType))
+    If st = "LIST" Or st = "DICT" Or st = "SET" Then Return 2
+    If Left(st, 8) = "LIST OF " Then gStep3EachElemType = Trim(Mid(sourceType, 9)): Return 4
+    If Left(st, 7) = "SET OF " Then gStep3EachElemType = Trim(Mid(sourceType, 8)): Return 4
+    If Left(st, 8) = "DICT OF " Then Return 2
+    Return 0
+End Function
+
 Private Function Step3EachProviderKind(ByRef ps As ParseState, ByVal itemsNode As Integer, ByRef arrayInfo As UXBArrayMemoryInfo, ByRef errText As String) As Integer
     UXBArrayMemoryInfoReset arrayInfo
     If Step3ChildCount(ps, itemsNode) <> 1 Then Return 0
@@ -1711,7 +1724,12 @@ Private Function Step3EachProviderKind(ByRef ps As ParseState, ByVal itemsNode A
     If sourceNode = -1 Then Return 0
     Dim sourceKind As String = Step3NodeKind(ps, sourceNode)
     If sourceKind = "CALL_EXPR" And UCase(Trim(ps.ast.nodes(sourceNode).value)) = "ZIP" Then Return 3
-    If sourceKind <> "IDENT" And sourceKind <> "IDENTIFIER" Then Return 0
+    If sourceKind <> "IDENT" And sourceKind <> "IDENTIFIER" Then
+        ' S-221: LISTGET(dis, 0), s.urunler gibi ifadeler; tipi kap ailesiyse kap olarak gezilir.
+        Dim exprType As String, exprErr As String
+        If UXBStep3InferExprType(ps, sourceNode, exprType, exprErr) = 0 Then Return 0
+        Return Step3EachCollectionKind(UXBStep3TypeCanonical(exprType))
+    End If
 
     ' Resolve the actual lexical declaration before using the legacy name-based
     ' MemoryRef lookup. A same-named local scalar must not inherit a global
@@ -1740,6 +1758,8 @@ Private Function Step3EachProviderKind(ByRef ps As ParseState, ByVal itemsNode A
     Dim sourceType As String
     If UXBStep3InferExprType(ps, sourceNode, sourceType, errText) = 0 Then Return -1
     sourceType = UXBStep3TypeCanonical(sourceType)
+    Dim collKind As Integer = Step3EachCollectionKind(sourceType)
+    If collKind <> 0 Then Return collKind
     If sourceType = "LIST" Or sourceType = "DICT" Or sourceType = "SET" Or sourceType = TYPE_ARRAY Or UXBStep3TypeIsString(sourceType) <> 0 Or SemHasClassName(ps, sourceType) <> 0 Then Return 2
     Return 0
 End Function
@@ -1857,7 +1877,7 @@ Private Function Step3ValidateEachBindings(ByRef ps As ParseState, ByRef errText
             If eachKind = "FOR_EACH_STMT" Then
                 If providerKind = 1 Then
                     staticSupported = 1
-                ElseIf providerKind = 2 Then
+                ElseIf providerKind = 2 Or providerKind = 4 Then
                     Dim staticSourceNode As Integer = Step3ChildAt(ps, itemsNode, 0)
                     Dim staticSourceType As String
                     If staticSourceNode <> -1 And Step3ChildCount(ps, itemsNode) = 1 Then
@@ -1865,7 +1885,7 @@ Private Function Step3ValidateEachBindings(ByRef ps As ParseState, ByRef errText
                             staticSourceType = UXBStep3TypeCanonical(staticSourceType)
                             Dim staticNodeKind As String = Step3NodeKind(ps, staticSourceNode)
                             If (staticNodeKind = "IDENT" Or staticNodeKind = "IDENTIFIER") And _
-                               (staticSourceType = "LIST" Or staticSourceType = "DICT" Or staticSourceType = "SET") Then staticSupported = 1
+                               Step3EachCollectionKind(staticSourceType) <> 0 Then staticSupported = 1
                         End If
                     End If
                 End If
@@ -1911,8 +1931,14 @@ Private Function Step3ValidateEachBindings(ByRef ps As ParseState, ByRef errText
             ' the canonical dual-binding MIR ABI lands.
             If providerKind = 3 Then Continue For
 
-            If bindingIndex = 0 And providerKind = 1 Then
-                Dim elementType As String = UXBStep3TypeCanonical(arrayInfo.elementType)
+            If bindingIndex = 1 And providerKind = 4 Then Continue For
+            If bindingIndex = 0 And (providerKind = 1 Or providerKind = 4) Then
+                Dim elementType As String
+                If providerKind = 4 Then
+                    elementType = UXBStep3TypeCanonical(gStep3EachElemType)
+                Else
+                    elementType = UXBStep3TypeCanonical(arrayInfo.elementType)
+                End If
                 Dim classAssignmentHandled As Integer = 0
                 If SemHasClassName(ps, elementType) <> 0 Then
                     If SemHasClassName(ps, targetType) <> 0 Or SemFindInterfaceNode(ps, targetType) <> -1 Or targetType = TYPE_OBJECT Then
@@ -2457,6 +2483,17 @@ Private Function Step3RejectUnimplementedTypedPointer(ByRef ps As ParseState, By
     Return 1
 End Function
 
+Private Function Step3IsRecordTypeName(ByRef ps As ParseState, ByRef typeRaw As String) As Integer
+    Dim wanted As String = UCase(Trim(typeRaw))
+    If Left(wanted, 5) = "TYPE_" Then Return 0
+    If wanted = "" Then Return 0
+    For j As Integer = 0 To ps.ast.count - 1
+        If UCase(Trim(ps.ast.nodes(j).kind)) <> "TYPE_STMT" Then Continue For
+        If UCase(Trim(ps.ast.nodes(j).value)) = wanted Then Return 1
+    Next j
+    Return 0
+End Function
+
 Private Function Step3ValidateGenericCollectionBuiltins(ByRef ps As ParseState, ByRef errText As String) As Integer
     For i As Integer = 0 To ps.ast.count - 1
         Dim k As String = Step3NodeKind(ps, i)
@@ -2467,6 +2504,21 @@ Private Function Step3ValidateGenericCollectionBuiltins(ByRef ps As ParseState, 
            collectionCall <> "SETLEN" And collectionCall <> "SETADD" And collectionCall <> "SETHAS" And collectionCall <> "SETREMOVE" And collectionCall <> "SETCLEAR" Then Continue For
         Dim firstArg As Integer = Step3ChildAt(ps, i, 0)
         If firstArg = -1 Then Continue For
+        ' S-222: kap yalnizca tutamac/deger tasir; TYPE kaydi (deger tipli yapi) kopyalanmadan
+        ' sessizce 0 okunuyordu. Dort motorda ayni derleme hatasi: CLASS nesnesi kullanilir.
+        Dim recPos As Integer = -1
+        If collectionCall = "LISTADD" Or collectionCall = "SETADD" Then recPos = 1
+        If collectionCall = "LISTSET" Or collectionCall = "DICTSET" Then recPos = 2
+        If recPos <> -1 Then
+            Dim recArg As Integer = Step3ChildAt(ps, i, recPos)
+            Dim recType As String, recErr As String
+            If recArg <> -1 AndAlso UXBStep3InferExprType(ps, recArg, recType, recErr) <> 0 Then
+                If Step3IsRecordTypeName(ps, recType) <> 0 Then
+                    errText = "UXB_COLLECTION_RECORD: " & collectionCall & " cannot store TYPE record " & Trim(recType) & " (collections hold values and object handles; use a CLASS instead)"
+                    Return 0
+                End If
+            End If
+        End If
         Dim firstKind As String = Step3NodeKind(ps, firstArg)
         If firstKind <> "IDENT" And firstKind <> "IDENTIFIER" Then Continue For
         Dim family As String, elemType As String, keyType As String, valueType As String

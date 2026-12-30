@@ -9,7 +9,7 @@ Biçim tests/kv_kapanis ile aynıdır (aynı koşucu -Kok ile koşar):
   ak_<sozcuk>_<nn>.uxb                program
   expected/ak_<...>.txt               birebir beklenen çıktı
   expected/ak_<...>.contains.txt      ALL=<metin>: çıktı bu metni içermeli (olumsuz testler)
-  expected/ak_<...>.engines.txt       yalnız bu motorlar (yoksa altı motor)
+  expected/ak_<...>.engines.txt       yalnız bu motorlar (yoksa dört ürün motoru)
 
 Kullanım:
   python tests/anahtar_kapsam/uret_anahtar_testleri.py            # klasörü yeniden üretir
@@ -21,11 +21,17 @@ import ctypes, math, os, sys
 
 KOK = os.path.dirname(os.path.abspath(__file__))
 EXP = os.path.join(KOK, 'expected')
-URUN = 'MIR x64 JS WASM'          # ürün yolları; dondurulmuş AST yolları ayrıca görülsün diye çoğu testte motor listesi verilmez
+# R2/S-803: ürün motorları MIR, native x64, JS ve WASM'dır; AST ve eski
+# AST-x64 dondurulmuştur. Native-only yüzeylerin motor filtresi aşağıda
+# otomatik olarak MIR/x64'e daraltılır (S-822/S-346/S-686).
+URUN = 'MIR x64 JS WASM'
+NATIVE_ONLY = {'SADD', 'VARPTR', 'CODEPTR', 'LPTR', 'CODEVAR'}
 TESTLER = []                      # (sozcuk, ad, kaynak, beklenen | None, contains | None, motorlar | None, aciklama)
 
 
 def ekle(soz, kaynak, beklenen=None, contains=None, motorlar=None, aciklama=''):
+    if soz.upper() in NATIVE_ONLY:
+        motorlar = 'MIR x64'
     n = sum(1 for t in TESTLER if t[0] == soz) + 1
     ad = 'ak_%s_%02d' % (soz.lower(), n)
     TESTLER.append((soz, ad, kaynak.strip('\n'), beklenen, contains, motorlar, aciklama))
@@ -49,9 +55,8 @@ CIFTLER = [(0, 0), (0, 1), (1, 0), (1, 1), (6, 3), (12, 10), (-1, 0), (0, -1), (
 # ---------------------------------------------------------------- 1. mantık işleçleri (bit düzeyi)
 ISLEC = {
     'NAND': lambda a, b: ~(a & b), 'NOR': lambda a, b: ~(a | b), 'XNOR': lambda a, b: ~(a ^ b),
-    'IMP': lambda a, b: (~a) | b, 'CIMP': lambda a, b: a | (~b), 'NIMP': lambda a, b: a & ~b,
-    'NCIMP': lambda a, b: (~a) & b, 'IDA': lambda a, b: a, 'IDB': lambda a, b: b,
-    'NOTA': lambda a, b: ~a, 'NOTB': lambda a, b: ~b,
+    'EQV': lambda a, b: ~(a ^ b),
+    'IMP': lambda a, b: (~a) | b,
 }
 for soz, fn in ISLEC.items():
     for i, (a, b) in enumerate(CIFTLER[:13]):
@@ -61,7 +66,7 @@ for soz, fn in ISLEC.items():
             src = 'DIM a AS I32 = %d\nDIM b AS I32 = %d\nPRINT a %s b' % (a, b, soz)
         ekle(soz, src, str(ii(fn(a, b))), aciklama='bit düzeyi %s; beklenen Python ile 32 bit tümleyen' % soz)
     # bileşik kullanım: öncelik (50/40/45 düzeyleri) yerine parantezli açık ifade
-    ekle(soz, 'DIM s AS I32 = 0\nFOR i AS I32 = 0 TO 3\n    s = s + ((i %s 1) AND 1)\nNEXT\nPRINT s' % soz,
+    ekle(soz, 'DIM s AS I32 = 0\nFOR i AS I32 = 0 TO 3\n    s = s + ((i %s 1) & 1)\nNEXT\nPRINT s' % soz,
          str(sum(fn(i, 1) & 1 for i in range(4))), aciklama='döngü içinde %s' % soz)
 
 # ---------------------------------------------------------------- 2. kısa devre ANDALSO / ORELSE
@@ -232,7 +237,7 @@ for k, (kos, a, b) in enumerate([('1 > 0', '"evet"', '"hayir"'), ('0', '10', '20
 ekle('IFF', 'PRINT 1 IFF 1', contains='XNOR', aciklama='olumsuz (S-809): IFF işleç değildir, XNOR kullanılır')
 
 # ---------------------------------------------------------------- 11. kaldırılmış adlar (olumsuz)
-for soz in ('NXOR', 'EQV', 'EQA'):
+for soz in ('NXOR', 'EQA'):
     for a, b in [(1, 1), (0, 1), (5, 3)]:
         ekle(soz, 'PRINT %d %s %d' % (a, soz, b), contains='XNOR', aciklama='olumsuz (S-809): eski eş ad, XNOR kullanılır')
 for s in ('PRINT VALINT("42")', 'DIM x AS I32 = VALINT("7")\nPRINT x', 'PRINT VALINT("abc")'):
@@ -326,13 +331,19 @@ for ms in (5000, 6000, 7000, 10000, 20000, 30000, 12000, 14000, 15000, 25000, 60
          aciklama='TIMEOUT süresi içinde biten komut normal sonuç verir')
 
 # ---------------------------------------------------------------- 15. DEF ailesi (harfe göre varsayılan tip)
-for soz, tip, deger, bek in [('DEFINT', 'I32', '7', '7'), ('DEFLNG', 'I64', '3000000000', '3000000000'), ('DEFSNG', 'F32', '1.5', '1.5'),
-                             ('DEFDBL', 'F64', '2.25', '2.25'), ('DEFSTR', 'STRING', '"abc"', 'abc'), ('DEFBYT', 'U8', '200', '200'),
+for soz, tip, deger, bek in [('DEFINT', 'I32', '7', '7'), ('DEFLNG', 'I32', '7', '7'), ('DEFSNG', 'F32', '1.5', '1.5'),
+                             ('DEFDBL', 'F64', '2.25', '2.25'), ('DEFSTR', 'STRING', '"abc"', 'abc'), ('DEFBYT', 'I8', '-100', '-100'),
                              ('DEFEXT', 'F80', '0.5', '0.5')]:
     ekle(soz, '%s Z\nZsayi = %s\nPRINT Zsayi' % (soz, deger), bek, aciklama='%s: Z ile başlayan bildirimsiz ad %s olur' % (soz, tip))
     ekle(soz, '%s A-C\nBdeg = %s\nPRINT Bdeg' % (soz, deger), bek)
     if soz != 'DEFINT':
         ekle(soz, '%s Q\nDIM Qx AS I32 = 4\nPRINT Qx' % soz, '4', aciklama='açık DIM, DEF varsayılanını ezer')
+    if soz == 'DEFLNG':
+        ekle(soz, '%s Z\nZsayi = 3000000000\nPRINT Zsayi' % soz,
+             contains='integer literal out of range', aciklama='olumsuz: DEFLNG örtük I32 sınırını aşamaz (S-814)')
+    if soz == 'DEFBYT':
+        ekle(soz, '%s Z\nZsayi = 200\nPRINT Zsayi' % soz,
+             contains='integer literal out of range', aciklama='olumsuz: DEFBYT örtük I8 sınırını aşamaz (S-814)')
 
 # ---------------------------------------------------------------- 16. görev grubu, dosya boyu
 for n in (1, 3):
@@ -360,6 +371,10 @@ def yaz():
             open(os.path.join(EXP, ad + '.txt'), 'w', encoding='utf-8', newline='\r\n').write(bek + '\n')
         if cont is not None:
             open(os.path.join(EXP, ad + '.contains.txt'), 'w', encoding='utf-8', newline='\r\n').write('ALL=%s\n' % cont)
+            # Her olumsuz üretimin çıkış kodu açıkça sözleşmeye yazılır.
+            # S-819 READONLY/IMMUTABLE ihlali derleme kodu 11, diğer retler 1'dir.
+            rc = '11' if soz in ('READONLY', 'IMMUTABLE') and 'değiştirilemez' in acik else '1'
+            open(os.path.join(EXP, ad + '.rc.txt'), 'w', encoding='utf-8', newline='\r\n').write('ALL=%s\n' % rc)
         if mot is not None:
             open(os.path.join(EXP, ad + '.engines.txt'), 'w', encoding='utf-8', newline='\r\n').write(mot + '\n')
     say = {}

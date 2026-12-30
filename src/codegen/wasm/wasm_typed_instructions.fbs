@@ -227,10 +227,10 @@ Private Function UXBWasmTypedInstruction(ByRef m As MIRModule, ByRef ins As MIRI
     ' S-778: BIGINT arithmetic, comparison, negation, BIGINIT, PRINT and STR go to the host BigInt service (id 195).
     Dim bigOpIndex As Integer = 0
     Select Case op
-    Case "ADD": bigOpIndex = 1
-    Case "SUB": bigOpIndex = 2
-    Case "MUL": bigOpIndex = 3
-    Case "DIV": bigOpIndex = IIf(InStr(UCase(ins.opcode), "IDIV") > 0 Or InStr(ins.opcode, "\") > 0, 5, 4)
+    Case "ADD", "FADD": bigOpIndex = 1
+    Case "SUB", "FSUB": bigOpIndex = 2
+    Case "MUL", "FMUL": bigOpIndex = 3
+    Case "DIV", "FDIV": bigOpIndex = IIf(InStr(UCase(ins.opcode), "IDIV") > 0 Or InStr(ins.opcode, "\") > 0, 5, 4)
     Case "MOD": bigOpIndex = 6
     Case "EQ": bigOpIndex = 7
     Case "NE": bigOpIndex = 8
@@ -241,18 +241,27 @@ Private Function UXBWasmTypedInstruction(ByRef m As MIRModule, ByRef ins As MIRI
     Case "NEG": bigOpIndex = 13
     End Select
     If bigOpIndex > 0 AndAlso Trim(ins.result) <> "" AndAlso ins.operandCount >= IIf(bigOpIndex = 13, 1, 2) Then
-        Dim bigLeft As Integer = UXBWasmIsBigInteger(UXBWasmValueType(ins.operands(0)))
+        Dim bigLeft As Integer = UXBWasmIsBigInteger(UXBWasmValueType(ins.operands(0))) Or UXBWasmIsExternalBig(UXBWasmValueType(ins.operands(0)))
         Dim bigRight As Integer = 0
-        If bigOpIndex <> 13 Then bigRight = UXBWasmIsBigInteger(UXBWasmValueType(ins.operands(1)))
-        If bigLeft <> 0 Or bigRight <> 0 Or (bigOpIndex < 7 AndAlso UXBWasmIsBigInteger(resultType) <> 0) Then
+        If bigOpIndex <> 13 Then bigRight = UXBWasmIsBigInteger(UXBWasmValueType(ins.operands(1))) Or UXBWasmIsExternalBig(UXBWasmValueType(ins.operands(1)))
+        If bigLeft <> 0 Or bigRight <> 0 Or (bigOpIndex < 7 AndAlso (UXBWasmIsBigInteger(resultType) <> 0 Or UXBWasmIsExternalBig(resultType) <> 0)) Then
             If UXBWasmIsText(UXBWasmValueType(ins.operands(0))) <> 0 Or (bigOpIndex <> 13 AndAlso UXBWasmIsText(UXBWasmValueType(ins.operands(1))) <> 0) Then
                 errText = "UXB_MIXED_STRING_NUMERIC: BIGINT and text do not mix without an explicit BIGINIT or STR"
                 Return ""
             End If
             s = "      i32.const 195" & Chr(10) & "      i32.const " & LTrim(Str(bigOpIndex)) & Chr(10)
-            s &= UXBWasmTypedValue(ins.operands(0), "BIGINT")
-            If bigOpIndex = 13 Then s &= "      i32.const 0" & Chr(10) Else s &= UXBWasmTypedValue(ins.operands(1), "BIGINT")
-            Dim bigWantsNumber As Integer = IIf(bigOpIndex >= 7 And bigOpIndex <= 12, 1, IIf(UXBWasmIsBigInteger(resultType) = 0, 1, 0))
+            Dim extTarget As String = IIf(UXBWasmIsExternalBig(resultType) <> 0, resultType, "BIGINT")
+            If UXBWasmIsExternalBig(UXBWasmValueType(ins.operands(0))) <> 0 Or (bigOpIndex <> 13 AndAlso UXBWasmIsExternalBig(UXBWasmValueType(ins.operands(1))) <> 0) Then
+                If UXBWasmIsExternalBig(resultType) = 0 Then
+                    extTarget = IIf(UXBWasmIsExternalBig(UXBWasmValueType(ins.operands(0))) <> 0, UXBWasmValueType(ins.operands(0)), UXBWasmValueType(ins.operands(1)))
+                    Dim extResultSlot As Integer = UXBWasmVtSlot(UXBWasmSafeName(ins.result), 1)
+                    If extResultSlot >= 0 Then gWasmVtTypes(extResultSlot) = extTarget
+                    resultType = extTarget
+                End If
+            End If
+            s &= UXBWasmTypedValue(ins.operands(0), extTarget)
+            If bigOpIndex = 13 Then s &= "      i32.const 0" & Chr(10) Else s &= UXBWasmTypedValue(ins.operands(1), extTarget)
+            Dim bigWantsNumber As Integer = IIf(UXBWasmIsExternalBig(extTarget) <> 0 And bigOpIndex < 7, 2, IIf(bigOpIndex >= 7 And bigOpIndex <= 12, 1, IIf(UXBWasmIsBigInteger(resultType) = 0 And UXBWasmIsExternalBig(resultType) = 0, 1, 0)))
             s &= "      i32.const " & LTrim(Str(bigWantsNumber)) & Chr(10) & "      call $uxb_host_call4" & Chr(10)
             If bigWantsNumber <> 0 Then s &= UXBWasmConvert("I32", resultType)
             Return s & UXBWasmEmitVarSet(ins.result)
@@ -264,23 +273,24 @@ Private Function UXBWasmTypedInstruction(ByRef m As MIRModule, ByRef ins As MIRI
             If ins.operandCount <> 3 Then errText = "BIGINIT requires a kind and a value": Return ""
             Dim bigKind As String = UCase(Trim(ins.operands(1)))
             If Left(bigKind, 1) = Chr(34) Then bigKind = Mid(bigKind, 2, Len(bigKind) - 2)
-            If bigKind <> "BIGINT" And bigKind <> "BIGI" Then
-                errText = "UXB_WASM_BIG_RUNTIME_REQUIRED: BIGINIT " & bigKind & " needs the external precision runtime (native targets); the WASM target has BIGINT only"
+            If bigKind <> "BIGINT" And bigKind <> "BIGI" And bigKind <> "BIGF" And bigKind <> "BIGD" And bigKind <> "BALL" Then
+                errText = "UXB_WASM_BIG_RUNTIME_REQUIRED: BIGINIT " & bigKind & " is unsupported"
                 Return ""
             End If
             Dim bigInitValueType As String = UXBWasmValueType(ins.operands(2))
-            s = UXBWasmBigService(0, UXBWasmTypedValue(ins.operands(2), IIf(UXBWasmIsText(bigInitValueType) <> 0, "STRING", "BIGINT")))
+            Dim bigInitTarget As String = IIf(UXBWasmIsText(bigInitValueType) <> 0, "STRING", IIf(UXBWasmIsExternalBig(bigKind), bigKind, "BIGINT"))
+            s = UXBWasmBigService(0, UXBWasmTypedValue(ins.operands(2), bigInitTarget))
             If ins.result <> "" Then
                 ' The lowering stamps BIGINIT's temp with a generic big type; on this target it holds BIGINT text, and
                 ' the instructions that read it must see that (a store would otherwise convert the handle as a number).
                 Dim bigInitSlot As Integer = UXBWasmVtSlot(UXBWasmSafeName(ins.result), 1)
-                If bigInitSlot >= 0 Then gWasmVtTypes(bigInitSlot) = "BIGINT"
+                If bigInitSlot >= 0 Then gWasmVtTypes(bigInitSlot) = bigKind
                 Return s & UXBWasmEmitVarSet(ins.result)
             End If
             Return s & "      drop" & Chr(10)
         End If
         If (bigCallName = "PRINT" Or bigCallName = "STR" Or bigCallName = "STR$") AndAlso ins.operandCount >= 2 Then
-            If UXBWasmIsBigInteger(UXBWasmValueType(ins.operands(1))) <> 0 Then
+            If UXBWasmIsBigInteger(UXBWasmValueType(ins.operands(1))) <> 0 Or UXBWasmIsExternalBig(UXBWasmValueType(ins.operands(1))) <> 0 Then
                 s = UXBWasmBigService(14, UXBWasmEmitValue(ins.operands(1)))
                 If bigCallName = "PRINT" Then Return s & "      call $uxb_print_string" & Chr(10)
                 If ins.result <> "" Then Return s & UXBWasmEmitVarSet(ins.result)

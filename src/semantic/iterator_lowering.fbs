@@ -273,18 +273,33 @@ End Function
 ' (LISTLEN/LISTGET, DICTLEN/DICTKEYAT/DICTVALUEAT, SETLEN/SETMEMBERAT).
 ' Their FOR EACH snapshot owners carry provider-specific clear operations so
 ' early unwind cannot accidentally use LISTCLEAR for a non-LIST handle.
-Function MIREachSingleListInfo(ByRef ps As ParseState, ByVal itemsNode As Integer, ByRef nameOut As String) As Integer
+' S-221/S-222: EACH kaynagi kap ailesinden mi? Tipsiz (LIST) ya da tipli (LIST OF T) bildirim,
+' ya da kap tipli bir ifade (LISTGET(dis, 0), s.urunler). Ifade kaynaginda nameOut bos kalir;
+' kanonik yol kaynagi zaten MIRLowerExprNode ile indirir.
+Private Function MIREachSingleCollInfo(ByRef ps As ParseState, ByVal itemsNode As Integer, ByRef family As String, ByRef nameOut As String) As Integer
     nameOut = ""
     If itemsNode < 0 Or itemsNode >= ps.ast.count Then Return 0
     Dim first As Integer = ps.ast.nodes(itemsNode).firstChild
     If first = -1 OrElse ps.ast.nodes(first).nextSibling <> -1 Then Return 0
     Dim k As String = UCase(Trim(ps.ast.nodes(first).kind))
-    If k <> "IDENT" And k <> "IDENTIFIER" And k <> "VAR" And k <> "VAR_REF" Then Return 0
     Dim declaredType As String
-    If UXBFindDeclaredTypeForMemoryOperand(ps, ps.ast.nodes(first).value, declaredType) = 0 Then Return 0
-    If UCase(Trim(declaredType)) <> "LIST" Then Return 0
-    nameOut = ps.ast.nodes(first).value
+    Dim isName As Integer = 0
+    If k = "IDENT" Or k = "IDENTIFIER" Or k = "VAR" Or k = "VAR_REF" Then
+        If UXBFindDeclaredTypeForMemoryOperand(ps, ps.ast.nodes(first).value, declaredType) = 0 Then Return 0
+        isName = 1
+    Else
+        Dim inferErr As String
+        If UXBStep3InferExprType(ps, first, declaredType, inferErr) = 0 Then Return 0
+    End If
+    declaredType = UCase(Trim(declaredType))
+    If Left(declaredType, 5) = "TYPE_" Then declaredType = Mid(declaredType, 6)
+    If declaredType <> family And Left(declaredType, Len(family) + 4) <> family & " OF " Then Return 0
+    If isName <> 0 Then nameOut = ps.ast.nodes(first).value
     Return 1
+End Function
+
+Function MIREachSingleListInfo(ByRef ps As ParseState, ByVal itemsNode As Integer, ByRef nameOut As String) As Integer
+    Return MIREachSingleCollInfo(ps, itemsNode, "LIST", nameOut)
 End Function
 
 ' Lowers "FOR EACH item[, idx] IN listVar" / "DO EACH item[, idx] IN listVar"
@@ -914,17 +929,7 @@ End Function
 
 ' Returns 1 when itemsNode is a single IDENT declared AS DICT.
 Function MIREachSingleDictInfo(ByRef ps As ParseState, ByVal itemsNode As Integer, ByRef nameOut As String) As Integer
-    nameOut = ""
-    If itemsNode < 0 Or itemsNode >= ps.ast.count Then Return 0
-    Dim first As Integer = ps.ast.nodes(itemsNode).firstChild
-    If first = -1 OrElse ps.ast.nodes(first).nextSibling <> -1 Then Return 0
-    Dim k As String = UCase(Trim(ps.ast.nodes(first).kind))
-    If k <> "IDENT" And k <> "IDENTIFIER" And k <> "VAR" And k <> "VAR_REF" Then Return 0
-    Dim declaredType As String
-    If UXBFindDeclaredTypeForMemoryOperand(ps, ps.ast.nodes(first).value, declaredType) = 0 Then Return 0
-    If UCase(Trim(declaredType)) <> "DICT" Then Return 0
-    nameOut = ps.ast.nodes(first).value
-    Return 1
+    Return MIREachSingleCollInfo(ps, itemsNode, "DICT", nameOut)
 End Function
 
 ' Lowers "FOR EACH key[, value] IN dictVar" / "DO EACH key[, value] IN dictVar"
@@ -1112,17 +1117,7 @@ End Function
 
 ' Returns 1 when itemsNode is a single IDENT declared AS SET.
 Function MIREachSingleSetInfo(ByRef ps As ParseState, ByVal itemsNode As Integer, ByRef nameOut As String) As Integer
-    nameOut = ""
-    If itemsNode < 0 Or itemsNode >= ps.ast.count Then Return 0
-    Dim first As Integer = ps.ast.nodes(itemsNode).firstChild
-    If first = -1 OrElse ps.ast.nodes(first).nextSibling <> -1 Then Return 0
-    Dim k As String = UCase(Trim(ps.ast.nodes(first).kind))
-    If k <> "IDENT" And k <> "IDENTIFIER" And k <> "VAR" And k <> "VAR_REF" Then Return 0
-    Dim declaredType As String
-    If UXBFindDeclaredTypeForMemoryOperand(ps, ps.ast.nodes(first).value, declaredType) = 0 Then Return 0
-    If UCase(Trim(declaredType)) <> "SET" Then Return 0
-    nameOut = ps.ast.nodes(first).value
-    Return 1
+    Return MIREachSingleCollInfo(ps, itemsNode, "SET", nameOut)
 End Function
 
 ' Lowers "FOR EACH member[, idx] IN setVar" / "DO EACH member[, idx] IN setVar"

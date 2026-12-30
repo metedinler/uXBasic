@@ -275,7 +275,6 @@ Sub UXBOutputContractReadCli(ByRef p As UXBOutputContractPaths)
     If p.symbolTableJsonOutPath = "" Then p.symbolTableJsonOutPath = p.artifactRoot & "/semantic/symbols.json"
     If p.semanticDiagnosticsJsonOutPath = "" Then p.semanticDiagnosticsJsonOutPath = p.artifactRoot & "/semantic/semantic_diagnostics.json"
     If p.mirOptReportJsonOutPath = "" Then p.mirOptReportJsonOutPath = p.artifactRoot & "/mir/mir_opt_report.json"
-    If p.backendReportJsonOutPath = "" Then p.backendReportJsonOutPath = p.backendMatrixJsonOutPath
     If p.jsOutPath = "" Then p.jsOutPath = p.webRoot & "/js/output.js"
     If p.jsRuntimeOutPath = "" Then
         Dim jsOutDir As String
@@ -682,6 +681,19 @@ Function UXBOutputContractAfterMir(ByRef paths As UXBOutputContractPaths, ByRef 
     Return 1
 End Function
 
+Private Function UXBOutputContractSurfaceMatrixJson() As String
+    Dim q As String = Chr(34)
+    Dim payload As String = UXBGenerateSurfaceBackendMatrixJson()
+    If Trim(payload) = "" Then Return ""
+    Dim j As String
+    j = "{" & Chr(10)
+    j &= "  " & q & "schema" & q & ": " & q & "uxb.surface_backend_matrix.v1" & q & "," & Chr(10)
+    j &= "  " & q & "status" & q & ": " & q & "PASS" & q & "," & Chr(10)
+    j &= "  " & q & "entries" & q & ": " & payload
+    j &= "}" & Chr(10)
+    Return j
+End Function
+
 Function UXBOutputContractAfterBackend(ByRef paths As UXBOutputContractPaths, ByRef backendJsonText As String, ByRef errText As String) As Integer
     errText = ""
     If UXBOutputPathRequested(paths.backendReportJsonOutPath) <> 0 Then
@@ -691,13 +703,16 @@ Function UXBOutputContractAfterBackend(ByRef paths As UXBOutputContractPaths, By
         End If
         If UXBOutputWriteText(paths.backendReportJsonOutPath, backendJsonText, errText) = 0 Then Return 0
     End If
-    ' --backend-matrix-json-out is a separate requested artifact when the
-    ' caller supplied a distinct path. Keep its schema/status contract equal
-    ' to the backend report rather than silently dropping the option.
+    ' --backend-matrix-json-out is a separate surface x target matrix. Do not
+    ' overwrite it with the single backend result envelope. The matrix is
+    ' generated from the canonical surface registry and has its own schema.
     If UXBOutputPathRequested(paths.backendMatrixJsonOutPath) <> 0 Then
-        If paths.backendMatrixJsonOutPath <> paths.backendReportJsonOutPath Then
-            If UXBOutputWriteText(paths.backendMatrixJsonOutPath, backendJsonText, errText) = 0 Then Return 0
+        Dim matrixJsonText As String = UXBOutputContractSurfaceMatrixJson()
+        If Trim(matrixJsonText) = "" Then
+            errText = "backend matrix istendi ama yüzey matrisi yok"
+            Return 0
         End If
+        If UXBOutputWriteText(paths.backendMatrixJsonOutPath, matrixJsonText, errText) = 0 Then Return 0
     End If
     Return 1
 End Function
@@ -750,9 +765,9 @@ Function UXBOutputContractStandardizeRequestedJson(ByRef paths As UXBOutputContr
 
     ' Legacy public aliases are parsed by main_program_entry rather than
     ' stored in UXBOutputContractPaths; include them in the same contract gate.
-    Dim aliasPaths(0 To 16) As String
+    Dim aliasPaths(0 To 17) As String
     Dim aliasIndex As Integer
-    For aliasIndex = 0 To 16: aliasPaths(aliasIndex) = "": Next aliasIndex
+    For aliasIndex = 0 To 17: aliasPaths(aliasIndex) = "": Next aliasIndex
     GetArgValue "--ast-json-out", aliasPaths(0)
     GetArgValue "--hir-json-out", aliasPaths(1)
     GetArgValue "--ir-json-out", aliasPaths(2)
@@ -770,7 +785,8 @@ Function UXBOutputContractStandardizeRequestedJson(ByRef paths As UXBOutputContr
     GetArgValue "--mir-verify-semantic-json-out", aliasPaths(14)
     GetArgValue "--parser-ast-json-out", aliasPaths(15)
     GetArgValue "--semantic-mir-json-out", aliasPaths(16)
-    For i = 0 To 16
+    GetArgValue "--layer-timing-json-out", aliasPaths(17)
+    For i = 0 To 17
         If Trim(aliasPaths(i)) = "" Or Dir(aliasPaths(i)) = "" Then Continue For
         Dim aliasText As String
         If UXBArtifactReadTextFile(aliasPaths(i), aliasText, errText) = 0 Then Return 0

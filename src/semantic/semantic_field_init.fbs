@@ -129,6 +129,14 @@ Private Function SemFiFieldIsStatic(ByRef ps As ParseState, ByVal fieldNode As I
     Return 0
 End Function
 
+Private Function SemFiCollectionKind(ByRef typeRaw As String) As Integer
+    Dim tt As String = UCase(Trim(typeRaw))
+    If tt = "LIST" OrElse Left(tt, 8) = "LIST OF " Then Return 2
+    If tt = "DICT" OrElse Left(tt, 8) = "DICT OF " Then Return 3
+    If tt = "SET" OrElse Left(tt, 7) = "SET OF " Then Return 4
+    Return 0
+End Function
+
 Private Function SemFiFind(ByRef ownerType As String, ByRef fieldName As String) As Integer
     For i As Integer = 0 To gSemFiCount - 1
         If gSemFiEntries(i).ownerType = ownerType AndAlso gSemFiEntries(i).fieldName = fieldName Then Return i
@@ -154,6 +162,10 @@ Private Function SemFiRecordHasInits(ByRef ps As ParseState, ByRef recType As St
 End Function
 
 Private Function SemFiPlaceholder(ByVal initExpr As Integer) As String
+    ' S-331: ilk degersiz LIST/DICT/SET alani bos kapla dogar (DIM x AS LIST ile ayni); kurucu metni.
+    If initExpr = -2 Then Return "LIST_NEW()"
+    If initExpr = -3 Then Return "DICT_NEW()"
+    If initExpr = -4 Then Return "SET_NEW()"
     If gSemFiPhCount > UBound(gSemFiPh) Then ReDim Preserve gSemFiPh(gSemFiPhCount * 2 + 8)
     gSemFiPh(gSemFiPhCount) = initExpr
     gSemFiPhCount += 1
@@ -311,7 +323,12 @@ Private Function SemFiArrayCode(ByRef ps As ParseState, ByRef arrName As String,
         End If
         code &= "FOR " & tag & d & " = " & loText & " TO " & hiText & nl
     Next d
-    If SemFiEmitRecord(ps, recType, arrName & "(" & idxText & ")", code, 0, origin, errText) = 0 Then Return 0
+    If Left(recType, 6) = "@COLL:" Then
+        ' S-331: kap tipli dizinin her ogesi bos kapla dogar.
+        code &= arrName & "(" & idxText & ") = " & SemFiPlaceholder(-CInt(Mid(recType, 7))) & nl
+    ElseIf SemFiEmitRecord(ps, recType, arrName & "(" & idxText & ")", code, 0, origin, errText) = 0 Then
+        Return 0
+    End If
     For d = dims To 1 Step -1
         code &= "NEXT " & tag & d & nl
     Next d
@@ -321,6 +338,18 @@ End Function
 Declare Function SemFiClassInitCode(ByRef ps As ParseState, ByVal classNode As Integer, ByRef code As String, ByRef errText As String) As Integer
 
 ' --- Faz A: toplama, DIM/REDIM, STATIC alanlar, kurucusuz siniflara bos kurucu ------------------------------
+' S-331: ilk degersiz, sinirli kap tipli dizi bildirimi var mi (DIM dz(2) AS LIST).
+Private Function SemFiHasCollectionArray(ByRef ps As ParseState, ByVal upTo As Integer) As Integer
+    For j As Integer = 0 To upTo - 1
+        Dim jk As String = UCase(Trim(ps.ast.nodes(j).kind))
+        If jk <> "DIM_DECL" AndAlso jk <> "REDIM_DECL" Then Continue For
+        If SemFiDeclBounds(ps, j) < 0 Then Continue For
+        If SemFiCollectionKind(SemFiTypeOfField(ps, j)) <> 0 Then Return 1
+        If jk = "REDIM_DECL" Then Return 1
+    Next j
+    Return 0
+End Function
+
 Private Function SemNormalizeFieldInits(ByRef ps As ParseState, ByRef errText As String) As Integer
     SemVcIndexRefresh   ' S-766: SemVcDeclOf/SemVcFindRecord ad dizini bu gecit icin taze kurulur (semantic_value_copy.fbs)
     gSemFiCount = 0: gSemFiPhCount = 0: gSemFiSeq = 0: gSemFiAliasCount = 0
@@ -339,7 +368,23 @@ Private Function SemNormalizeFieldInits(ByRef ps As ParseState, ByRef errText As
             prev = ch
             ch = ps.ast.nodes(ch).nextSibling
         Loop
-        If initNode < 0 Then Continue For
+        If initNode < 0 Then
+            ' S-331: ilk degersiz kap alani (dizi/STATIC/UNION degil) icin ortuk bos kap girdisi.
+            Dim collKind As Integer = SemFiCollectionKind(SemFiTypeOfField(ps, i))
+            ' Kayit (TYPE) alani MIR kayit acilimi kurar (MIRLowerTypeFieldDefaults); burada yalniz CLASS alani.
+            If collKind = 0 OrElse SemFiFieldIsArray(ps, i) <> 0 OrElse fk <> "CLASS_FIELD" Then Continue For
+            If fk = "CLASS_FIELD" AndAlso SemFiFieldIsStatic(ps, i) <> 0 Then Continue For
+            Dim cOwner As Integer = ps.ast.nodes(i).parent
+            If fk = "TYPE_FIELD" AndAlso cOwner >= 0 AndAlso Left(UCase(ps.ast.nodes(cOwner).op), 5) = "UNION" Then Continue For
+            If gSemFiCount > UBound(gSemFiEntries) Then ReDim Preserve gSemFiEntries(gSemFiCount * 2 + 8)
+            With gSemFiEntries(gSemFiCount)
+                .ownerType = IIf(cOwner >= 0, UCase(Trim(ps.ast.nodes(cOwner).value)), "")
+                .fieldName = UCase(Trim(ps.ast.nodes(i).value)): .initExpr = -collKind
+                .isStatic = 0: .isClass = IIf(fk = "CLASS_FIELD", 1, 0)
+            End With
+            gSemFiCount += 1
+            Continue For
+        End If
         ' INIT_EXPR alan dugumunden ayrilir: yerlesim/motorlar alanda yalniz bildirim gorur
         If prev < 0 Then ps.ast.nodes(i).firstChild = ps.ast.nodes(initNode).nextSibling Else ps.ast.nodes(prev).nextSibling = ps.ast.nodes(initNode).nextSibling
         ps.ast.nodes(initNode).nextSibling = -1
@@ -368,7 +413,7 @@ Private Function SemNormalizeFieldInits(ByRef ps As ParseState, ByRef errText As
         End With
         gSemFiCount += 1
     Next i
-    If gSemFiCount = 0 Then Return 1
+    If gSemFiCount = 0 AndAlso SemFiHasCollectionArray(ps, originalCount) = 0 Then Return 1
     SemFiResolveStart ps
 
     ' STATIC sinif alanlari: program basinda bir kez
@@ -399,7 +444,23 @@ Private Function SemNormalizeFieldInits(ByRef ps As ParseState, ByRef errText As
                     Dim origDecl As Integer = SemVcDeclOf(ps, i, realNm)
                     If origDecl >= 0 Then recType = SemVcTypeRefOf(ps, origDecl)
                 End If
-                If recType <> "" AndAlso SemFiRecordHasInits(ps, recType, 0) <> 0 AndAlso SemFiDeclHasInit(ps, d) = 0 Then
+                Dim collArrKind As Integer = 0
+                If recType = "" OrElse SemVcFindRecord(ps, recType) < 0 Then
+                    Dim declTypeText As String = SemFiTypeOfField(ps, d)
+                    If declTypeText = "" AndAlso dk = "REDIM_DECL" Then
+                        Dim origDecl2 As Integer = SemVcDeclOf(ps, i, realNm)
+                        If origDecl2 >= 0 Then declTypeText = SemFiTypeOfField(ps, origDecl2)
+                    End If
+                    collArrKind = SemFiCollectionKind(declTypeText)
+                End If
+                If collArrKind <> 0 AndAlso SemFiDeclHasInit(ps, d) = 0 AndAlso UCase(Trim(ps.ast.nodes(i).op)) <> "PRESERVE" Then
+                    Dim cBnd As Integer = SemFiDeclBounds(ps, d)
+                    Dim cDims As Integer = 0
+                    If cBnd >= 0 Then cDims = SemChildCount(ps, cBnd)
+                    If cDims > 0 Then
+                        If SemFiArrayCode(ps, nm, cDims, cBnd, "@COLL:" & LTrim(Str(collArrKind)), i, code, errText) = 0 Then Return 0
+                    End If
+                ElseIf recType <> "" AndAlso SemFiRecordHasInits(ps, recType, 0) <> 0 AndAlso SemFiDeclHasInit(ps, d) = 0 Then
                     Dim bnd As Integer = SemFiDeclBounds(ps, d)
                     Dim dims As Integer = 0
                     If bnd >= 0 Then dims = SemChildCount(ps, bnd)

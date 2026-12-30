@@ -395,12 +395,55 @@ End Function
 ' The builtin registry intentionally returns TYPE_OBJECT for LISTGET/DICTGET,
 ' but a typed `LIST OF T`/`DICT OF K,V` receiver gives the call a stronger
 ' result type before assignment compatibility is checked.
+' S-864: tipli kap TYPE_REF'inden okunan oge tipi (LIST OF T -> T, DICT OF K,V -> V).
+Private Function UXBStep3CollReadTypeOfRef(ByRef ps As ParseState, ByVal tr As Integer, ByRef typeOut As String) As Integer
+    Dim family As String = UCase(Trim(ps.ast.nodes(tr).value))
+    Dim tc As Integer = ps.ast.nodes(tr).firstChild
+    If Left(family, 4) = "LIST" And tc <> -1 Then typeOut = UXBStep3TypeCanonical(ps.ast.nodes(tc).value): Return IIf(typeOut <> "", 1, 0)
+    If Left(family, 4) = "DICT" AndAlso tc <> -1 Then
+        Dim valueNode As Integer = ps.ast.nodes(tc).nextSibling
+        If valueNode <> -1 Then typeOut = UXBStep3TypeCanonical(ps.ast.nodes(valueNode).value): Return IIf(typeOut <> "", 1, 0)
+    End If
+    Return 0
+End Function
+
+' S-864: yontem icinde kap bir sinif alaniysa (`l` ya da `THIS.l`) tipi CLASS_FIELD'in TYPE_REF'indedir.
+Private Function UXBStep3FieldCollReadType(ByRef ps As ParseState, ByVal ctx As Integer, ByRef nameU As String, ByRef typeOut As String) As Integer
+    Dim p As Integer = ctx
+    Do While p >= 0 AndAlso UCase(Trim(ps.ast.nodes(p).kind)) <> "CLASS_STMT"
+        p = ps.ast.nodes(p).parent
+    Loop
+    If p < 0 Then Return 0
+    Dim ch As Integer = ps.ast.nodes(p).firstChild
+    Do While ch <> -1
+        If UCase(Trim(ps.ast.nodes(ch).kind)) = "CLASS_FIELD" AndAlso UCase(Trim(ps.ast.nodes(ch).value)) = nameU Then
+            Dim tr As Integer = ps.ast.nodes(ch).firstChild
+            Do While tr <> -1
+                If UCase(Trim(ps.ast.nodes(tr).kind)) = "TYPE_REF" Then Return UXBStep3CollReadTypeOfRef(ps, tr, typeOut)
+                tr = ps.ast.nodes(tr).nextSibling
+            Loop
+            Return 0
+        End If
+        ch = ps.ast.nodes(ch).nextSibling
+    Loop
+    Return 0
+End Function
+
 Private Function UXBStep3GenericReadElementType(ByRef ps As ParseState, ByVal callNode As Integer, ByRef typeOut As String) As Integer
     typeOut = ""
     Dim firstArg As Integer = UXBStep3ChildNodeAt(ps, callNode, 0)
     If firstArg = -1 Then Return 0
     Dim fk As String = UCase(Trim(ps.ast.nodes(firstArg).kind))
+    If fk = "FIELD_EXPR" Then
+        Dim recv As Integer = ps.ast.nodes(firstArg).left
+        If recv >= 0 Then
+            Dim rw As String = UCase(Trim(ps.ast.nodes(recv).value))
+            If rw = "THIS" Or rw = "ME" Then Return UXBStep3FieldCollReadType(ps, callNode, UCase(Trim(ps.ast.nodes(firstArg).value)), typeOut)
+        End If
+        Return 0
+    End If
     If fk <> "IDENT" AndAlso fk <> "IDENTIFIER" Then Return 0
+    If UXBStep3FieldCollReadType(ps, callNode, UCase(Trim(ps.ast.nodes(firstArg).value)), typeOut) <> 0 Then Return 1
     Dim declared As String
     If UXBStep3DeclaredVarTypeRawFromAst(ps, ps.ast.nodes(firstArg).value, declared) = 0 Then Return 0
     declared = UCase(Trim(declared))

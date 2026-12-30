@@ -1,4 +1,6 @@
 # uXBasic Sorun Takip Defteri
+> **ÖNCE OKU (Codex ve her test üreticisi, 2026-12-29):** Dil yüzeyi ve bağlayıcı kararların tek giriş belgesi `ai_koordinasyon/UXB_DIL_YUZEYI_VE_KARARLAR_GIRIS_20261229.md`. Test üretmeden önce okunur; yeni karar hem S-kaydına hem oraya yazılır.
+
 
 ## 2026-12-16 — R2-A6 ISTYPE generic type tokens (KAPANDI: type inference/test)
 
@@ -4973,21 +4975,31 @@ kanonik genişlik sözleşmesiyle doğrulandı. `tests/diagnostics/run_s219_rota
 **Güncelleme (2026-10-27, Claude; `bin\uxb_k1022zk.exe`):** CANLIYA İNDİ (19 dosya, hash doğrulamalı; canlı `src` test edilen kopyayla SHA256 aynı). Tam model regresyonu `k1022zk`: 70/70 paket, 4309/4345 kontrol — `k1022z` tabanıyla 68 paket birebir aynı (aynı beş bilinen düşüş: dosya_tutamaci 85/86, turkce_ad 139/140, task_model 166/192, task_sync 105/112, exceptions_cross 19/20), `kv_kapanis` 303→412/412 ve `cli_flags` 41→59/59 (yeni testler), `timer_tanimi` 48/48. Kilit: `s220_instr_tamsayi`.
 
 ## S-221 — [G-KOLEKSIYON-3] `FOR EACH v IN ifade` ifade bir değişken değilse (`LISTGET(dis, 0)` ya da nesne alanı `s.urunler`) koleksiyonu … (AST, MIR, x64, JS)
-**Bulundu:** 2026-10-11 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** AST, MIR, x64, JS · **Kılavuz kaydı:** G-KOLEKSIYON-3 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-11 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** AST, MIR, x64, JS · **Kılavuz kaydı:** G-KOLEKSIYON-3 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 `FOR EACH v IN ifade` ifade bir değişken değilse (`LISTGET(dis, 0)` ya da nesne alanı `s.urunler`) koleksiyonu gezmez, koleksiyon tutamacını tek eleman sayar: AST tutamaç numarasını (`2`), MIR `ARRAY#1`, JS `c2` yazar; x64 nesne alanında erişim ihlaliyle (çıkış 3221225477) çöker
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** `FOR EACH` yalnız düz bir koleksiyon değişkeniyle kullanın; iç koleksiyonu önce bir değişkene alamıyorsanız `LISTGET(iç, i)` ile indeksleyin
 **Hedef:** Hata sessiz geçmez (İlke 2): ya doğru sonuç ya da anlaşılır açık ret.
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
 **Ek (2026-10-11, Claude, Kılavuz V2 iç içe kullanım yoklaması):** Aynı sessiz davranış koleksiyon olmayan nesne üzerinde de görülür: `FOR EACH v IN s` (s sınıf nesnesi, `MAGIC ITER()` tanımlı olsa bile) hata vermez, nesne tutamacını tek eleman yazar (AST `4096`, MIR `OBJECT#0`, x64 `4678592`). Genel yineleyici sözleşmesi eksikliği ayrıca G-KOLEKSIYON-6 / S-135 altında izlenir.
+**Düzeltme (2026-12-29, Claude, aday `uxb_claude_a21i`):** FOR EACH kaynağı bir ifade (`LISTGET(dis, 0)`, `s.urunler`) ya da tipli kap (`LIST OF T`, `SET OF T`, `DICT OF …`) olduğunda kap olarak geziliyor.
+- Anlam kapısı: `Step3EachCollectionKind`; tipli kapta eleman tipi döngü değişkeninin tipine göre denetleniyor (semantic_step3_gate.fbs).
+- İndirgeme: `MIREachSingleCollInfo` (iterator_lowering.fbs).
+- Tipsiz kaptan alınan değer OBJECT kalıyor ve açık bir derleme hatası veriyor ("explicit cast"); iç içe kap için tasarımın yolu `LIST OF LIST OF I32`.
+- Test: `tests/kv_kapanis/s221_ic_ice_liste_each` (4/4).
 
 ## S-222 — [G-KOLEKSIYON-5] `LISTADD(l, kayit)` ile `LIST` içine `TYPE` kaydı koymak hata vermez, ama `FOR EACH q IN l` ile okunan kaydın … (AST, MIR, x64, JS)
-**Bulundu:** 2026-10-11 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** AST, MIR, x64, JS · **Kılavuz kaydı:** G-KOLEKSIYON-5 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-11 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** AST, MIR, x64, JS · **Kılavuz kaydı:** G-KOLEKSIYON-5 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 `LISTADD(l, kayit)` ile `LIST` içine `TYPE` kaydı koymak hata vermez, ama `FOR EACH q IN l` ile okunan kaydın alanları `0` gelir (beklenen `3`, `4`)
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Kayıtları `LIST` içinde saklamayın; alanları ayrı listelerde ya da kayıt dizisinde tutun
 **Hedef:** Hata sessiz geçmez (İlke 2): ya doğru sonuç ya da anlaşılır açık ret.
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
+**Düzeltme (2026-12-29, Claude, aday `uxb_claude_a21i`):** Kaba (LISTADD/LISTSET/SETADD/DICTSET) TYPE kaydı konduğunda sessizce `0 0` okunuyordu.
+- Artık dört motorda `UXB_COLLECTION_RECORD` derleme hatası veriyor (`Step3IsRecordTypeName`, semantic_step3_gate.fbs). Gerekçe: kap yalnız değer ve nesne tutamacı taşır; kayıt değer kopyası istiyor ve bunun ABI'si yok.
+- CLASS nesnesi hem `LIST OF K`'da hem tipsiz LIST'te çalışıyor; önceden `LIST OF K` ile x64 çöküyordu.
+- Testler: `s222_liste_sinif_nesnesi` (4/4) ve `s222_liste_kayit_neg` (4/4).
+- Davranış değişikliği: kayıt koyan eski programlar artık derlenmiyor (eskiden yanlış sonuç veriyorlardı).
 
 ## S-223 — [G-YORDAM-1] Aşırı yükleme (aynı ad, farklı parametre sayısı): AST "duplicate routine" der, MIR ve JS yanlış sonuç verir, x64 … (AST, MIR, x64, JS)
 **Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI-DOGRULANDI` · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** AST, MIR, x64, JS · **Kılavuz kaydı:** G-YORDAM-1 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
@@ -5257,6 +5269,11 @@ Sınıf alanındaki `DICT` (kurucuda `DICT_NEW()` ile üretilmiş): iki `DICTSET
 **Hedef:** Hata sessiz geçmez (İlke 2): ya doğru sonuç ya da anlaşılır açık ret.
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
+
+**WASM eşlikçisi (2026-12-29, Claude, aday `uxb_claude_a21o`; Codex ölçümü `CODEX_TO_CLAUDE_S249_WASM_20261229.md` üzerine):** WASM'da eksik anahtarla `DICTGET` sessizce `0` dönüyordu (rc 0).
+- **Kök neden:** WASM değer çalışma zamanı, işlem 122: `c.value.get(k) ?? 0`.
+- **Düzeltme:** anahtar yoksa `UXB_COLLECTION_KEY: DICT key not found` atılıyor. Değişen dosyalar: `runtime/wasm/ux_value_runtime.js`, `src/codegen/wasm/runtime/wasm_runtime_bridge.fbs`; gömülü kopya `uxb_wasm_value_runtime.py` ile yeniden üretildi.
+- **Ölçüm:** Codex fikstürleri `tests/kv_codex/s249_class_dict_negative` (MIR rc 13, öteki üç motor rc 1, hepsinde "DICT key not found") ve `s249_class_dict_js` (`2 / 1 / 2`) dört motorda tutarlı.
 
 ## S-250 — [G-WASM-1] `NEW` ile oluşturulan nesnenin alanları `0` okunur (beklenen 33 / 66) (WASM)
 **Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI-DOGRULANDI` · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** WASM · **Kılavuz kaydı:** G-WASM-1 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
@@ -5676,13 +5693,18 @@ Yerleşik işlevle aynı adı taşıyan kullanıcı işlevi (`FUNCTION Left`) AS
 **Güncelleme (2026-11-23 öğleden sonra, Claude):** S-290 sözleşmesiyle `INSTR` başlangıcı < 1 artık "1'e çekilmiyor": sabitte derleme hatası, değişkende `THROW "INSTR start must be >= 1"` (İlke 2). `src/common/uxb_text_instr.fbs` içindeki 1'e çekme kullanıcı kodundan ulaşılamaz, yalnız iç yardımcılar için savunmadır. Boş aranan metin kuralı değişmedi. `s292b/s292c` testlerindeki geçersiz `INSTR(0,..)`/`INSTR(-2,..)` satırları geçerli biçime çevrildi (beklenen çıktılar aynı).
 
 ## S-293 — [G-KOLEKSIYON-1] `LISTADD(l, "elma")` sonra `PRINT LISTGET(l, 1)`: AST `0`, MIR doğru, x64 çöp sayı yazar (`DICTSET`/`DICTGET` için de … (AST, MIR, x64)
-**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** FARK (öncelik 3/6) · **Etkilenen:** AST, MIR, x64 · **Kılavuz kaydı:** G-KOLEKSIYON-1 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` · **Tür:** FARK (öncelik 3/6) · **Etkilenen:** AST, MIR, x64 · **Kılavuz kaydı:** G-KOLEKSIYON-1 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 **İlgili eski kayıtlar:** S-019 (aynı davranış ailesi; durumları ayrı doğrulanmalı, kopya sayılıp kapatılmamalı)
 `LISTADD(l, "elma")` sonra `PRINT LISTGET(l, 1)`: AST `0`, MIR doğru, x64 çöp sayı yazar (`DICTSET`/`DICTGET` için de böyle)
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Metni `FOR EACH s IN l` ile `STRING` bir değişkene okuyun
 **Hedef:** Motorlar aynı gözlenebilir sonucu verir (İlke 1); doğru davranış, kayıttaki doğru motorun (ya da tasarım belgesinin) gösterdiğidir.
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
+**Düzeltme (2026-12-29, Claude, aday `uxb_claude_a21i`):** `LISTGET`/`DICTGET` sonuç tipi artık bildirimden geliyor: `LIST OF T` → T, `DICT OF K, V` → V (`MIRDictValueTypeFromAst`, mir_lower_expr.fbs).
+- Tipsiz `LIST`/`DICT`'te bütün `LISTADD`/`LISTSET`/`DICTSET` değerleri STRING ise eleman tipi STRING sayılıyor (`MIRUntypedListUniformElemType`).
+- x64 ve WASM tutamacı artık sayı diye basmıyor; MIR/JS zaten doğruydu.
+- Sınır: metin ve sayının karıştığı tipsiz listede eski (sayısal) yol kalıyor. Tasarımın yolu tipli kap (D-062).
+- Test: `tests/kv_kapanis/s293_liste_sozluk_metin` (4/4).
 
 ## S-294 — [G-AKIS-1] `FOR x = 0 TO 1 STEP 0.25` (ondalıklı sayaç): AST "FOR step cannot be zero" der; MIR ve x64 doğru çalışır (AST)
 **Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI-DOGRULANDI` · **Tür:** FARK (öncelik 3/6) · **Etkilenen:** AST · **Kılavuz kaydı:** G-AKIS-1 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
@@ -5938,6 +5960,7 @@ DLL'den dönen işaretçiye sayı eklemek (`taban + satir * 32`) yalnız x64'te 
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
 
+**Mete kararı (2026-12-30):** mevcut davranış kalır (tırnak atılır, metin için `("…")`). Tasarım uyumu; dört motor ölçümüyle kapatılacak.
 ## S-319 — [G-ONISLEM-12] Döngü sınırı sabit 100 000 turdur (`PREPROCESSOR_FOR_ITERATION_LIMIT`); `%%EXPANDLIMIT` uygulanmaz (önişlemci)
 **Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI-DOGRULANDI` · **Tür:** FARK (öncelik 3/6) · **Etkilenen:** önişlemci · **Kılavuz kaydı:** G-ONISLEM-12 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 Döngü sınırı sabit 100 000 turdur (`PREPROCESSOR_FOR_ITERATION_LIMIT`); `%%EXPANDLIMIT` uygulanmaz. Metin birleştirme ikinci dereceden büyüdüğü için 2 000 tur yaklaşık 2 saniye, 100 000 tur dakikalar sürer
@@ -6083,12 +6106,17 @@ Tanımsız işlev çağrısı (`PRINT Bilinmeyen(3)`) AST ve MIR'de ancak çalı
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
 
 ## S-331 — [G-KOLEKSIYON-4] Koleksiyon tipli dizi elemanı (`DIM dz(2) AS LIST`) ve sınıf alanı (`DIM urunler AS LIST` sınıf içinde) otomatik … (AST, MIR, x64, JS)
-**Bulundu:** 2026-10-11 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** AÇIK (öncelik 4/6) · **Etkilenen:** AST, MIR, x64, JS · **Kılavuz kaydı:** G-KOLEKSIYON-4 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-11 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` · **Tür:** AÇIK (öncelik 4/6) · **Etkilenen:** AST, MIR, x64, JS · **Kılavuz kaydı:** G-KOLEKSIYON-4 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 Koleksiyon tipli dizi elemanı (`DIM dz(2) AS LIST`) ve sınıf alanı (`DIM urunler AS LIST` sınıf içinde) otomatik üretilmez; ilk kullanımda çalışma anı hatası verir ("invalid collection handle", MIR "collection kind mismatch", x64 "LIST add failed (invalid handle)", JS "collection not found")
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Her elemanı ve alanı `LIST_NEW()` / `DICT_NEW()` / `SET_NEW()` ile kendiniz üretin (sınıf alanı için kurucuda)
 **Hedef:** Özellik tasarıma uygun çalışır; çalışması öngörülmüyorsa nedenini doğru söyleyen bir ret iletisi verilir.
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
+**Düzeltme (2026-12-29, Claude, aday `uxb_claude_a21i`):** İlk değersiz LIST/DICT/SET tipli sınıf alanı, kayıt alanı ve sınırlı dizi öğesi artık boş kapla doğuyor (`DIM x AS LIST` ile aynı).
+- Alan ilk değeri geçişine örtük `LIST_NEW()` girdisi eklendi (semantic_field_init.fbs: `SemFiCollectionKind`, `SemFiHasCollectionArray`, `@COLL` dizi kodu).
+- REDIM PRESERVE eski öğeleri korur.
+- Test: `tests/kv_kapanis/s331_kap_dizi_ve_alan` (4/4).
+- Açık kalan: TYPE alanında `LIST OF T` yazımı ayrıştırılmıyor (S-860).
 
 ## S-332 — [G-VERI-5] `UNION` içinde dizi alanı (`bayt(3) AS U8`) "method call on a null object reference" hatası verir (AST, MIR, x64)
 **Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` (2026-12-17, Claude, aday `uxb_claude_a15d`) · **Tür:** AÇIK (öncelik 4/6) · **Etkilenen:** AST, MIR, x64 · **Kılavuz kaydı:** G-VERI-5 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
@@ -6382,12 +6410,13 @@ Kütüphane tiplerinin sağlayıcısı (RATIONAL, TEXT_VALUE, TEXT_REF …) yaln
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
 
 ## S-359 — [G-KOLEKSIYON-2] `LISTGET`/`DICTGET` sonucunu `LIST`, `DICT`, `SET`, nesne ya da kayıt değişkenine atamak (`geri = LISTGET(dis, 0)`, … (üç motor + JS)
-**Bulundu:** 2026-10-11 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** EKSİK (öncelik 5/6) · **Etkilenen:** üç motor + JS · **Kılavuz kaydı:** G-KOLEKSIYON-2 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-11 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` · **Tür:** EKSİK (öncelik 5/6) · **Etkilenen:** üç motor + JS · **Kılavuz kaydı:** G-KOLEKSIYON-2 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 `LISTGET`/`DICTGET` sonucunu `LIST`, `DICT`, `SET`, nesne ya da kayıt değişkenine atamak (`geri = LISTGET(dis, 0)`, `DIM q AS Nokta = LISTGET(l, 0)`) "assignment requires explicit cast TYPE_OBJECT to LIST" ile reddedilir, ama ileti önerdiği açık dönüşümün yazımı yoktur (`LIST(...)` da aynı hatayı verir)
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** İç koleksiyona doğrudan iç içe çağrıyla erişin (`LISTLEN(LISTGET(dis, 0))`); nesne listesini `FOR EACH n IN l` (tipli `n`) ile gezin
 **Hedef:** Tasarım belgelerindeki özellik uygulanır (kılavuzda ◇ HEDEF olarak anılır); uygulanana dek açık ret.
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
+**Düzeltme (2026-12-29, Claude, aday `uxb_claude_a21l`):** Tipli kaplarda (`LIST OF LIST OF I32`, `DICT OF STRING, LIST OF I32`) `LISTGET`/`DICTGET` sonucu kap değişkenine atanabiliyor; dört motorda doğru (S-221/S-293 tip çıkarımı). Tipsiz kaptan alınan değer OBJECT kalıyor ve açık bir derleme hatası veriyor ("explicit cast"); tasarımın yolu tipli kap (D-062). Test: `tests/kv_kapanis/s359_kap_sonucunu_kaba_ata` (4/4).
 
 ## S-360 — [G-NESNE-6] `ABSTRACT`, `FINAL`, `SEALED` ve `MIXIN` ayrıştırıcıda tanınmaz (üç motor)
 **Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `KISMI-DOGRULANDI` · **Tür:** EKSİK (öncelik 5/6) · **Etkilenen:** üç motor · **Kılavuz kaydı:** G-NESNE-6 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
@@ -6646,13 +6675,24 @@ Geniş sayı ailesi yalnız AST'de kısmen çalışır: `F128("1.5")` AST'de "un
 **Güncelleme (2026-10-12, Claude/Kılavuz V2):** Bu kaydın "bildirimler kabul edilir ama değer üretme yalnız AST'de çalışır" cümlesi eksikti. Kurucusuz, sıradan sayı atamasıyla kullanım (`DIM a AS F128: a = 1.5`) AST ve JS'te doğru, MIR ve x64'te sessizce yanlış sonuç verir (S-415, S-416), WASM'da `i32` gibi işlenir (S-422). `F80` aritmetiği yalnız AST'dedir (S-424). Geniş tip ailesinin eksiksiz tablosu Kılavuz V2 Bölüm 4.4'tedir.
 
 ## S-388 — [G-KOLEKSIYON-6] Ortak yineleyici sözleşmesi (`ITER_CREATE/NEXT/CLOSE`), `MAGIC ITER`, `FOR EACH x IN CHAIN(a, b)` ve `FOR EACH x, y …` (AST, MIR, x64, JS)
-**Bulundu:** 2026-10-11 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** EKSİK (öncelik 5/6) · **Etkilenen:** AST, MIR, x64, JS · **Kılavuz kaydı:** G-KOLEKSIYON-6 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-11 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` · **Tür:** EKSİK (öncelik 5/6) · **Etkilenen:** AST, MIR, x64, JS · **Kılavuz kaydı:** G-KOLEKSIYON-6 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 **İlgili eski kayıtlar:** S-135 (aynı davranış ailesi; durumları ayrı doğrulanmalı, kopya sayılıp kapatılmamalı)
 Ortak yineleyici sözleşmesi (`ITER_CREATE/NEXT/CLOSE`), `MAGIC ITER`, `FOR EACH x IN CHAIN(a, b)` ve `FOR EACH x, y IN ZIP(a, b)` yoktur (S-135): AST "unsupported call CHAIN", MIR `RT_LIBRARY_CALL` bağlı değil, x64 "CALL target 'CHAIN' is neither a known runtime call nor a function"; `MAGIC ITER()` yazımı hata vermeden kabul edilir ama hiçbir şeye bağlanmaz (G-NESNE-14)
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Birden çok kaynağı art arda ayrı `FOR EACH` döngüleriyle gezin
 **Hedef:** Tasarım belgelerindeki özellik uygulanır (kılavuzda ◇ HEDEF olarak anılır); uygulanana dek açık ret.
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
+**Durum ölçümü (2026-12-29, Claude, aday `uxb_claude_a21l`):**
+- `ITER_CREATE/NEXT/CLOSE` kanonik yolu, `CHAIN`, `ZIP`, `ZIP STRICT` ve `FOR EACH v, i` dört motorda çalışıyor.
+- `tests/iterators`'ın 15 `.engines.txt` dosyası JS ve WASM'ı bayat biçimde dışarıda tutuyordu; JS/WASM çıktısı MIR ile aynıydı. Dosyalar dört motora genişletildi; `neg_each_two_arrays` beklentisi `ALL=` yapıldı. Paket 34/34 ×4.
+- Kalan: kullanıcı yineleyici protokolü (`IIterator OF T` / `MAGIC ITER` sağlayıcısı, D30 kararı) hiç yok. Kaynak kodda IITERATOR adı geçmiyor.
+**Kalan kapandı (2026-12-29, Claude, aday `uxb_claude_a21n`):** Kullanıcı yineleyici sağlayıcısı (D30) eklendi.
+- `CLASS C IMPLEMENTS IIterator` yerleşik sözleşmedir: parametresiz `NEXT() AS BOOLEAN` ve `CURRENT() AS T`, isteğe bağlı `CLOSE()`. Metotlar taban sınıftan da gelebilir. Denetim `SemIterProtocolCheck` (semantic_pass.fbs); yalnız metot adlarının bulunması yetmez.
+- `FOR EACH v[, i] IN kaynak` ve `DO EACH`, kaynak (değişken ya da `NEW C()`) böyle bir sınıfsa kaynak düzeyinde `DO WHILE it.NEXT()` / `v = it.CURRENT()` / gövde / `LOOP` / `CLOSE()` biçimine indirgeniyor (yeni dosya `src/semantic/semantic_iter_protocol.fbs`, alan ilk değeri geçişinden hemen sonra). Motorlar yeni bir şey öğrenmedi.
+- `EXIT FOR` / `CONTINUE FOR` DO biçimine çevriliyor. İç içe FOR'lar etkilenmiyor. Dıştaki bir DO'yu hedefleyen `EXIT DO` / `CONTINUE DO` açık bir hata veriyor (`UXB_ITER_EXIT_DO`). `FOR EACH STATIC` reddediliyor (`UXB_ITER_STATIC`).
+- Sınır: gövde RETURN ya da istisnayla çıkarsa CLOSE çağrılmıyor; TRY/FINALLY ile sarmak kullanıcıya kalıyor.
+- Testler: `s388_iiterator_each`, `s388_iiterator_sira_close_exit`, `s388_iiterator_imza_neg`, `s388_iiterator_exit_do_neg` (hepsi 4/4).
+- Açık: `MAGIC ITER` adı ve tanınmayan MAGIC adlarının sessizce kabulü G9'da S-378 olarak izleniyor.
 
 ## S-389 — [G-VERI-10] Tasarım kılavuzundaki STRUCT yazımı (gövdede `ABI CDECL`, `PACK 8`, `ALIGN 8` satırları) ayrıştırılamaz ("STRUCT: … (üç motor + JS)
 **Bulundu:** 2026-10-11 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** EKSİK (öncelik 5/6) · **Etkilenen:** üç motor + JS · **Kılavuz kaydı:** G-VERI-10 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
@@ -10669,12 +10709,44 @@ Girdi `merhaba dunya` / `2.5` ile `DIM s AS STRING : DIM f AS F64 : INPUT s : IN
 **Düzeltme:** ayrıştırıcı `AS tür`'ü okur, türü `FOR_STMT` düğümünde (`role = FOR_DECL`) saklar; yeni anlam geçişi `semantic/semantic_for_decl.fbs` (`SemNormalizeForDecls`, `semantic_pass_tail.fbs`'te varsayılan parametre geçişinden hemen sonra) döngünün hemen önüne `DIM i AS tür` ekler. **Kurallar (varsayılan, Mete'ye bilgi):** sayaç, döngüden hemen önce yazılmış bir `DIM` nerede yaşarsa orada yaşar: yordamın tamamında (ölçüldü: dilde blok içindeki `DIM` bloktan sonra da görünür), döngüden sonra da okunabilir; aynı yordamda aynı ad ve aynı türle tekrar eden `FOR i AS T` döngüleri tek sayacı paylaşır; aynı ad başka türle `UXB_FOR_DECL_TYPE_CONFLICT`; yordamın zaten bildirdiği ad (DIM, parametre, CONST) `UXB_FOR_DECL_REDECLARED` ("FOR i = ... yazın"). Testler: `tests/kv_kapanis/s790_for_tur_bildirimi` (FUNCTION, iki döngü tek sayaç, `NEXT k`, F64 + STEP, IF içinde döngü ve sonrasında okuma), olumsuz `s790_neg_tur_catismasi`, `s790_neg_yeniden_bildirim`, `s790_neg_tur_yok` — altı motor 24/24.
 
 ## S-791 — Üreteç (generator) yok: `FUNCTION F(n AS I32) AS STREAM OF I32` + `YIELD` + `DO EACH x IN s` altı motorda ayrıştırılamıyor (R2 D30)
-**Bulundu:** 2026-12-17 (Claude, S-790'dan sonra D30 satır 611-620 örneğini olduğu gibi koşarken) · **Durum:** `ACIK` · Önceden de vardı.
+**Karar gerekmiyor.** Üreteçler dört motorda çalışıyor; kalan iki küçük sınır aşağıda (2026-12-30 güncellemesi).
+**Bulundu:** 2026-12-17 (Claude, S-790'dan sonra D30 satır 611-620 örneğini olduğu gibi koşarken) · **Durum:** `YAPILDI` (2026-12-30, aday `uxb_claude_a21w`; açık ret sınırları aşağıda) · Önceden de vardı.
 D30 örneği (`FUNCTION Sayilar(n AS I32) AS STREAM OF I32 / FOR i AS I32 = 1 TO n / YIELD i / NEXT / END FUNCTION / DIM s AS STREAM OF I32 = Sayilar(5) / DO EACH x IN s / PRINT x / LOOP`) → AST ve MIR `UXB_CALL_PAREN_REQUIRED: CALL: missing ( after of` (1:41), x64/JS derlenmez. Beklenen: `1`…`5`.
 **Hedef (D30 satır 623):** `YIELD` yalnız `AS STREAM OF T` dönen işlev gövdesinde; çağrı argümanları bir kez değerlendirilir, gövde ilk `Next`'te başlar; `YIELD` askıya alır; sonuçsuz `RETURN` bitirir (değerli RETURN yasak); hata sonlandırır; Close/TAKE/BREAK/CANCEL askıdaki çerçevenin FINALLY/serbest bırakmasını çalıştırır.
 **Kök neden:** `STREAM OF T` türü, `YIELD` deyimi ve askıya alınabilen işlev çerçevesi hiçbir katmanda yok (ayrıştırıcı, anlam, MIR, altı arka uç).
 **Düzeltme:** yok. Büyük iş: her motorda askıya alınabilen çerçeve (durum makinesi dönüşümü önerilir: gövde, yerelleri bir kayıtta tutan ve `YIELD` noktalarında durum numarasıyla geri dönen bir `Next` işlevine çevrilir; böylece altı motor aynı sıradan kodu görür). Kabul ölçütü: D30 örneği ve sonsuz üreteç + erken `EXIT DO` altı motorda aynı.
+**Uygulandı (2026-12-29, Claude, aday `uxb_claude_a21s`; Codex ile mutabakat `CODEX_TO_CLAUDE_G6_YUZEY_DANISMA_20261229.md` D3):**
+- **Ayrıştırıcı:** `STREAM OF T` türü (`ParserTryParseCollectionOf` ve yerleşik tür listesi) ve bağlama duyarlı `YIELD ifade` deyimi. Ardından `=`, `.`, `:` ya da satır sonu gelirse `YIELD` sıradan bir addır. Yeni düğüm türü `YIELD_STMT`.
+- **Anlam geçişi** `src/semantic/semantic_generator.fbs` `SemNormalizeGenerators` (alan ilk değeri geçişinden önce):
+  - Her öğe tipi için taban sınıf `UXBSTREAM_<T> IMPLEMENTS IIterator`; `STREAM OF T` tipi bu sınıfa dönüşür.
+  - Her üreteç için `UXBGEN_<k>` sınıfı: parametreler ve gövde yerelleri alan olur. `OVERRIDE NEXT()` etiket ve GOTO tabanlı bir durum makinesidir.
+  - YIELD içeren FOR, DO (bütün biçimleri), WHILE ve IF/ELSEIF/ELSE açılır; YIELD içermeyen deyimler olduğu gibi taşınır.
+  - EXIT/CONTINUE FOR/DO, açılan döngünün etiketine çevrilir. Sonuçsuz RETURN akışı bitirir.
+  - Tüketim S-388 yolundan geçer, motorlar yeni bir şey öğrenmedi.
+- **D30:621 uyumu:** argümanlar bir kez değerlendirilir; gövde ilk Next'te başlar; YIELD askıya alır.
+- **Tanılar:**
+  - `UXB_YIELD_OUTSIDE_GENERATOR`
+  - `UXB_GEN_RETURN_VALUE` (değerli RETURN yasak)
+  - Açık sınırlar: `UXB_GEN_YIELD_CONTEXT` (SELECT/TRY/FOR EACH/LOCK içinde YIELD), `UXB_GEN_LOCAL_ARRAY`, `UXB_GEN_LOCAL_TYPE` (kayıt yereli), `UXB_GEN_LOCAL_KIND` (DIM SHARED/STATIC)
+- **Yol üstünde düzeltilen üç tuzak:**
+  1. Etiketler program genelinde benzersiz olmalı; MIR etiketleri rutin sınırına bakmadan çözer. Aynı adlı `uxbgr1` etiketi başka bir üretece atlayıp sonsuz döngü üretiyordu.
+  2. `SemTnHoist` sonrası sahipsiz kalan yer tutucu düğümleri ve
+  3. ağaçtan ayrılan FOR EACH düğümü, diziyi baştan sona tarayan denetimlerden (tanımsız çağrı, Step3ValidateEachBindings) gizlenmeli.
+- **Testler** (`tests/kv_kapanis`, dört motor, hepsi geçti): `s791_uretec_d30_ornek` (D30 örneği aynen), `s791_uretec_akis_denetimi` (sonsuz üreteç ve erken EXIT DO, IF/ELSE içinde YIELD, sonuçsuz RETURN, STRING öğe, CONTINUE FOR, sıra değişkeni), olumsuz `s791_yield_disinda_neg` ve `s791_return_deger_neg`.
+- **Açık (KISMEN):**
+  - (a) D30 tek tüketim: ikinci tüketici `UXB_STREAM_CONSUMED`.
+  - (b) Close/TAKE/BREAK/CANCEL askıdaki FINALLY'yi çalıştırmalı.
+  - (c) Yukarıdaki açık ret sınırları.
+  - (d) **Yorum kararı bekleniyor (D6, Codex'e soruldu):** D30 "finite-only FOR EACH … unknown/infinite default ret" diyor. Claude'un önerisi FOR EACH + STREAM/IIterator için derleme hatası, DO EACH tek yol. Şu an FOR EACH de tembel indirgeniyor. Testler DO EACH kullanıyor; S-388 testleri FOR EACH kullanıyor ve karara göre değişecek.
 
+**Mete kararı (2026-12-30, D6):** STREAM/IIterator kaynaklı `FOR EACH` derleme hatası `UXB_STREAM_FOR_EACH_UNBOUNDED`; yalnız `DO EACH`. **Uygulandı** (`semantic_iter_protocol.fbs`, test `s388_iiterator_for_each_neg`; S-388 testleri DO EACH'e çevrildi).
+**Eksik parçalar tamamlandı (2026-12-30, aday `uxb_claude_a21w`, dört motor):**
+- (a) **Tek tüketim:** `UXBSTREAM_<T>` taban sınıfında `uxbgused` + `UXBCLAIM()`; ikinci DO EACH `UXB_STREAM_CONSUMED: a STREAM can be consumed only once` (test `s791_akis_tek_tuketim_neg`).
+- (b) **Kapatma FINALLY'yi çalıştırır:** üretilen sınıfta `OVERRIDE CLOSE()`, askıdaki her TRY bölgesinin FINALLY'sini içten dışa çalıştırır; EXIT DO / RETURN / yakalanmayan hata FINALLY'den geçer (testler `s791_uretec_try_finally`, `s791_uretec_yakalanmayan_neg`).
+- (c) **Kalkan sınırlar:** YIELD artık SELECT CASE, TRY/CATCH/FINALLY gövdesi, FOR EACH (koleksiyonda anlık kopya; LIST'te DO EACH canlı okur) ve DO EACH (iç akış zinciri) içinde; yerel diziler (döngüde her turda sıfırlanır) ve TYPE kaydı yerelleri kabul (test `s791_uretec_select_each_dizi`).
+- Yol üstünde bulunup düzeltilen ortak kusurlar: S-862 (sınıf alanları arası kayıt kopyası), S-863 (alan sayaçlı FOR), S-864 (alan listesinden LISTGET tipi).
+- **Açık ret (bilerek, tanılı):** CATCH/FINALLY içinde YIELD ve LOCK içinde YIELD `UXB_GEN_YIELD_CONTEXT` (akış askıdayken hata bilgisi/kilit tutulamaz; test `s791_yield_catch_neg`); dışa akışlı FINALLY `UXB_GEN_FINALLY_FLOW`; ilk değerli yerel dizi `UXB_GEN_LOCAL_ARRAY` (dizi değişmezleri S-551 ile gelir); `DIM SHARED/STATIC` yerel `UXB_GEN_LOCAL_KIND`.
+- **Not:** D30'daki TAKE/BREAK/CANCEL akış işlemleri dilde henüz yüzey olarak yok (TAKE/CANCEL yalnız görev tutamağında); yüzey Codex ile ayrıca konuşulacak, kapatma bugün `CLOSE()`/EXIT DO ile.
 ## S-792 — FreeBASIC birim testleri (`tests/run_*.bas`, `tools/run_faz_a_gate.ps1`) bugünkü kaynaklarla derlenmiyor: kaynak dosyalar bağımlılıklarını `src/main.bas`'ın yükleme sırasına bırakıyor
 **Bulundu:** 2026-12-17 (Claude, S-437 için `tests/run_floating_point_exec.bas`'ı güncellerken) · **Durum:** `KISMEN` (üç gizli bağımlılık bildirildi; testler hâlâ derlenmiyor) · Önceden de vardı (kapı en son 2026-09-24'te değişti; 74 `run_*.bas`, kapıda 54 derleme adımı).
 `fbc64 -lang fb -gen gas64 tests/run_floating_point_exec.bas` → `layout_shared_core.fbs(87) error 9: Expected expression, found 'UXBTypeAbi'`; düzeltilince sırayla `array_memory_ref.fbs(67)` (`UXBTypeAbi`), `preprocess_engine.fbs(2447)` (`UxbWarn`/`UxbInfo`), sonra `interp_value.fbs(738)` (`UXBNumberLiteralIsFloat`), `exec_state_value_utils.fbs(348)` (`ExecDeclTypeIsNativeScalar`, `ExecNativeScalarByteWidth`, `UXBMemRefRelease`) …
@@ -11882,3 +11954,43 @@ Program: `s = "Merhaba Dünya ÇĞİÖŞÜ çğıöşü" : PRINT UCASE(s) : PRIN
   - `ak_defbyt_01/02` 200'ü U8 bekliyordu. Kod her yerde `DEFBYT = I8` (FreeBASIC DEFBYTE ile aynı); değer -100 yapıldı.
 - **Açık öneri (araç):** bir anahtar ikinci kez görülünce uyarı vermek ya da çok satırlı içerik desteği. Araç Mete'nin test arayüzü olduğu için kod değişmedi.
 
+## S-859 — `DIM l AS LIST OF T` (DICT OF / SET OF) boş kap almıyordu: ilk LISTADD dört motorda "geçersiz handle"
+**Bulundu:** 2026-12-29 (Claude, G6 / S-293 ölçümü) · **Durum:** `YAPILDI`
+Tipsiz `DIM l AS LIST` DIM anında `LIST_NEW` alıyordu, tipli biçim almıyordu: MIR "invalid LIST handle", x64 "LIST'e ekleme basarisiz", JS "collection not found: 0", WASM `UXB_COLLECTION_MISSING:0`. Kullanıcının önce `l = LISTNEW()` yazması gerekiyordu.
+**Kök neden:** mir_lower_stmt_core_split.fbs DIM dalında tür adı için `typeName = "LIST"` kesin eşleşmesi.
+**Düzeltme:** `LIST OF `/`DICT OF `/`SET OF ` önekleri de kabul ediliyor. Test: `tests/kv_kapanis/s293_liste_sozluk_metin` (aday `uxb_claude_a21i`).
+
+## S-860 — TYPE alanında `ad AS LIST OF I32` ayrıştırılmıyor ("missing AS in field declaration")
+**Bulundu:** 2026-12-29 (Claude, S-331 sınaması) · **Durum:** `YAPILDI`
+`TYPE Kutu` / `ogeler AS LIST OF I32` / `END TYPE` dört motorda `[PARSER_STMT_FAIL] TYPE: missing AS in field declaration near KEYWORD('I32')` veriyor. CLASS alanında (`DIM urunler AS LIST`) ve DIM'de tipli kap çalışıyor. Ayrıştırıcının TYPE alanı tip okuyucusu `OF` sonrasını kabul etmiyor. Alan ilk değeri desteği (S-331) hazır; kalan iş yalnız ayrıştırıcıda.
+**Düzeltme (2026-12-29, Claude, aday `uxb_claude_a21l`):**
+- Ayrıştırıcı: TYPE ve CLASS alanında `ParserTryParseCollectionOf` çağrılıyor (parser_stmt_decl_core.fbs).
+- MIR kayıt açılımı: kap tipli kayıt alanı sözde değişken olarak bildiriliyor ve boş kapla doğuyor (`MIRTypeFieldCollectionCtor`, mir_lower_stmt_core_split.fbs). Eskiden tipsiz `ogeler AS LIST` kayıt alanında da MIR "invalid LIST handle", x64 "unknown operand K.OGELER" veriyordu.
+- WASM: alan kaynağından (`dp.adlar`) `LISTGET`/`DICTGET` eleman tipi çıkarımla bulunuyor.
+- Test: `tests/kv_kapanis/s860_kayit_sinif_tipli_kap_alani` (4/4).
+
+
+## S-861 — Sınıf yönteminde çok boyutlu alan dizisine atama derlenmiyor (dört motor)
+**Bulundu:** 2026-12-30 (Claude, S-791 üreteç eksiklerini sınarken) · **Durum:** `ACIK` · **Karar gerekmiyor** (hata).
+`CLASS K / DIM a(1 TO 2, 3) AS I32 / METHOD M() / a(2, 3) = 9` → MIR/x64/JS/WASM: `mir: assign lhs must be ident, field, or indexed array`. Tek boyutlu `DIM a(3)` + `a(2) = 7` dört motorda çalışıyor.
+**Kök neden:** (araştırılacak) yöntem içindeki alan dizisi atama yolu yalnız tek indisi tanıyor; `mir_lower_stmt_core_split.fbs` ASSIGN_STMT `MIRIsKnownArray` dalı.
+
+## S-862 — Kayıt tipli iki sınıf alanı arasında kopya x64/WASM'da derlenmiyor
+**Bulundu:** 2026-12-30 (Claude, S-791 sınaması) · **Durum:** `YAPILDI` (2026-12-30, a21w) · **Karar gerekmiyor** (hata).
+`TYPE Nokta: x AS I32: ad AS STRING / CLASS K: DIM p AS Nokta: DIM z AS Nokta / METHOD: p.x = 4: p = z: PRINT p.x` → MIR ve JS derler ama **kopya sessizce yapılmaz** (`4` basar, doğrusu `0`), x64: `MIR x64 emitter: unknown operand 'THIS.Z.X'`, WASM: `undefined local variable "$THIS_Z_X"`. (Düzeltme 2026-12-30: ilk kayıt MIR/JS'i yanlışlıkla doğru saymıştı.)
+**Kök neden:** (araştırılacak) kayıt kopyası alan alan açılırken kaynak `THIS.Z.X` yolu x64/WASM'da sınıf alanı yüklemesine çevrilmiyor.
+
+**Kök neden:** `semantic_value_copy.fbs` `SemVcRecordTypeOf` yöntemdeki örtük alanın açık biçimini (`THIS.p`, FIELD_EXPR) tanımıyordu; kayıt kopyası alan alan açılmıyor, motorlar yapı değerini kendi bildikleri gibi (MIR/JS hiç, x64/WASM bozuk ad) işliyordu.
+**Düzeltme:** FIELD_EXPR(THIS/ME, alan) için sınıf alanı (`SemVcClassFieldOf`, taban sınıflar dahil) bulunup tipi kayıtsa düz değişken gibi açılır. Test `tests/kv_kapanis/s862_sinif_alan_kayit_kopya` (4/4).
+## S-863 — Sınıf yönteminde döngü sayacı sınıf alanı olan FOR çalışmıyor (dört motor)
+**Bulundu:** 2026-12-30 (Claude, S-791 sınaması) · **Durum:** `YAPILDI` (2026-12-30, a21w) · **Karar gerekmiyor** (hata).
+`CLASS Kx / DIM a(2) AS I32 / DIM zi AS I64 / METHOD M(): a(1) = 5: FOR zi = 0 TO 2: a(zi) = 0: NEXT: PRINT a(1)` → dört motor `5` (doğrusu `0`); aynı döngü yerel sayaçla (`FOR k AS I32`) ve alanla tek atama (`a(zj) = 0`) doğru.
+**Kök neden:** (araştırılacak) FOR sayacı bir sınıf alanı (örtük THIS) olunca sayaç yükleme/saklama yolu.
+
+**Kök neden:** MIR FOR indirgemesi sayacı düz değişken adıyla yazar/okur (STORE_VAR), alan ise nesnededir.
+**Düzeltme:** yeni geçiş `src/semantic/semantic_field_for_counter.fbs` `SemNormalizeFieldForCounters` (üreteç geçişinden hemen sonra): sayaç gizli yerel gölgeye alınır, her tur başında `THIS.n = gölge`, gövdede alana her atamadan sonra `gölge = THIS.n`, döngü bitince `THIS.n = gölge` (BASIC çıkış değeri). Test `tests/kv_kapanis/s863_alan_sayacli_for` (4/4).
+## S-864 — Yöntemde tipli liste alanından LISTGET okuması OBJECT sayılıyor (dört motor)
+**Bulundu:** 2026-12-30 (Claude, S-791 sınaması) · **Durum:** `YAPILDI` (2026-12-30, a21w) · **Karar gerekmiyor** (hata).
+`CLASS Kx / DIM l AS LIST OF I32 / METHOD M(): l = LISTNEW(): LISTADD(l, 7): DIM v AS I32: v = LISTGET(l, 0)` → dört motor `semantic-step3: type: assignment requires explicit cast TYPE_OBJECT to TYPE_I32`; aynısı yerel `DIM l AS LIST OF I32` ile doğru.
+**Kök neden:** `type_infer_expr.fbs` `UXBStep3GenericReadElementType` öğe tipini yalnız DIM_DECL'de arıyor; yöntemde kap sınıf alanıdır (ve örtük erişim önceden `THIS.l` FIELD_EXPR'e çevrilmiştir).
+**Düzeltme:** `type_infer_expr.fbs` `UXBStep3FieldCollReadType`: düz ad ya da `THIS.l` sınıf alanıysa CLASS_FIELD TYPE_REF'inden öğe tipi. Test `tests/kv_kapanis/s864_alan_liste_okuma` (4/4).

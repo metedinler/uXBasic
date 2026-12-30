@@ -518,6 +518,20 @@ Private Function TryParseConcurrencyStatement(ByRef ps As ParseState, ByRef tk A
     Dim w As String = UCase(Trim(tk.lexeme))
     Dim nextTok As Token = LookToken(ps, 1)
 
+    ' S-791 / R2 D30: `YIELD ifade` -- yalniz `AS STREAM OF T` donen islev govdesinde gecerlidir
+    ' (anlam denetimi semantic_generator.fbs). Baglamsal: ardindan = . : ya da satir sonu gelirse ad olarak kalir.
+    If w = "YIELD" AndAlso IsBasicStmtTerminator(nextTok) = 0 AndAlso Not (nextTok.kind = "OP" AndAlso (nextTok.lexeme = "=" Or nextTok.lexeme = "." Or nextTok.lexeme = ":")) Then
+        AdvanceTok ps
+        Dim yieldNode As Integer = MakeNodeFromToken(ps, "YIELD_STMT", "", "", tk)
+        Dim yieldExpr As Integer = ParseExpression(ps)
+        If yieldExpr = -1 Then
+            If ps.lastError = "" Then ps.lastError = "YIELD: expression expected"
+            Return -1
+        End If
+        ASTAddChild ps.ast, yieldNode, yieldExpr
+        Return yieldNode
+    End If
+
     If w = "LOCK" AndAlso (nextTok.kind = "IDENT" Or nextTok.kind = "KEYWORD") Then
         AdvanceTok ps
         Dim lockNode As Integer

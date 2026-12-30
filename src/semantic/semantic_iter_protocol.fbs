@@ -1,0 +1,182 @@
+#ifndef UXB_SEMANTIC_ITER_PROTOCOL_FBS
+#define UXB_SEMANTIC_ITER_PROTOCOL_FBS
+
+' ===========================================================================
+' S-388 / D30: kullanici yineleyici saglayicisi (IIterator).
+'
+' Sozlesme
+'   * `CLASS C IMPLEMENTS IIterator` NEXT() AS BOOLEAN + CURRENT() AS T saglar (CLOSE() istege bagli);
+'     denetimi SemIterProtocolCheck (semantic_pass.fbs) yapar. Yalniz metot adi yetmez.
+'   * `FOR EACH v[, i] IN kaynak` / `DO EACH v[, i] IN kaynak`, kaynagin tipi boyle bir sinifsa:
+'         DIM UXBIT_<n> AS C : _UXB_IT<n> = kaynak        (kaynak bir kez degerlendirilir)
+'         DO WHILE _UXB_IT<n>.NEXT()
+'             [i = sira (0'dan)]  v = _UXB_IT<n>.CURRENT()
+'             <govde>
+'         LOOP
+'         [_UXB_IT<n>.CLOSE()]
+'     Saglayici canli (lazy) okunur (D30 "DO lazy").
+'   * Mete karari 2026-12-30 (D6, D30 "finite-only FOR EACH"): akis/IIterator kaynagi yalniz DO EACH ile gezilir;
+'     FOR EACH derleme hatasidir: UXB_STREAM_FOR_EACH_UNBOUNDED.
+'   * Uretec akisi (UXBSTREAM_*) tek tuketimlidir: dongu once UXBCLAIM() cagirir, ikinci tuketici UXB_STREAM_CONSUMED alir.
+'   * DO EACH STATIC saglayici kaynakta desteklenmez: acik ret.
+' Indirgeme motorlardan once, tek yerde ve kaynak duzeyinde yapilir; motorlar yeni bir sey ogrenmez.
+' ===========================================================================
+
+Dim Shared gSemItSeq As Integer
+
+Private Function SemItClassImplementsIter(ByRef ps As ParseState, ByVal classNode As Integer, ByVal depth As Integer) As Integer
+    If classNode < 0 OrElse depth > 64 Then Return 0
+    Dim ch As Integer = ps.ast.nodes(classNode).firstChild
+    Do While ch <> -1
+        If UCase(Trim(ps.ast.nodes(ch).kind)) = "CLASS_IMPLEMENTS_REF" AndAlso UCase(Trim(ps.ast.nodes(ch).value)) = "IITERATOR" Then Return 1
+        ch = ps.ast.nodes(ch).nextSibling
+    Loop
+    Dim baseName As String
+    If SemClassBaseName(ps, classNode, baseName) <> 0 Then Return SemItClassImplementsIter(ps, SemFindClassNode(ps, baseName), depth + 1)
+    Return 0
+End Function
+
+' Kaynak ifadenin sinif adi: degisken (bildirilen tip) ya da NEW C(...).
+Private Function SemItSourceClass(ByRef ps As ParseState, ByVal srcNode As Integer) As String
+    If srcNode < 0 Then Return ""
+    Dim k As String = UCase(Trim(ps.ast.nodes(srcNode).kind))
+    If k = "NEW_EXPR" Then Return UCase(Trim(ps.ast.nodes(srcNode).value))
+    ' S-791: kullanici islevi cagrisi (ornegin uretec `F(5)`) -> islevin donus tipi
+    If k = "CALL_EXPR" Then
+        Dim fnName As String = UCase(Trim(ps.ast.nodes(srcNode).value))
+        For f As Integer = 0 To ps.ast.count - 1
+            If UCase(Trim(ps.ast.nodes(f).kind)) <> "FUNCTION_STMT" Then Continue For
+            If ps.ast.nodes(f).parent < 0 Then Continue For
+            If UCase(Trim(ps.ast.nodes(f).value)) <> fnName Then Continue For
+            Dim rc As Integer = ps.ast.nodes(f).firstChild
+            Do While rc <> -1
+                If UCase(Trim(ps.ast.nodes(rc).kind)) = "RETURN_TYPE" Then Return UCase(Trim(ps.ast.nodes(rc).value))
+                rc = ps.ast.nodes(rc).nextSibling
+            Loop
+        Next f
+    End If
+    If k = "IDENT" Or k = "IDENTIFIER" Then
+        Dim declared As String
+        If UXBFindDeclaredTypeForMemoryOperand(ps, ps.ast.nodes(srcNode).value, declared) <> 0 Then Return UCase(Trim(declared))
+    End If
+    Return ""
+End Function
+
+' Uretec akisi mi (UXBSTREAM_* ya da ondan turemis)?
+Private Function SemItIsStream(ByRef ps As ParseState, ByVal classNode As Integer, ByVal depth As Integer) As Integer
+    If classNode < 0 OrElse depth > 64 Then Return 0
+    If Left(UCase(Trim(ps.ast.nodes(classNode).value)), 10) = "UXBSTREAM_" Then Return 1
+    Dim baseName As String
+    If SemClassBaseName(ps, classNode, baseName) <> 0 Then Return SemItIsStream(ps, SemFindClassNode(ps, baseName), depth + 1)
+    Return 0
+End Function
+
+Private Function SemItFindKind(ByRef ps As ParseState, ByVal node As Integer, ByRef kindText As String) As Integer
+    If node < 0 Then Return -1
+    If UCase(Trim(ps.ast.nodes(node).kind)) = kindText Then Return node
+    Dim ch As Integer = ps.ast.nodes(node).firstChild
+    Do While ch <> -1
+        Dim r As Integer = SemItFindKind(ps, ch, kindText)
+        If r <> -1 Then Return r
+        ch = ps.ast.nodes(ch).nextSibling
+    Loop
+    Return -1
+End Function
+
+Private Function SemItFindDecl(ByRef ps As ParseState, ByVal node As Integer, ByRef nameUpper As String) As Integer
+    If node < 0 Then Return -1
+    If UCase(Trim(ps.ast.nodes(node).kind)) = "DIM_DECL" AndAlso UCase(Trim(ps.ast.nodes(node).value)) = nameUpper Then Return node
+    Dim ch As Integer = ps.ast.nodes(node).firstChild
+    Do While ch <> -1
+        Dim r As Integer = SemItFindDecl(ps, ch, nameUpper)
+        If r <> -1 Then Return r
+        ch = ps.ast.nodes(ch).nextSibling
+    Loop
+    Return -1
+End Function
+
+Private Function SemNormalizeIteratorEach(ByRef ps As ParseState, ByRef errText As String) As Integer
+    Dim originalCount As Integer = ps.ast.count
+    For i As Integer = 0 To originalCount - 1
+        Dim k As String = UCase(Trim(ps.ast.nodes(i).kind))
+        If k <> "FOR_EACH_STMT" And k <> "DO_EACH_STMT" Then Continue For
+        Dim parentNode As Integer = ps.ast.nodes(i).parent
+        If parentNode < 0 Then Continue For
+        Dim itemsNode As Integer = ps.ast.nodes(i).firstChild
+        If itemsNode = -1 Then Continue For
+        Dim bodyNode As Integer = ps.ast.nodes(itemsNode).nextSibling
+        If bodyNode = -1 Then Continue For
+        Dim srcNode As Integer = ps.ast.nodes(itemsNode).firstChild
+        If srcNode = -1 OrElse ps.ast.nodes(srcNode).nextSibling <> -1 Then Continue For
+        Dim iterClass As String = SemItSourceClass(ps, srcNode)
+        If iterClass = "" Then Continue For
+        Dim classNode As Integer = SemFindClassNode(ps, iterClass)
+        If classNode = -1 OrElse SemItClassImplementsIter(ps, classNode, 0) = 0 Then Continue For
+        If (ps.ast.nodes(i).flags And AST_FLAG_EACH_STATIC) <> 0 Then
+            errText = "semantic: UXB_ITER_STATIC: FOR EACH STATIC needs stable storage; an IIterator source (" & iterClass & ") is a live stream (line " & LTrim(Str(ps.ast.nodes(i).lineNo)) & ")"
+            Return 0
+        End If
+        ' Mete karari 2026-12-30 (D6, D30 "finite-only FOR EACH"): sonu bilinmeyen akis yalniz DO EACH ile
+        If k = "FOR_EACH_STMT" Then
+            errText = "semantic: UXB_STREAM_FOR_EACH_UNBOUNDED: FOR EACH needs a finite collection; " & iterClass & " is a stream (IIterator), use DO EACH ... LOOP (line " & LTrim(Str(ps.ast.nodes(i).lineNo)) & ")"
+            Return 0
+        End If
+
+        gSemItSeq += 1
+        Dim tag As String = LTrim(Str(gSemItSeq))
+        Dim it As String = "UXBIT_" & tag
+        Dim ix As String = "UXBITI_" & tag
+        Dim itemName As String = Trim(ps.ast.nodes(i).value)
+        Dim idxName As String = Trim(ps.ast.nodes(i).op)
+        Dim nl As String = Chr(10)
+        ' Yardimci ayristirici kullanici siniflarini tanimaz: OBJECT ile ayristirilir, asilamadan sonra tip konur.
+        Dim code As String = "DIM " & it & " AS OBJECT" & nl
+        code &= it & " = " & SemFiPlaceholder(srcNode) & nl
+        If SemItIsStream(ps, classNode, 0) <> 0 Then code &= it & ".UXBCLAIM()" & nl
+        If idxName <> "" Then code &= "DIM " & ix & " AS I32 = -1" & nl
+        code &= "DO WHILE " & it & ".NEXT()" & nl
+        If idxName <> "" Then code &= ix & " = " & ix & " + 1" & nl & idxName & " = " & ix & nl
+        code &= itemName & " = " & it & ".CURRENT()" & nl
+        code &= "LOOP" & nl
+        If SemIterMethodOf(ps, classNode, "CLOSE") <> -1 Then code &= it & ".CLOSE()" & nl
+
+        Dim box As Integer = SemFiGraftAt(ps, parentNode, i, i, code, errText)
+        If box < 0 Then Return 0
+        Dim itDecl As Integer = SemItFindDecl(ps, box, UCase(it))
+        If itDecl = -1 Then errText = "semantic: UXB_ITER_LOWER: iterator declaration missing": Return 0
+        If UCase(Trim(ps.ast.nodes(itDecl).typeName)) = "OBJECT" Then ps.ast.nodes(itDecl).typeName = iterClass
+        Dim tr As Integer = ps.ast.nodes(itDecl).firstChild
+        Do While tr <> -1
+            If UCase(Trim(ps.ast.nodes(tr).kind)) = "TYPE_REF" Then ps.ast.nodes(tr).value = iterClass
+            tr = ps.ast.nodes(tr).nextSibling
+        Loop
+        Dim doNode As Integer = SemItFindKind(ps, box, "DO_STMT")
+        If doNode = -1 Then errText = "semantic: UXB_ITER_LOWER: DO block missing": Return 0
+        ' govde deyimlerini DO'nun sonuna tasi (kosul ilk cocuk, atamalar ardindan)
+        Dim st As Integer = ps.ast.nodes(bodyNode).firstChild
+        ps.ast.nodes(bodyNode).firstChild = -1
+        Do While st <> -1
+            Dim nxt As Integer = ps.ast.nodes(st).nextSibling
+            ps.ast.nodes(st).nextSibling = -1
+            ASTAddChild ps.ast, doNode, st
+            st = nxt
+        Loop
+        ' ozgun EACH deyimini ebeveynden cikar
+        Dim prev As Integer = -1
+        Dim sib As Integer = ps.ast.nodes(parentNode).firstChild
+        Do While sib <> -1 AndAlso sib <> i
+            prev = sib
+            sib = ps.ast.nodes(sib).nextSibling
+        Loop
+        If sib = i Then
+            If prev = -1 Then ps.ast.nodes(parentNode).firstChild = ps.ast.nodes(i).nextSibling Else ps.ast.nodes(prev).nextSibling = ps.ast.nodes(i).nextSibling
+            ps.ast.nodes(i).nextSibling = -1
+            ps.ast.nodes(i).parent = -1
+            ' dizi taramali gecitler (Step3ValidateEachBindings) ayrilmis dugumu gormesin: cocuklarini da birak
+            ps.ast.nodes(i).firstChild = -1
+        End If
+    Next i
+    Return 1
+End Function
+
+#endif

@@ -277,6 +277,44 @@ Private Function SemVcDeclOf(ByRef ps As ParseState, ByVal contextNode As Intege
     Return SemVcVisibleDecl(ps, contextNode, nameText)
 End Function
 
+' S-862: sinif yontemi icinde THIS'siz yazilan alan adi (`p = z`, ikisi de kayit tipli alan) -> CLASS_FIELD (taban siniflar dahil).
+Private Function SemVcClassFieldOf(ByRef ps As ParseState, ByVal contextNode As Integer, ByRef nameText As String) As Integer
+    Dim p As Integer = contextNode
+    Dim m As Integer = -1
+    Do While p >= 0
+        Dim pk As String = UCase(Trim(ps.ast.nodes(p).kind))
+        If pk = "CLASS_METHOD_DECL" Or pk = "CLASS_CONSTRUCTOR_DECL" Or pk = "CLASS_DESTRUCTOR_DECL" Or pk = "CLASS_PROPERTY_DECL" Or pk = "CLASS_OPERATOR_DECL" Then m = p: Exit Do
+        If pk = "SUB_STMT" Or pk = "FUNCTION_STMT" Or pk = "LAMBDA_EXPR" Then Return -1
+        p = ps.ast.nodes(p).parent
+    Loop
+    If m < 0 Then Return -1
+    ' yontem PUBLIC/PRIVATE bolumunun (CLASS_ACCESS) altinda olabilir
+    Dim cn As Integer = ps.ast.nodes(m).parent
+    Do While cn >= 0 AndAlso UCase(Trim(ps.ast.nodes(cn).kind)) <> "CLASS_STMT"
+        cn = ps.ast.nodes(cn).parent
+    Loop
+    For depth As Integer = 0 To 64
+        If cn < 0 Then Return -1
+        Dim ch As Integer = ps.ast.nodes(cn).firstChild
+        Do While ch <> -1
+            Dim ck As String = UCase(Trim(ps.ast.nodes(ch).kind))
+            If ck = "CLASS_FIELD" AndAlso UCase(Trim(ps.ast.nodes(ch).value)) = nameText Then Return ch
+            If ck = "CLASS_ACCESS" Then
+                Dim g As Integer = ps.ast.nodes(ch).firstChild
+                Do While g <> -1
+                    If UCase(Trim(ps.ast.nodes(g).kind)) = "CLASS_FIELD" AndAlso UCase(Trim(ps.ast.nodes(g).value)) = nameText Then Return g
+                    g = ps.ast.nodes(g).nextSibling
+                Loop
+            End If
+            ch = ps.ast.nodes(ch).nextSibling
+        Loop
+        Dim baseName As String
+        If SemClassBaseName(ps, cn, baseName) = 0 Then Return -1
+        cn = SemFindClassNode(ps, baseName)
+    Next depth
+    Return -1
+End Function
+
 ' Ifadenin kayit turu (TYPE adi) ve bicimi: 1 = duz degisken, 2 = dizi ogesi / alan; kayit degilse "".
 Private Function SemVcRecordTypeOf(ByRef ps As ParseState, ByVal expr As Integer, ByRef formOut As Integer) As String
     formOut = 0
@@ -286,6 +324,11 @@ Private Function SemVcRecordTypeOf(ByRef ps As ParseState, ByVal expr As Integer
     Select Case k
     Case "IDENT", "IDENTIFIER"
         decl = SemVcDeclOf(ps, expr, ps.ast.nodes(expr).value)
+        ' S-862: yontem icinde yerel olmayan ad once sinif alanidir (global ayni adi golgeler)
+        If decl < 0 OrElse SemStaticRoutineOwner(ps, decl) = -1 Then
+            Dim cf As Integer = SemVcClassFieldOf(ps, expr, UCase(Trim(ps.ast.nodes(expr).value)))
+            If cf >= 0 Then decl = cf
+        End If
         If decl < 0 Then Return ""
         If SemVcDimBounds(ps, decl) >= 0 Then Return ""
         t = SemVcTypeRefOf(ps, decl)
@@ -301,6 +344,20 @@ Private Function SemVcRecordTypeOf(ByRef ps As ParseState, ByVal expr As Integer
         formOut = 2
         Return t
     Case "FIELD_EXPR"
+        ' S-862: `THIS.p` (yontemde ortuk alan erisimi acik bicime cevrilmis) kayit tipli alan -> duz degisken gibi
+        Dim thisNode As Integer = ps.ast.nodes(expr).left
+        If thisNode >= 0 Then
+            Dim thisWord As String = UCase(Trim(ps.ast.nodes(thisNode).value))
+            If (thisWord = "THIS" Or thisWord = "ME") AndAlso ps.ast.nodes(thisNode).left < 0 AndAlso ps.ast.nodes(thisNode).firstChild < 0 Then
+                Dim cfx As Integer = SemVcClassFieldOf(ps, expr, UCase(Trim(ps.ast.nodes(expr).value)))
+                If cfx < 0 Then Return ""
+                If SemVcDimBounds(ps, cfx) >= 0 Then Return ""
+                t = SemVcTypeRefOf(ps, cfx)
+                If SemVcFindRecord(ps, t) < 0 Then Return ""
+                formOut = 1
+                Return t
+            End If
+        End If
         Dim innerForm As Integer
         Dim rt As String = SemVcRecordTypeOf(ps, ps.ast.nodes(expr).left, innerForm)
         If rt = "" Then Return ""

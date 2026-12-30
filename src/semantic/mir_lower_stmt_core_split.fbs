@@ -21,6 +21,14 @@ Function MIRTypeIsPlainScalarField(ByRef typeNameRaw As String) As Integer
     Return 0
 End Function
 
+Function MIRTypeFieldCollectionCtor(ByRef typeNameRaw As String) As String
+    Dim t As String = UCase(Trim(typeNameRaw))
+    If t = "LIST" OrElse Left(t, 8) = "LIST OF " Then Return "LIST_NEW"
+    If t = "DICT" OrElse Left(t, 8) = "DICT OF " Then Return "DICT_NEW"
+    If t = "SET" OrElse Left(t, 7) = "SET OF " Then Return "SET_NEW"
+    Return ""
+End Function
+
 Private Sub MIRLowerTypeFieldDefaults(ByRef ps As ParseState, ByRef module As MIRModule, ByVal fnIdx As Integer, ByVal blkIdx As Integer, ByRef tempSeed As Integer, ByRef ownerPath As String, ByRef typeNameRaw As String, ByVal depth As Integer)
     ' Match MIRLowerTypeFieldCopy's finite deep-TYPE allowance; depth 64 is
     ' the cycle/stack guard, not a language-level depth-8 limit.
@@ -61,6 +69,21 @@ Private Sub MIRLowerTypeFieldDefaults(ByRef ps As ParseState, ByRef module As MI
             MIRSetLastInstructionMetadata module, fnIdx, blkIdx, fieldType
             MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_STORE_VAR, fieldPath, 1, fieldInitTmp
             MIRSetLastInstructionMetadata module, fnIdx, blkIdx, fieldType
+        ElseIf MIRTypeFieldCollectionCtor(gTypeLayoutFields(fi).fieldTypeName) <> "" Then
+            ' S-860/S-331: kap tipli kayit alani da bir sozde degisken; DIM aninda bos kapla dogar
+            ' (dogrudan DIM x AS LIST ile ayni). Eskiden bildirilmiyordu: MIR "invalid LIST handle",
+            ' x64 "unknown operand K.ALAN".
+            Dim collType As String = UCase(Trim(gTypeLayoutFields(fi).fieldTypeName))
+            If fnIdx = 0 Then
+                MIRRegisterGlobal module, fieldPath, collType, 0
+            Else
+                MIRAppendFunctionLocal module, fnIdx, fieldPath, collType
+            End If
+            Dim collTmp As String = MIRNextTemp(tempSeed)
+            MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, collTmp, 1, MIRTypeFieldCollectionCtor(collType)
+            MIRSetLastInstructionMetadata module, fnIdx, blkIdx, collType
+            MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_STORE_VAR, fieldPath, 1, collTmp
+            MIRSetLastInstructionMetadata module, fnIdx, blkIdx, collType
         Else
             MIRLowerTypeFieldDefaults ps, module, fnIdx, blkIdx, tempSeed, fieldPath, gTypeLayoutFields(fi).fieldTypeName, depth + 1
         End If
@@ -583,21 +606,22 @@ Private Function MIRLowerTopLevelStmtCoreA(ByRef ps As ParseState, ByVal stmtIdx
                         MIRAppendFunctionLocal module, fnIdx, varName, typeName
                     End If
 
-                    If typeName = "LIST" Then
+                    If typeName = "LIST" OrElse Left(typeName, 8) = "LIST OF " Then
+                        ' S-859: tipli kap da DIM aninda bos kap olarak dogar (tipsiz LIST ile ayni).
                         Dim listTmp As String
                         listTmp = MIRNextTemp(tempSeed)
                         MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, listTmp, 1, "LIST_NEW"
                         MIRSetLastInstructionMetadata module, fnIdx, blkIdx, typeName
                         MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_STORE_VAR, varName, 1, listTmp
                         MIRSetLastInstructionMetadata module, fnIdx, blkIdx, typeName
-                    ElseIf typeName = "DICT" Then
+                    ElseIf typeName = "DICT" OrElse Left(typeName, 8) = "DICT OF " Then
                         Dim dictTmp As String
                         dictTmp = MIRNextTemp(tempSeed)
                         MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, dictTmp, 1, "DICT_NEW"
                         MIRSetLastInstructionMetadata module, fnIdx, blkIdx, typeName
                         MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_STORE_VAR, varName, 1, dictTmp
                         MIRSetLastInstructionMetadata module, fnIdx, blkIdx, typeName
-                    ElseIf typeName = "SET" Then
+                    ElseIf typeName = "SET" OrElse Left(typeName, 7) = "SET OF " Then
                         Dim setTmp As String
                         setTmp = MIRNextTemp(tempSeed)
                         MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, setTmp, 1, "SET_NEW"

@@ -1,0 +1,147 @@
+#ifndef UXB_SEMANTIC_FIELD_FOR_COUNTER_FBS
+#define UXB_SEMANTIC_FIELD_FOR_COUNTER_FBS
+
+' S-863: bir yontemde sayaci SINIF ALANI olan FOR (ortuk `FOR n = 1 TO 3` ya da uretecin alana tasidigi sayac)
+' dort motorda hic donmuyordu: MIR FOR indirgemesi sayaci duz degisken adiyla (STORE_VAR N) yazip okur, oysa
+' alan nesnede durur (THIS.N). Kok cozum burada, motorlardan once: sayac gizli bir yerel golgeye alinir,
+'   DIM uxbfcK AS <alan tipi>
+'   FOR uxbfcK = bas TO son STEP adim
+'       THIS.n = uxbfcK            ' her turda alan sayacin degerini gosterir
+'       ... govde ...              ' govdede `n = ...` her atamadan sonra uxbfcK = THIS.n (dongu denetimi alani izler)
+'   NEXT
+'   THIS.n = uxbfcK                ' normal cikista alan son degeri (son + adim) tasir
+' EXIT FOR / CONTINUE FOR ayni anlamda kalir (golge her an alanla esittir).
+
+Private Function SemFfcNew(ByRef ps As ParseState, ByVal origin As Integer, ByRef kindText As String, ByRef valueText As String, ByRef opText As String = "") As Integer
+    Return SemStaticNode(ps, origin, kindText, valueText, opText)
+End Function
+
+Private Function SemFfcFieldRef(ByRef ps As ParseState, ByVal origin As Integer, ByRef fieldName As String) As Integer
+    Dim f As Integer = SemFfcNew(ps, origin, "FIELD_EXPR", fieldName, ".")
+    ASTSetLeft ps.ast, f, SemFfcNew(ps, origin, "IDENT", "THIS")
+    Return f
+End Function
+
+Private Function SemFfcAssign(ByRef ps As ParseState, ByVal origin As Integer, ByVal lhs As Integer, ByVal rhs As Integer) As Integer
+    Dim a As Integer = SemFfcNew(ps, origin, "ASSIGN_STMT", "", "=")
+    ASTSetLeft ps.ast, a, lhs
+    ASTSetRight ps.ast, a, rhs
+    Return a
+End Function
+
+Private Sub SemFfcInsertAfter(ByRef ps As ParseState, ByVal anchor As Integer, ByVal node As Integer)
+    ps.ast.nodes(node).nextSibling = ps.ast.nodes(anchor).nextSibling
+    ps.ast.nodes(anchor).nextSibling = node
+    ps.ast.nodes(node).parent = ps.ast.nodes(anchor).parent
+End Sub
+
+Private Sub SemFfcInsertBefore(ByRef ps As ParseState, ByVal anchor As Integer, ByVal node As Integer)
+    Dim par As Integer = ps.ast.nodes(anchor).parent
+    ps.ast.nodes(node).parent = par
+    If ps.ast.nodes(par).firstChild = anchor Then
+        ps.ast.nodes(node).nextSibling = anchor
+        ps.ast.nodes(par).firstChild = node
+        Return
+    End If
+    Dim c As Integer = ps.ast.nodes(par).firstChild
+    Do While c >= 0
+        If ps.ast.nodes(c).nextSibling = anchor Then
+            ps.ast.nodes(node).nextSibling = anchor
+            ps.ast.nodes(c).nextSibling = node
+            Return
+        End If
+        c = ps.ast.nodes(c).nextSibling
+    Loop
+End Sub
+
+' routine alt agacinda bu adla yerel/parametre bildirimi var mi
+Private Function SemFfcHasLocal(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef nameU As String) As Integer
+    If nodeIdx < 0 Then Return 0
+    Dim k As String = UCase(Trim(ps.ast.nodes(nodeIdx).kind))
+    If (k = "DIM_DECL" Or k = "PARAM_DECL" Or k = "CONST_DECL") AndAlso UCase(Trim(ps.ast.nodes(nodeIdx).value)) = nameU Then Return 1
+    Dim c As Integer = ps.ast.nodes(nodeIdx).firstChild
+    Do While c >= 0
+        If SemFfcHasLocal(ps, c, nameU) <> 0 Then Return 1
+        c = ps.ast.nodes(c).nextSibling
+    Loop
+    Return 0
+End Function
+
+Private Function SemFfcIsFieldWrite(ByRef ps As ParseState, ByVal stmt As Integer, ByRef nameU As String) As Integer
+    If UCase(Trim(ps.ast.nodes(stmt).kind)) <> "ASSIGN_STMT" Then Return 0
+    Dim l As Integer = ps.ast.nodes(stmt).left
+    If l < 0 Then Return 0
+    ' ortuk THIS donusumu bu gecisten sonra da calisabilir: duz `n` de alanin kendisidir (yerel olmadigi denetlendi)
+    Dim lk As String = UCase(Trim(ps.ast.nodes(l).kind))
+    If (lk = "IDENT" Or lk = "IDENTIFIER") AndAlso ps.ast.nodes(l).left < 0 AndAlso ps.ast.nodes(l).firstChild < 0 Then Return IIf(UCase(Trim(ps.ast.nodes(l).value)) = nameU, 1, 0)
+    If lk <> "FIELD_EXPR" Then Return 0
+    If UCase(Trim(ps.ast.nodes(l).value)) <> nameU Then Return 0
+    Dim r As Integer = ps.ast.nodes(l).left
+    If r < 0 Then Return 0
+    Dim rw As String = UCase(Trim(ps.ast.nodes(r).value))
+    Return IIf(rw = "THIS" Or rw = "ME", 1, 0)
+End Function
+
+' govdedeki alana her yazmadan sonra golgeyi esitle (ic ice deyim listeleri dahil)
+Private Sub SemFfcSyncWrites(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef nameU As String, ByRef shadow As String)
+    Dim c As Integer = ps.ast.nodes(nodeIdx).firstChild
+    Do While c >= 0
+        Dim nx As Integer = ps.ast.nodes(c).nextSibling
+        If SemFfcIsFieldWrite(ps, c, nameU) <> 0 Then
+            SemFfcInsertAfter ps, c, SemFfcAssign(ps, c, SemFfcNew(ps, c, "IDENT", shadow), SemFfcFieldRef(ps, c, nameU))
+        Else
+            SemFfcSyncWrites ps, c, nameU, shadow
+        End If
+        c = nx
+    Loop
+End Sub
+
+Private Function SemNormalizeFieldForCounters(ByRef ps As ParseState, ByRef errText As String) As Integer
+    Dim original As Integer = ps.ast.count
+    Dim seq As Integer = 0
+    For i As Integer = 0 To original - 1
+        If UCase(Trim(ps.ast.nodes(i).kind)) <> "FOR_STMT" Then Continue For
+        If ps.ast.nodes(i).parent < 0 Then Continue For
+        Dim nameU As String = UCase(Trim(ps.ast.nodes(i).value))
+        If nameU = "" Or InStr(nameU, ".") > 0 Then Continue For
+        Dim owner As Integer = SemStaticRoutineOwner(ps, i)
+        If owner < 0 Then Continue For
+        Dim fld As Integer = SemVcClassFieldOf(ps, i, nameU)
+        If fld < 0 Then Continue For
+        If SemFfcHasLocal(ps, owner, nameU) <> 0 Then Continue For
+        Dim tr As Integer = ps.ast.nodes(fld).firstChild
+        Do While tr >= 0 AndAlso UCase(Trim(ps.ast.nodes(tr).kind)) <> "TYPE_REF"
+            tr = ps.ast.nodes(tr).nextSibling
+        Loop
+        If tr < 0 Then Continue For
+        Dim stepNode As Integer = ps.ast.nodes(i).firstChild
+        If stepNode < 0 Then Continue For
+        If ps.ast.nodes(stepNode).nextSibling < 0 Then Continue For
+        stepNode = ps.ast.nodes(ps.ast.nodes(stepNode).nextSibling).nextSibling
+        If stepNode < 0 Then Continue For
+        seq += 1
+        Dim shadow As String = "UXBFC" & LTrim(Str(i)) & "_" & LTrim(Str(seq))
+        Dim dimS As Integer = SemFfcNew(ps, i, "DIM_STMT", "")
+        Dim decl As Integer = SemFfcNew(ps, i, "DIM_DECL", shadow)
+        ASTAddChild ps.ast, decl, SemTnClone(ps, tr)
+        ASTAddChild ps.ast, dimS, decl
+        SemFfcInsertBefore ps, i, dimS
+        ' once govde yazmalari (yeni eklenen ilk atama taranmasin)
+        Dim b As Integer = ps.ast.nodes(stepNode).nextSibling
+        Do While b >= 0
+            Dim bn As Integer = ps.ast.nodes(b).nextSibling
+            If SemFfcIsFieldWrite(ps, b, nameU) <> 0 Then
+                SemFfcInsertAfter ps, b, SemFfcAssign(ps, b, SemFfcNew(ps, b, "IDENT", shadow), SemFfcFieldRef(ps, b, nameU))
+            Else
+                SemFfcSyncWrites ps, b, nameU, shadow
+            End If
+            b = bn
+        Loop
+        SemFfcInsertAfter ps, stepNode, SemFfcAssign(ps, i, SemFfcFieldRef(ps, i, nameU), SemFfcNew(ps, i, "IDENT", shadow))
+        SemFfcInsertAfter ps, i, SemFfcAssign(ps, i, SemFfcFieldRef(ps, i, nameU), SemFfcNew(ps, i, "IDENT", shadow))
+        ps.ast.nodes(i).value = shadow
+    Next i
+    Return 1
+End Function
+
+#endif

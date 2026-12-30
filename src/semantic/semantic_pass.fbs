@@ -2448,6 +2448,44 @@ Private Function SemValidateClassMagicMethodContracts(ByRef ps As ParseState, By
     Return 1
 End Function
 
+'' S-388 / D30: yerlesik IIterator sozlesmesi. `CLASS C IMPLEMENTS IIterator` su ornek metotlari
+' (sinifin kendisinde ya da tabaninda) parametresiz saglar: NEXT() AS BOOLEAN (bir sonraki ogeye gec,
+' yoksa FALSE), CURRENT() AS T (yalniz basarili NEXT sonrasi okunur). CLOSE() istege baglidir, bir kez
+' cagrilir. Yalniz metot adlarinin bulunmasi yetmez: sozlesme IMPLEMENTS ile acikca bildirilir.
+Private Function SemIterMethodOf(ByRef ps As ParseState, ByVal classNode As Integer, ByRef methodName As String) As Integer
+    Dim mth As Integer = SemClassMethodNode(ps, classNode, methodName)
+    If mth <> -1 Then Return mth
+    Dim baseName As String
+    If SemClassBaseName(ps, classNode, baseName) <> 0 Then
+        If SemFindBaseMethod(ps, baseName, methodName, mth) <> 0 Then Return mth
+    End If
+    Return -1
+End Function
+
+Private Function SemIterProtocolCheck(ByRef ps As ParseState, ByVal classNode As Integer, ByRef className As String, ByRef errText As String) As Integer
+    Dim nx As Integer = SemIterMethodOf(ps, classNode, "NEXT")
+    Dim cu As Integer = SemIterMethodOf(ps, classNode, "CURRENT")
+    If nx = -1 OrElse cu = -1 Then
+        errText = "semantic: UXB_ITER_PROTOCOL: CLASS " & className & " IMPLEMENTS IIterator needs NEXT() AS BOOLEAN and CURRENT() AS T"
+        Return 0
+    End If
+    If SemClassMethodSignature(ps, nx) <> "R:BOOLEAN;" Then
+        errText = "semantic: UXB_ITER_PROTOCOL: " & className & ".NEXT must be NEXT() AS BOOLEAN (no parameters); got " & SemClassMethodSignature(ps, nx)
+        Return 0
+    End If
+    Dim cuSig As String = SemClassMethodSignature(ps, cu)
+    If Left(cuSig, 2) <> "R:" OrElse InStr(cuSig, "P:") > 0 Then
+        errText = "semantic: UXB_ITER_PROTOCOL: " & className & ".CURRENT must be CURRENT() AS T (no parameters); got " & cuSig
+        Return 0
+    End If
+    Dim cl As Integer = SemIterMethodOf(ps, classNode, "CLOSE")
+    If cl <> -1 AndAlso InStr(SemClassMethodSignature(ps, cl), "P:") > 0 Then
+        errText = "semantic: UXB_ITER_PROTOCOL: " & className & ".CLOSE must take no parameters"
+        Return 0
+    End If
+    Return 1
+End Function
+
 Private Function SemValidateInterfaceContracts(ByRef ps As ParseState, ByRef errText As String) As Integer
     Dim i As Integer
     For i = 0 To ps.ast.count - 1
@@ -2466,6 +2504,12 @@ Private Function SemValidateInterfaceContracts(ByRef ps As ParseState, ByRef err
 
                 Dim interfaceNode As Integer
                 interfaceNode = SemFindInterfaceNode(ps, interfaceName)
+                If interfaceNode = -1 AndAlso interfaceName = "IITERATOR" Then
+                    ' S-388 / D30: yerlesik yineleyici sozlesmesi (FOR EACH saglayicisi).
+                    If SemIterProtocolCheck(ps, i, className, errText) = 0 Then Return 0
+                    ch = ps.ast.nodes(ch).nextSibling
+                    Continue Do
+                End If
                 If interfaceNode = -1 Then
                     errText = "semantic: CLASS " & className & " implements unknown interface " & interfaceName
                     Return 0

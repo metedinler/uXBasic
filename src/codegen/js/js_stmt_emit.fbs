@@ -919,9 +919,25 @@ Private Function UXBJsTypeIsBigInteger(ByRef rawType As String) As Integer
     Return 0
 End Function
 
+' S-854: BIGF/BIGD/BALL use the managed JS carrier, never Number arithmetic.
+Private Function UXBJsTypeIsExternalFloat(ByRef rawType As String) As Integer
+    Select Case UXBJsNormType(rawType)
+    Case "BIGF", "BIGFLOAT", "BIGD", "BIGDECIMAL", "BALL": Return 1
+    End Select
+    Return 0
+End Function
+
 Private Function UXBJsWideBinaryExpression(ByRef ins As MIRIRInstruction, ByRef op As String, ByRef exprOut As String) As Integer
     Dim l As String = UXBJsOperand(ins.operands(0))
     Dim r As String = UXBJsOperand(ins.operands(1))
+    If UXBJsTypeIsExternalFloat(ins.resultType) <> 0 OrElse UXBJsTypeIsExternalFloat(UXBJsStaticTypeForOperand(ins.operands(0))) <> 0 OrElse UXBJsTypeIsExternalFloat(UXBJsStaticTypeForOperand(ins.operands(1))) <> 0 Then
+        Dim extKind As String = UXBJsNormType(ins.resultType)
+        If UXBJsTypeIsExternalFloat(extKind) = 0 Then extKind = UXBJsStaticTypeForOperand(ins.operands(0))
+        If extKind = "BIGFLOAT" Then extKind = "BIGF"
+        If extKind = "BIGDECIMAL" Then extKind = "BIGD"
+        exprOut = "ux.extBigOp(" & UXBJsQuote(op) & ", " & l & ", " & r & ", " & UXBJsQuote(extKind) & ")"
+        Return 1
+    End If
     ' S-778: arithmetic and comparison on BIGINT go through ux.bigOp: exact BigInt with the GMP rules of the
     ' other engines (Number operands widened, \ and / truncate, MOD never negative, same error words).
     If UXBJsTypeIsBigInteger(ins.resultType) <> 0 OrElse UXBJsTypeIsBigInteger(UXBJsStaticTypeForOperand(ins.operands(0))) <> 0 _
@@ -1027,7 +1043,14 @@ Public Function UXBJsEmitInstruction(ByRef ins As MIRIRInstruction, ByRef outTex
     Case "LOAD_CONST"
         If Trim(ins.result) <> "" And ins.operandCount >= 1 Then
             Dim constExpr As String = UXBJsOperand(ins.operands(0))
-            If UXBJsTypeIsF32(ins.resultType) <> 0 Then
+            If UXBJsTypeIsExternalFloat(ins.resultType) <> 0 Then
+                Dim constKind As String = UXBJsNormType(ins.resultType)
+                If constKind = "BIGFLOAT" Then constKind = "BIGF"
+                If constKind = "BIGDECIMAL" Then constKind = "BIGD"
+                ' Preserve the source literal as text. Passing it through JavaScript Number
+                ' loses the decimal bits needed by BIGF's binary-extended conversion.
+                constExpr = "ux.extBig(" & UXBJsQuote(constExpr) & ", " & UXBJsQuote(constKind) & ")"
+            ElseIf UXBJsTypeIsF32(ins.resultType) <> 0 Then
                 constExpr = "Math.fround(Number(" & constExpr & "))"
             ElseIf UXBJsTypeIsWide(ins.resultType) <> 0 And UXBJsIsUnsafeIntegerText(constExpr) <> 0 Then
                 ' S-085: 2^53 ustu tamsayi sabiti Number'a yazilirsa yuvarlanir; kesin BigInt sabiti olarak uretilir.
@@ -1055,7 +1078,12 @@ Public Function UXBJsEmitInstruction(ByRef ins As MIRIRInstruction, ByRef outTex
                 Next storeGlobalIdx
             End If
             If UCase(Trim(ins.srcLoc.lexemeSnippet)) <> "DIM" And (storeTargetIsRef <> 0 Or UCase(Trim(storeSourceType)) = "REF" Or Left(UCase(Trim(storeSourceType)), 7) = "REF TO ") Then storeExpr = "ux.refAlias(" & storeExpr & ")"
-            If UXBJsTypeIsWide(storeTargetType) <> 0 Then
+            If UXBJsTypeIsExternalFloat(storeTargetType) <> 0 Then
+                Dim storeKind As String = UXBJsNormType(storeTargetType)
+                If storeKind = "BIGFLOAT" Then storeKind = "BIGF"
+                If storeKind = "BIGDECIMAL" Then storeKind = "BIGD"
+                storeExpr = "ux.extBig(" & storeExpr & ", " & UXBJsQuote(storeKind) & ")"
+            ElseIf UXBJsTypeIsWide(storeTargetType) <> 0 Then
                 storeExpr = UXBJsWideFn(storeTargetType) & "(" & storeExpr & ")"
             ElseIf UXBJsIsScalarStoreType(storeTargetType) <> 0 Then
                 storeExpr = UXBJsScalarCastExpression(storeExpr, storeTargetType)
@@ -1081,7 +1109,12 @@ Public Function UXBJsEmitInstruction(ByRef ins As MIRIRInstruction, ByRef outTex
                 Next storeResultGlobalIdx
             End If
             If UCase(Trim(ins.srcLoc.lexemeSnippet)) <> "DIM" And (storeResultIsRef <> 0 Or UCase(Trim(UXBJsStaticTypeForOperand(ins.operands(0)))) = "REF") Then storeResultExpr = "ux.refAlias(" & storeResultExpr & ")"
-            If UXBJsTypeIsWide(storeResultType) <> 0 Then
+            If UXBJsTypeIsExternalFloat(storeResultType) <> 0 Then
+                Dim storeResultKind As String = UXBJsNormType(storeResultType)
+                If storeResultKind = "BIGFLOAT" Then storeResultKind = "BIGF"
+                If storeResultKind = "BIGDECIMAL" Then storeResultKind = "BIGD"
+                storeResultExpr = "ux.extBig(" & storeResultExpr & ", " & UXBJsQuote(storeResultKind) & ")"
+            ElseIf UXBJsTypeIsWide(storeResultType) <> 0 Then
                 storeResultExpr = UXBJsWideFn(storeResultType) & "(" & storeResultExpr & ")"
             ElseIf UXBJsIsScalarStoreType(storeResultType) <> 0 Then
                 storeResultExpr = UXBJsScalarCastExpression(storeResultExpr, storeResultType)

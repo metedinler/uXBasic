@@ -1951,6 +1951,9 @@ End Function
 #include once "semantic_naming.fbs"
 #include once "semantic_base_ctor.fbs"
 #include once "semantic_field_init.fbs"
+#include once "semantic_iter_protocol.fbs"
+#include once "semantic_generator.fbs"
+#include once "semantic_field_for_counter.fbs"
 #include once "semantic_declare.fbs"
 #include once "semantic_using_ambiguity.fbs"
 #include once "semantic_undefined_call.fbs"
@@ -2001,7 +2004,13 @@ Function SemanticAnalyze(ByRef ps As ParseState, ByRef errText As String, ByRef 
     gUxbAstEpoch += 1
     ' 1-A (2026-11-23): alan ilk degerleri -- STATIC alan program basi, kayit bildirimleri, kurucusuz siniflara bos kurucu
     ' (statik yerellerin genel bildirimlerinden SONRA: statik kayit varsayilani bir kez kurulur)
+    ' S-791 / D30: FUNCTION ... AS STREAM OF T + YIELD -> IIterator sinifi (durum makinesi); alan ilk degerlerinden ONCE (semantic_generator.fbs)
+    If SemNormalizeGenerators(ps, errText) = 0 Then Return 0
+    ' S-863: yontemde sayaci sinif alani olan FOR -> gizli yerel golge sayac (semantic_field_for_counter.fbs)
+    If SemNormalizeFieldForCounters(ps, errText) = 0 Then Return 0
     If SemNormalizeFieldInits(ps, errText) = 0 Then Return 0
+    ' S-388 / D30: FOR EACH / DO EACH over an IIterator class -> DO WHILE it.NEXT() / v = it.CURRENT() (semantic_iter_protocol.fbs)
+    If SemNormalizeIteratorEach(ps, errText) = 0 Then Return 0
     ' S-290/S-292: MID/LEFT/RIGHT/INSTR konum-uzunluk sozlesmesi (sabit -> derleme hatasi, degisken -> _UXB_TA_*)
     If SemNormalizeTextArgs(ps, errText) = 0 Then Return 0
     If SemNormalizeMidAssignments(ps, errText) = 0 Then Return 0

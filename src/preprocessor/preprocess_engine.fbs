@@ -1699,25 +1699,26 @@ Private Sub LexerHandleSet(ByRef restText As String, macros() As LexerMacro, ByR
     PreprocessResultAddManifest result, "meta." & UCase(nameText), LexerStripQuotes(valueText)
 End Sub
 
-Private Sub LexerHandleEval(ByRef restText As String, macros() As LexerMacro, ByRef macroCount As Integer, ByRef result As PreprocessResult)
+Private Function LexerHandleEval(ByRef restText As String, macros() As LexerMacro, ByRef macroCount As Integer, ByRef result As PreprocessResult) As Integer
     Dim raw As String: raw = Trim(restText)
     Dim eqp As Integer: eqp = InStr(raw, "=")
     If eqp <= 0 Then
-        PreprocessResultAddDiagnostic result, "%%EVAL syntax: NAME = VALUE"
-        Exit Sub
+        PreprocessResultAddDiagnostic result, "PREPROCESSOR_EVAL_SYNTAX: %%EVAL NAME = VALUE"
+        Return 0
     End If
     Dim nameText As String: nameText = Trim(Left(raw, eqp - 1))
     Dim exprText As String: exprText = Trim(Mid(raw, eqp + 1))
     Dim exprOk As Integer
     Dim exprValue As LongInt = LexerMetaEvalExpression34(exprText, macros(), macroCount, exprOk)
     If exprOk = 0 Then
-        PreprocessResultAddDiagnostic result, "%%EVAL expression must be an integer arithmetic expression"
-        Exit Sub
+        PreprocessResultAddDiagnostic result, "PREPROCESSOR_EVAL_EXPRESSION_INVALID: %%EVAL expression must be an integer arithmetic expression"
+        Return 0
     End If
     Dim v As String: v = LTrim(Str(exprValue))
     LexerSetMacro nameText, v, macros(), macroCount
     PreprocessResultAddManifest result, "eval." & UCase(nameText), v
-End Sub
+    Return 1
+End Function
 
 Private Sub LexerHandleAssetDirective(ByRef head As String, ByRef restText As String, ByRef sourcePath As String, ByVal lineNo As Integer, ByRef result As PreprocessResult, macros() As LexerMacro, ByVal macroCount As Integer)
     Dim kindText As String: kindText = UCase(head)
@@ -2477,7 +2478,10 @@ Case "SET"
 
 Case "EVAL"
     If active <> 0 Then
-        LexerHandleEval restText, macros(), macroCount, result
+        If LexerHandleEval(restText, macros(), macroCount, result) = 0 Then
+            LexerPreprocessFail sourcePath, lineNo, "PREPROCESSOR_EVAL_EXPRESSION_INVALID"
+            Return 0
+        End If
     End If
 
 Case "EXPANDLIMIT"

@@ -14,6 +14,46 @@ Declare Sub MIRAppendManagedFunctionDrops(ByRef module As MIRModule, ByVal fnIdx
 Declare Function MIRLowerExprNode(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef module As MIRModule, ByVal fnIdx As Integer, ByRef blkIdx As Integer, ByRef tempSeed As Integer, ByRef valueNameOut As String, ByRef errText As String) As Integer
 Declare Function MIRLowerChainExpr(ByRef ps As ParseState, ByVal callNodeIdx As Integer, ByRef module As MIRModule, ByVal fnIdx As Integer, ByRef blkIdx As Integer, ByRef tempSeed As Integer, ByRef valueNameOut As String, ByRef errText As String) As Integer
 Declare Function MIRLowerZipExpr(ByRef ps As ParseState, ByVal callNodeIdx As Integer, ByRef module As MIRModule, ByVal fnIdx As Integer, ByRef blkIdx As Integer, ByRef tempSeed As Integer, ByRef valueNameOut As String, ByRef errText As String) As Integer
+'' S-293: tipsiz LIST'e yazilan TUM degerler (LISTADD 2. arguman, LISTSET 3. arguman) STRING ise
+' eleman tipi STRING sayilir; boylece x64/WASM tutamaci sayi diye basmaz (MIR/JS zaten dogru).
+' Karisik ya da metin olmayan degerlerde 0 doner: eski (sayisal) yol aynen kalir.
+Private Function MIRUntypedListUniformElemType(ByRef ps As ParseState, ByRef wanted As String, ByRef elemOut As String, ByRef onlyCall As String = "", ByVal onlyPos As Integer = 0) As Integer
+    elemOut = ""
+    Dim seen As Integer = 0
+    For j As Integer = 0 To ps.ast.count - 1
+        Dim k As String = UCase(Trim(ps.ast.nodes(j).kind))
+        If k <> "CALL_EXPR" AndAlso k <> "CALL_STMT" Then Continue For
+        Dim cn As String = UCase(Trim(ps.ast.nodes(j).value))
+        Dim valPos As Integer
+        If onlyCall <> "" Then
+            If cn <> onlyCall Then Continue For
+            valPos = onlyPos
+        ElseIf cn = "LISTADD" Then
+            valPos = 1
+        ElseIf cn = "LISTSET" Then
+            valPos = 2
+        Else
+            Continue For
+        End If
+        Dim c0 As Integer = ps.ast.nodes(j).firstChild
+        If c0 = -1 Then Continue For
+        If UCase(Trim(ps.ast.nodes(c0).kind)) <> "IDENT" OrElse UCase(Trim(ps.ast.nodes(c0).value)) <> wanted Then Continue For
+        Dim cv As Integer = c0
+        For q As Integer = 1 To valPos
+            If cv <> -1 Then cv = ps.ast.nodes(cv).nextSibling
+        Next q
+        If cv = -1 Then Return 0
+        Dim vt As String = "", ve As String = ""
+        If UXBStep3InferExprType(ps, cv, vt, ve) = 0 Then Return 0
+        vt = UCase(Trim(vt))
+        If Left(vt, 5) = "TYPE_" Then vt = Mid(vt, 6)
+        If vt <> "STRING" Then Return 0
+        seen += 1
+    Next j
+    If seen = 0 Then Return 0
+    elemOut = "STRING"
+    Return 1
+End Function
 ' Local generic LIST declaration lookup used by builtin result typing.
 Private Function MIRListElementTypeFromAst(ByRef ps As ParseState, ByRef nameRaw As String, ByRef elemOut As String) As Integer
     elemOut = ""
@@ -23,9 +63,29 @@ Private Function MIRListElementTypeFromAst(ByRef ps As ParseState, ByRef nameRaw
         If UCase(Trim(ps.ast.nodes(i).kind)) <> "DIM_DECL" Then Continue For
         If UCase(Trim(ps.ast.nodes(i).value)) <> wanted Then Continue For
         Dim declared As String = UCase(Trim(ps.ast.nodes(i).typeName))
+        If declared = "LIST" Then Return MIRUntypedListUniformElemType(ps, wanted, elemOut)
         If Left(declared, 8) <> "LIST OF " Then Return 0
         elemOut = Trim(Mid(declared, 9))
         Return IIf(elemOut <> "", 1, 0)
+    Next i
+    Return 0
+End Function
+' S-859: DICT OF K, V bildiriminden deger tipi (DICTGET sonucu, LISTGET ile ayni ilke).
+Private Function MIRDictValueTypeFromAst(ByRef ps As ParseState, ByRef nameRaw As String, ByRef valOut As String) As Integer
+    valOut = ""
+    Dim wanted As String = UCase(Trim(nameRaw))
+    If wanted = "" Then Return 0
+    For i As Integer = 0 To ps.ast.count - 1
+        If UCase(Trim(ps.ast.nodes(i).kind)) <> "DIM_DECL" Then Continue For
+        If UCase(Trim(ps.ast.nodes(i).value)) <> wanted Then Continue For
+        Dim declared As String = UCase(Trim(ps.ast.nodes(i).typeName))
+        If declared = "DICT" Then Return MIRUntypedListUniformElemType(ps, wanted, valOut, "DICTSET", 2)
+        If Left(declared, 8) <> "DICT OF " Then Return 0
+        Dim rest As String = Mid(declared, 9)
+        Dim cpos As Integer = InStr(rest, ",")
+        If cpos = 0 Then Return 0
+        valOut = Trim(Mid(rest, cpos + 1))
+        Return IIf(valOut <> "", 1, 0)
     Next i
     Return 0
 End Function
@@ -2563,7 +2623,32 @@ If callName = "CHAIN" Then Return MIRLowerChainExpr(ps, nodeIdx, module, fnIdx, 
                 Dim listFirstNode As Integer = MIRChildAt(ps, nodeIdx, 0)
                 If listFirstNode <> -1 Then
                     Dim listElemType As String
-                    If MIRListElementTypeFromAst(ps, ps.ast.nodes(listFirstNode).value, listElemType) <> 0 Then callResultType = MIRCanonicalTypeName(listElemType)
+                    If MIRListElementTypeFromAst(ps, ps.ast.nodes(listFirstNode).value, listElemType) <> 0 Then
+                        callResultType = MIRCanonicalTypeName(listElemType)
+                    ElseIf UCase(Trim(ps.ast.nodes(listFirstNode).kind)) <> "IDENT" Then
+                        ' S-860: alan/ifade kaynagi (dp.adlar): tipi cikarimla; LIST OF T -> T.
+                        Dim lfType As String, lfErr As String
+                        If UXBStep3InferExprType(ps, listFirstNode, lfType, lfErr) <> 0 Then
+                            lfType = UCase(Trim(lfType))
+                            If Left(lfType, 8) = "LIST OF " Then callResultType = MIRCanonicalTypeName(Trim(Mid(lfType, 9)))
+                        End If
+                    End If
+                End If
+            End If
+            If UCase(Trim(callName)) = "DICTGET" And callResultType = "" Then
+                Dim dictFirstNode As Integer = MIRChildAt(ps, nodeIdx, 0)
+                If dictFirstNode <> -1 Then
+                    Dim dictValType As String
+                    If MIRDictValueTypeFromAst(ps, ps.ast.nodes(dictFirstNode).value, dictValType) <> 0 Then
+                        callResultType = MIRCanonicalTypeName(dictValType)
+                    ElseIf UCase(Trim(ps.ast.nodes(dictFirstNode).kind)) <> "IDENT" Then
+                        Dim dfType As String, dfErr As String
+                        If UXBStep3InferExprType(ps, dictFirstNode, dfType, dfErr) <> 0 Then
+                            dfType = UCase(Trim(dfType))
+                            Dim dfComma As Integer = InStr(dfType, ",")
+                            If Left(dfType, 8) = "DICT OF " AndAlso dfComma > 0 Then callResultType = MIRCanonicalTypeName(Trim(Mid(dfType, dfComma + 1)))
+                        End If
+                    End If
                 End If
             End If
             If (UCase(Trim(callName)) = "ROUND" Or Left(UCase(Trim(callName)), 6) = "ROUND_") And Trim(ps.ast.nodes(nodeIdx).typeName) <> "" Then callResultType = MIRCanonicalTypeName(ps.ast.nodes(nodeIdx).typeName)

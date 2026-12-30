@@ -217,10 +217,35 @@ const wasmBigNumber = value => {
   if (value < -2147483648n || value > 2147483647n) throw new Error(`BIGI value does not fit a 32-bit number: ${value}`);
   return Number(value);
 };
+const wasmExtBigParse = handle => {
+  let source = text(handle).trim().toLowerCase(); if (source === '') source = '0';
+  let exp = 0; const em = source.match(/e([+-]?\d+)$/);
+  if (em) { exp = Number(em[1]); source = source.slice(0, em.index); }
+  let sign = ''; if (source[0] === '-' || source[0] === '+') { sign = source[0] === '-' ? '-' : ''; source = source.slice(1); }
+  const parts = source.split('.'); const whole = parts[0] || '0'; const frac = parts[1] || '';
+  const digits = (whole + frac).replace(/^0+(?=\d)/, '') || '0'; let scale = frac.length - exp;
+  let c = BigInt((sign === '-' ? '-' : '') + digits); if (c === 0n) scale = 0;
+  while (scale > 0 && c % 10n === 0n) { c /= 10n; scale--; } return { c, s: scale };
+};
+const wasmExtPow10 = n => { let p = 1n; for (let i = 0; i < n; i++) p *= 10n; return p; };
+const wasmExtText = v => { let c=v.c, neg=c<0n; if(neg)c=-c; let z=c.toString();
+  if(v.s>0){if(z.length<=v.s)z='0'.repeat(v.s+1-z.length)+z;z=z.slice(0,-v.s)+'.'+z.slice(-v.s);} else if(v.s<0)z+='0'.repeat(-v.s);
+  return (neg&&z!=='0'?'-':'')+z; };
+const wasmExtOp = (op,a,b,d) => { const x=wasmExtBigParse(a), y=wasmExtBigParse(b), s=Math.max(x.s,y.s);
+  const ax=x.c*wasmExtPow10(s-x.s), ay=y.c*wasmExtPow10(s-y.s); let q, scale;
+  if(op===0||op===14)return internText(wasmExtText(x)); if(op===13)return (d|0)===1?wasmBigNumber(-x.c):internText(wasmExtText({c:-x.c,s:x.s}));
+  if(op===1||op===2){q=op===1?ax+ay:ax-ay;scale=s;} else if(op===3){q=x.c*y.c;scale=x.s+y.s;}
+  else if(op===4||op===5){if(y.c===0n)throw new Error('BIGF operation failed: /');const sg=(x.c<0n)!==(y.c<0n)?-1n:1n,px=x.c<0n?-x.c:x.c,py=y.c<0n?-y.c:y.c,n=80;q=sg*(px*wasmExtPow10(n))/py;scale=x.s-y.s+n;}
+  else if(op>=7&&op<=12){const cmp=ax<ay?-1:ax>ay?1:0,ok=op===7?cmp===0:op===8?cmp!==0:op===9?cmp<0:op===10?cmp<=0:op===11?cmp>0:cmp>=0;return ok?-1:0;}
+  else throw new Error('external-number operation unsupported: '+op);
+  const out={c:q,s:scale};while(out.s>0&&out.c%10n===0n){out.c/=10n;out.s--;} return (d|0)===1?wasmBigNumber(out.c/wasmExtPow10(out.s)):internText(wasmExtText(out));
+};
 const wasmBigCall4 = (id, a, b, c, d) => {
   if ((id | 0) !== 195) return undefined;
   const op = a | 0;
   if (op === 16) return internText(String(b | 0));
+  const bx=text(b).trim(), by=text(c).trim();
+  if ((d|0) === 2 || /[.eE]/.test(bx) || /[.eE]/.test(by)) return wasmExtOp(op,b,c,0);
   const x = wasmBigValue(b);
   if (op === 0 || op === 14) return internText(x.toString());
   if (op === 15) return wasmBigNumber(x);
@@ -653,7 +678,7 @@ const hostNumber4 = (id, a, b, c, d) => {
     case 116: { const c=collections.get(a|0); if(!c) throw new Error('UXB_COLLECTION_MISSING:'+a); return c.value.length; }
     case 120: { const h=nextHandle++; collections.set(h,{kind:'DICT',value:new Map()}); return h; }
     case 121: { const col=collections.get(a|0); if(!col) throw new Error('UXB_COLLECTION_MISSING:'+a); col.value.set(text(b|0),c|0); return -1; }
-    case 122: { const c=collections.get(a|0); if(!c) throw new Error('UXB_COLLECTION_MISSING:'+a); return Number(c.value.get(text(b|0))??0); }
+    case 122: { const c=collections.get(a|0); if(!c) throw new Error('UXB_COLLECTION_MISSING:'+a); const k=text(b|0); if(!c.value.has(k)) throw new Error('UXB_COLLECTION_KEY: DICT key not found'); return Number(c.value.get(k)); }
     case 123: { const c=collections.get(a|0); if(!c) throw new Error('UXB_COLLECTION_MISSING:'+a); return c.value.has(text(b|0))?-1:0; }
     case 124: { const c=collections.get(a|0); if(!c) throw new Error('UXB_COLLECTION_MISSING:'+a); c.value.clear(); return -1; }
     case 125: { const c=collections.get(a|0); if(!c) throw new Error('UXB_COLLECTION_MISSING:'+a); return c.value.size; }
