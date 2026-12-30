@@ -173,10 +173,16 @@ function Copy-InterpreterBridge {
     $runtimeImport = Join-Path $bin 'libuxb_runtime.dll.a'
     $runtimeDll = Join-Path $bin 'uxb_runtime.dll'
     if (Test-Path -LiteralPath $runtimeImport) {
-        Copy-Item -LiteralPath $runtimeImport -Destination (Join-Path $build 'libuxb_runtime.dll.a') -Force -ErrorAction Stop
+        $runtimeImportDestination = Join-Path $build 'libuxb_runtime.dll.a'
+        if ([IO.Path]::GetFullPath($runtimeImport) -ine [IO.Path]::GetFullPath($runtimeImportDestination)) {
+            Copy-Item -LiteralPath $runtimeImport -Destination $runtimeImportDestination -Force -ErrorAction Stop
+        }
     }
     if (Test-Path -LiteralPath $runtimeDll) {
-        Copy-Item -LiteralPath $runtimeDll -Destination (Join-Path $build 'uxb_runtime.dll') -Force -ErrorAction Stop
+        $runtimeDllDestination = Join-Path $build 'uxb_runtime.dll'
+        if ([IO.Path]::GetFullPath($runtimeDll) -ine [IO.Path]::GetFullPath($runtimeDllDestination)) {
+            Copy-Item -LiteralPath $runtimeDll -Destination $runtimeDllDestination -Force -ErrorAction Stop
+        }
     }
     $bridgeManifest=@($hostDlls | ForEach-Object {
         $staged=Get-Item -LiteralPath (Join-Path $build ([IO.Path]::GetFileName($_)))

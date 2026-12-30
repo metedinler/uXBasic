@@ -10,8 +10,9 @@
 #ifndef UXB_DECL_MIR_MANAGED_DROPS
 #define UXB_DECL_MIR_MANAGED_DROPS
 Declare Sub MIRAppendManagedFunctionDrops(ByRef module As MIRModule, ByVal fnIdx As Integer, ByVal blkIdx As Integer)
+' S-587: CAST_EXPR raises like THROW and fills the CATCH __ERR_* fields (MIRCatchEmitThrowInfo)
+#include once "mir_lower_catch.fbs"
 #endif
-Declare Function MIRLowerExprNode(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef module As MIRModule, ByVal fnIdx As Integer, ByRef blkIdx As Integer, ByRef tempSeed As Integer, ByRef valueNameOut As String, ByRef errText As String) As Integer
 Declare Function MIRLowerChainExpr(ByRef ps As ParseState, ByVal callNodeIdx As Integer, ByRef module As MIRModule, ByVal fnIdx As Integer, ByRef blkIdx As Integer, ByRef tempSeed As Integer, ByRef valueNameOut As String, ByRef errText As String) As Integer
 Declare Function MIRLowerZipExpr(ByRef ps As ParseState, ByVal callNodeIdx As Integer, ByRef module As MIRModule, ByVal fnIdx As Integer, ByRef blkIdx As Integer, ByRef tempSeed As Integer, ByRef valueNameOut As String, ByRef errText As String) As Integer
 '' S-293: tipsiz LIST'e yazilan TUM degerler (LISTADD 2. arguman, LISTSET 3. arguman) STRING ise
@@ -1237,6 +1238,47 @@ Private Function MIRLowerExprNode(ByRef ps As ParseState, ByVal nodeIdx As Integ
         Return 1
     End If
 
+    If k = "CAST_EXPR" Then
+        ' S-587 C: denetimli nesne donusturme. Deger oldugu gibi gecer; INSTANCEOF tutmazsa (NONE haric) UXB_CAST_FAILED.
+        Dim cxSrc As Integer = MIRChildAt(ps, nodeIdx, 0)
+        If cxSrc = -1 Then errText = "mir: CAST source missing": Return 0
+        Dim cxVal As String
+        If MIRLowerExprNode(ps, cxSrc, module, fnIdx, blkIdx, tempSeed, cxVal, errText) = 0 Then Return 0
+        Dim cxIs As String = MIRNextTemp(tempSeed)
+        MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, cxIs, 3, "INSTANCEOF", cxVal, LCase(Trim(n.value))
+        Dim cxZero As String = MIRNextTemp(tempSeed)
+        MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_LOAD_CONST, cxZero, 1, "0"
+        MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "PTR"
+        Dim cxNull As String = MIRNextTemp(tempSeed)
+        MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_EQ, cxNull, 2, cxVal, cxZero
+        Dim cxOk As String = MIRNextTemp(tempSeed)
+        MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_OR, cxOk, 2, cxIs, cxNull
+        Dim cxOkBool As String
+        MIREnsureBoolVar module, fnIdx, blkIdx, tempSeed, cxOk, cxOkBool
+        Dim cxOkBlock As Integer = MIRAllocBlock(module, fnIdx)
+        Dim cxFailBlock As Integer = MIRAllocBlock(module, fnIdx)
+        MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_JZ, "", 2, cxOkBool, LTrim(Str(cxFailBlock))
+        MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_JMP, "", 1, LTrim(Str(cxOkBlock))
+        Dim cxMsg As String = MIRNextTemp(tempSeed)
+        Dim cxText As String = "UXB_CAST_FAILED: object is not " & UCase(Trim(n.value))
+        If n.lineNo > 0 Then cxText &= " [line " & LTrim(Str(n.lineNo)) & "]"
+        MIRAppendInstruction module, fnIdx, cxFailBlock, MIR_OP_LOAD_CONST, cxMsg, 1, Chr(34) & cxText & Chr(34)
+        MIRSetLastInstructionMetadata module, fnIdx, cxFailBlock, "STRING"
+        MIRAppendInstruction module, fnIdx, cxFailBlock, MIR_OP_STORE_VAR, "__mir_exc_value", 1, cxMsg
+        MIRCatchEmitThrowInfo ps, nodeIdx, 1, cxMsg, module, fnIdx, cxFailBlock, tempSeed
+        MIRMarkExceptionActive module, fnIdx, cxFailBlock, tempSeed
+        Dim cxTarget As Integer
+        If MIRCurrentTryTarget(cxTarget) <> 0 Then
+            MIRAppendInstruction module, fnIdx, cxFailBlock, MIR_OP_JMP, "", 1, LTrim(Str(cxTarget))
+        Else
+            MIRAppendManagedFunctionDrops module, fnIdx, cxFailBlock
+            MIRAppendInstruction module, fnIdx, cxFailBlock, MIR_OP_RET, "", 1, "__result__"
+        End If
+        blkIdx = cxOkBlock
+        valueNameOut = cxVal
+        Return 1
+    End If
+
     If k = "BOOLEAN" Then
         Dim boolTemp As String
         boolTemp = MIRNextTemp(tempSeed)
@@ -1505,7 +1547,7 @@ Private Function MIRLowerExprNode(ByRef ps As ParseState, ByVal nodeIdx As Integ
             Else
             ' S-130: a per-object class field is written with MIR_FIELD_STORE
             Dim classStoreIncExpr As Integer
-            classStoreIncExpr = MIRTryEmitClassFieldStore(ps, n.left, incTarget, incNewName, module, fnIdx, blkIdx, errText)
+            classStoreIncExpr = MIRTryEmitClassFieldStore(ps, n.left, incTarget, incNewName, module, fnIdx, blkIdx, tempSeed, errText)
             If classStoreIncExpr = 0 Then Return 0
             If classStoreIncExpr < 0 Then MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_STORE_VAR, incTarget, 1, incNewName
             End If
@@ -2892,6 +2934,50 @@ If callName = "CHAIN" Then Return MIRLowerChainExpr(ps, nodeIdx, module, fnIdx, 
             Return 1
         End If
 
+        ' S-866: alan tabani bir IFADE (CAST_EXPR, NEW_EXPR, islev/metot cagrisi sonucu) ise ad yolu kurulamaz:
+        ' taban gecici degere indirilir, alan o nesneden okunur (S-235 sinif-referans yolu ile ayni FIELD_LOAD bicimi).
+        ' Dizi ogesi (`a(i).x`, kok bir degisken) eski yol uzerinde kalir.
+        If n.left <> -1 Then
+            Dim exbNode As Integer = n.left
+            Dim exbKind As String = UCase(Trim(ps.ast.nodes(exbNode).kind))
+            Dim exbUse As Integer = 0
+            If exbKind = "CAST_EXPR" Or exbKind = "NEW_EXPR" Then exbUse = 1
+            If exbKind = "CALL_EXPR" Then
+                Dim exbRootType As String
+                If InStr(Trim(ps.ast.nodes(exbNode).value), ".") > 0 OrElse ps.ast.nodes(exbNode).left <> -1 Then
+                    exbUse = 1
+                ElseIf MIRResolveFieldRootType(ps, nodeIdx, UCase(Trim(ps.ast.nodes(exbNode).value)), exbRootType) = 0 Then
+                    exbUse = 1
+                End If
+            End If
+            If exbUse <> 0 Then
+                Dim exbType As String, exbTypeErr As String
+                If UXBStep3InferExprType(ps, exbNode, exbType, exbTypeErr) <> 0 Then
+                    exbType = UCase(Trim(exbType))
+                    If MIRFindClassDeclNode(ps, exbType) <> -1 Then
+                        Dim exbMember As String = UCase(Trim(n.value))
+                        Dim exbFinalType As String, exbFinalNode As Integer, exbOwner As String
+                        If MIRResolveFieldPathTypeOwner(ps, exbType, exbMember, exbFinalType, exbFinalNode, exbOwner) <> 0 _
+                           AndAlso exbFinalNode >= 0 AndAlso UCase(Trim(ps.ast.nodes(exbFinalNode).kind)) = "CLASS_FIELD" _
+                           AndAlso MIRClassFieldHasFlag(ps, exbFinalNode, "STATIC") = 0 Then
+                            Dim exbOff As Integer, exbOffErr As String
+                            If TypeLayoutOffsetOf(ps, exbType, exbMember, exbOff, exbOffErr) = 0 Then
+                                errText = "mir: class field offset resolve failed " & exbOffErr
+                                Return 0
+                            End If
+                            Dim exbObj As String
+                            If MIRLowerExprNode(ps, exbNode, module, fnIdx, blkIdx, tempSeed, exbObj, errText) = 0 Then Return 0
+                            Dim exbTemp As String = MIRNextTemp(tempSeed)
+                            MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_FIELD_LOAD, exbTemp, 3, exbObj, exbMember, LTrim(Str(exbOff))
+                            If exbFinalType <> "" Then MIRSetLastInstructionMetadata module, fnIdx, blkIdx, UCase(Trim(exbFinalType))
+                            valueNameOut = exbTemp
+                            Return 1
+                        End If
+                    End If
+                End If
+            End If
+        End If
+
         Dim fieldPath As String
         If MIRBuildFieldPath(ps, nodeIdx, fieldPath, errText) = 0 Then Return 0
 
@@ -2989,6 +3075,19 @@ If callName = "CHAIN" Then Return MIRLowerChainExpr(ps, nodeIdx, module, fnIdx, 
             Dim fieldFinalNode As Integer
             Dim fieldOwnerType As String
             If MIRResolveFieldRootType(ps, nodeIdx, fieldRoot, fieldRootType) <> 0 Then
+                ' S-235 / S-230: `a.m.guc`, `THIS.m.guc`, `k.m.guc` -- an intermediate CLASS-typed field is a
+                ' REFERENCE (8-byte handle), not an inline record: load the object first, then read the last
+                ' field from it. The flat path used to read A+16 as if Motor were embedded in Araba.
+                Dim crefObj As String, crefType As String, crefOff As Integer
+                Dim crefRv As Integer = MIRLowerClassRefFieldBase(ps, nodeIdx, fieldRootType, fieldMemberPath, module, fnIdx, blkIdx, tempSeed, crefObj, crefType, crefOff, errText)
+                If crefRv < 0 Then Return 0
+                If crefRv > 0 Then
+                    Dim crefTemp As String = MIRNextTemp(tempSeed)
+                    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_FIELD_LOAD, crefTemp, 3, crefObj, UCase(Trim(ps.ast.nodes(nodeIdx).value)), LTrim(Str(crefOff))
+                    If crefType <> "" Then MIRSetLastInstructionMetadata module, fnIdx, blkIdx, crefType
+                    valueNameOut = crefTemp
+                    Return 1
+                End If
                 Dim unionFieldType As String
                 Dim unionFieldOffset As Integer
                 Dim unionFieldSize As Integer

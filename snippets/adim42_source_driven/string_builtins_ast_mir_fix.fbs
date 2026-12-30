@@ -1,0 +1,65 @@
+'
+' ADIM42 string builtins AST/MIR fix
+'
+' Dosyalar:
+' - src/runtime/memory_exec.fbs
+' - src/runtime/exec/exec_eval_text_helpers.fbs
+' - src/semantic/mir_evaluator_tail_controlflow.fbs
+'
+' 1) runtime/memory_exec.fbs ExecIsBuiltinCallName içine ekle:
+'
+' "STR", "CHR", "LEFT", "LEFT$", "RIGHT", "RIGHT$", "MID", "MID$", "LCASE", "LCASE$", "UCASE", "UCASE$", "TRIM", "TRIM$", "LTRIM", "LTRIM$", "RTRIM", "RTRIM$", "SPACE", "SPACE$", "STRING", "STRING$", "INSTR"
+'
+' 2) exec_eval_text_helpers.fbs ExecTryEvalCallExprAsText içine ekle:
+'
+Case "LEFT"
+    Dim leftSrc As String
+    If ExecBuiltinArgAsText(ps, es, callNodeIdx, textCallName, leftSrc, errText) = 0 Then Return 0
+    Dim leftNNode As Integer: leftNNode = ExecChildAt(ps, callNodeIdx, 1)
+    If leftNNode = -1 Then errText = "exec: LEFT expects 2 arguments": Return 0
+    Dim leftN As Integer: leftN = ExecEvalNode(ps, es, leftNNode, errText)
+    If errText <> "" Then Return 0
+    If leftN < 0 Then errText = "exec: LEFT length must be >= 0": Return 0
+    textOut = Left(leftSrc, leftN)
+    Return 1
+
+Case "RIGHT"
+    Dim rightSrc As String
+    If ExecBuiltinArgAsText(ps, es, callNodeIdx, textCallName, rightSrc, errText) = 0 Then Return 0
+    Dim rightNNode As Integer: rightNNode = ExecChildAt(ps, callNodeIdx, 1)
+    If rightNNode = -1 Then errText = "exec: RIGHT expects 2 arguments": Return 0
+    Dim rightN As Integer: rightN = ExecEvalNode(ps, es, rightNNode, errText)
+    If errText <> "" Then Return 0
+    If rightN < 0 Then errText = "exec: RIGHT length must be >= 0": Return 0
+    textOut = Right(rightSrc, rightN)
+    Return 1
+
+Case "TRIM"
+    Dim trimText As String
+    If ExecBuiltinArgAsText(ps, es, callNodeIdx, textCallName, trimText, errText) = 0 Then Return 0
+    textOut = Trim(trimText)
+    Return 1
+
+' 3) INSTR integer döndürür. Scalar category veya call dispatcher'a ekle:
+'
+' INSTR([start,] text, sub)
+'
+' 4) semantic/mir_evaluator_tail_controlflow.fbs MIREvaluateCall fallback öncesi:
+'
+Case "LEFT"
+    If gMirInstr.operandCount <> 3 Then errMsg = "MIR: CALL LEFT iki arguman ister": Return 0
+    Dim leftArg2 As MIRValue
+    If MIRTryGetCallArg(state, 1, leftArg2) = 0 Then errMsg = "MIR: CALL LEFT ikinci arguman yok": Return 0
+    If MIRAsInteger(leftArg2, li) = 0 Then errMsg = "MIR: CALL LEFT sayisal uzunluk ister": Return 0
+    ret.valueType = "STRING": ret.stringValue = Left(MIRValueToText(arg1), li): Return 1
+
+Case "RIGHT"
+    If gMirInstr.operandCount <> 3 Then errMsg = "MIR: CALL RIGHT iki arguman ister": Return 0
+    Dim rightArg2 As MIRValue
+    If MIRTryGetCallArg(state, 1, rightArg2) = 0 Then errMsg = "MIR: CALL RIGHT ikinci arguman yok": Return 0
+    If MIRAsInteger(rightArg2, li) = 0 Then errMsg = "MIR: CALL RIGHT sayisal uzunluk ister": Return 0
+    ret.valueType = "STRING": ret.stringValue = Right(MIRValueToText(arg1), li): Return 1
+
+Case "TRIM"
+    If hasArg1 = 0 Then errMsg = "MIR: CALL TRIM için argüman gerekli": Return 0
+    ret.valueType = "STRING": ret.stringValue = Trim(MIRValueToText(arg1)): Return 1

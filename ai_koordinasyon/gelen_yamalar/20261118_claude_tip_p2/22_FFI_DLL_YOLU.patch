@@ -1,0 +1,110 @@
+diff --git a/src/common/uxb_ffi_dll_path.fbs b/src/common/uxb_ffi_dll_path.fbs
+new file mode 100644
+index 0000000..a978d45
+--- /dev/null
++++ b/src/common/uxb_ffi_dll_path.fbs
+@@ -0,0 +1,45 @@
++#ifndef UXB_FFI_DLL_PATH_FBS
++#define UXB_FFI_DLL_PATH_FBS
++
++' ===========================================================================
++' AST ve MIR yorumlayicilarinda CALL(DLL) hedef kutuphanesinin konumu.
++' Kok neden (v2_design_audit 64_kv_kutuphane__*): uxffi.dll hedefi cagri adiyla LoadLibraryA'ya verir;
++' Windows arama sirasi derleyici exe dizini + calisma dizini + PATH'tir. Aday derleyici build\compilers\..
++' altinda calistiginda uxregex.dll/uxgraph.dll (bin\ ve native calisma zamani dizininde) bulunamiyordu;
++' native x64 ayni programi calisma zamani dizininden yukledigi icin geciyordu.
++' Kural (native ile ayni kaynaklar): ad yol icermiyorsa sirayla exe dizini, UXB_NATIVE_RUNTIME_DIR,
++' calisma dizini, calisma dizini\bin, exe dizini\..\bin, exe dizini\..\..\..\bin (aday derleyiciler). Bulunan dizin SetDllDirectoryA ile arama yoluna
++' eklenir (hedefin ayni dizindeki bagimliliklari icin). Bulunamazsa ad aynen doner (eski davranis).
++' ===========================================================================
++
++Declare Function UXBFfiPathSetDllDirectoryA Lib "kernel32" Alias "SetDllDirectoryA" (ByVal lpPathName As ZString Ptr) As Long
++
++Private Function UXBFfiPathJoin(ByRef d As String, ByRef nameText As String) As String
++    If d = "" Then Return ""
++    If Right(d, 1) = "\" Or Right(d, 1) = "/" Then Return d & nameText
++    Return d & "\" & nameText
++End Function
++
++Private Function UXBFfiResolveDllPath(ByRef nameIn As String, ByRef exeDir As String) As String
++    Dim nameText As String = Trim(nameIn)
++    If nameText = "" Then Return nameIn
++    If InStr(nameText, "\") > 0 Or InStr(nameText, "/") > 0 Or InStr(nameText, ":") > 0 Then Return nameIn
++    If InStr(nameText, ".") = 0 Then nameText &= ".dll"
++    Dim dirs(0 To 5) As String
++    dirs(0) = exeDir
++    dirs(1) = Environ("UXB_NATIVE_RUNTIME_DIR")
++    dirs(2) = CurDir
++    dirs(3) = UXBFfiPathJoin(CurDir, "bin")
++    dirs(4) = UXBFfiPathJoin(exeDir, "..\bin")
++    dirs(5) = UXBFfiPathJoin(exeDir, "..\..\..\bin")     ' build\compilers\<ad>\uxb.exe -> depo bin\
++    For i As Integer = 0 To 5
++        Dim candidate As String = UXBFfiPathJoin(dirs(i), nameText)
++        If candidate <> "" AndAlso Dir(candidate) <> "" Then
++            If i <> 0 Then UXBFfiPathSetDllDirectoryA(StrPtr(dirs(i)))
++            Return candidate
++        End If
++    Next i
++    Return nameIn
++End Function
++
++#endif
+diff --git a/src/interpreter/mir/mir_interp_ffi.fbs b/src/interpreter/mir/mir_interp_ffi.fbs
+index 86e320b..1c591cb 100644
+--- a/src/interpreter/mir/mir_interp_ffi.fbs
++++ b/src/interpreter/mir/mir_interp_ffi.fbs
+@@ -21,6 +21,7 @@ Const UXB_MIRFFI_REQUIRED_VERSION As Long = 131
+ Declare Function UXBMIRFfiLoadLibraryA Lib "kernel32" Alias "LoadLibraryA" (ByVal lpLibFileName As ZString Ptr) As Any Ptr
+ Declare Function UXBMIRFfiGetProcAddress Lib "kernel32" Alias "GetProcAddress" (ByVal hModule As Any Ptr, ByVal lpProcName As ZString Ptr) As Any Ptr
+ Declare Function UXBMIRFfiGetModuleFileNameA Lib "kernel32" Alias "GetModuleFileNameA" (ByVal hModule As Any Ptr, ByVal lpFilename As ZString Ptr, ByVal nSize As ULong) As ULong
++#include once "../../common/uxb_ffi_dll_path.fbs"
+ Declare Function UXBMIRFfiFreeLibrary Lib "kernel32" Alias "FreeLibrary" (ByVal hModule As Any Ptr) As Long
+ 
+ Type UXBMIRFfiInvoke10Fn As Function Cdecl ( _
+@@ -327,6 +328,13 @@ Private Function UXBMIRInterpExecFfi(ByRef ins As UXBMIRInstructionRecord, ByRef
+     If UXBMIRFfiOperandText(st, ins, metadataStart + 1, symbolName) = 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "MIR CALL(DLL) symbol cannot be resolved")
+     If UXBMIRFfiOperandText(st, ins, metadataStart + 2, returnTypeText) = 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "MIR CALL(DLL) return signature cannot be resolved")
+     If InStr(dllName, ".") = 0 Then dllName &= ".dll"
++    Scope
++        Dim ffiExeBuf As ZString * 32768
++        ffiExeBuf = ""
++        Dim ffiExePath As String
++        If UXBMIRFfiGetModuleFileNameA(0, @ffiExeBuf, 32767) <> 0 Then ffiExePath = ffiExeBuf
++        dllName = UXBFfiResolveDllPath(dllName, UXBMIRFfiDirName(ffiExePath))
++    End Scope
+ 
+     Dim returnKind As Long
+     Dim canonicalReturnType As String
+diff --git a/src/runtime/exec/exec_ffi_bridge10.fbs b/src/runtime/exec/exec_ffi_bridge10.fbs
+index d91c414..126226a 100644
+--- a/src/runtime/exec/exec_ffi_bridge10.fbs
++++ b/src/runtime/exec/exec_ffi_bridge10.fbs
+@@ -17,6 +17,7 @@ Const UXFFI_REQUIRED_VERSION As Long = 131
+ Const UXFFI_REQUIRED_MAX_ARGS As Long = 10
+ 
+ Declare Function GetModuleFileNameA Lib "kernel32" Alias "GetModuleFileNameA" (ByVal hModule As Any Ptr, ByVal lpFilename As ZString Ptr, ByVal nSize As ULong) As ULong
++#include once "../../common/uxb_ffi_dll_path.fbs"
+ Declare Function ExecFfiBridge10FreeLibrary Lib "kernel32" Alias "FreeLibrary" (ByVal hModule As Any Ptr) As Long
+ 
+ Type ExecUxFfiInvoke10Fn As Function Cdecl ( _
+@@ -211,12 +212,19 @@ Private Function ExecFfiBridge10Invoke( _
+ 
+     Dim errorBuffer As ZString * 512
+     errorBuffer = ""
++    ' hedef kutuphane: exe dizini / UXB_NATIVE_RUNTIME_DIR / bin (uxb_ffi_dll_path.fbs)
++    Dim ffiExeBuf As ZString * 32768
++    ffiExeBuf = ""
++    Dim ffiExeDir As String
++    Dim ffiExePath As String
++    If GetModuleFileNameA(0, @ffiExeBuf, 32767) <> 0 Then ffiExePath = ffiExeBuf: ffiExeDir = DirNameFromPath(ffiExePath)
++    Dim resolvedDll As String = UXBFfiResolveDllPath(dllName, ffiExeDir)
+     Dim invokeFn As ExecUxFfiInvoke10Fn
+     invokeFn = CPtr(ExecUxFfiInvoke10Fn, bridgeProc)
+ 
+     Dim okValue As Long
+     okValue = invokeFn( _
+-        StrPtr(dllName), StrPtr(symbolName), returnKind, argCount, _
++        StrPtr(resolvedDll), StrPtr(symbolName), returnKind, argCount, _
+         @argKinds(0), @argU64(0), @argF64(0), _
+         @returnU64Out, @returnF64Out, @errorBuffer, 512 _
+     )

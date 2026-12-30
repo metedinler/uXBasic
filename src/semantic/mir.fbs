@@ -1851,7 +1851,9 @@ Private Function MIRNodeInsideConstructorOf(ByRef ps As ParseState, ByVal nodeId
     If className = "" Or nodeIdx < 0 Or nodeIdx >= ps.ast.count Then Return 0
     Dim i As Integer
     For i = 0 To ps.ast.count - 1
-        If UCase(Trim(ps.ast.nodes(i).kind)) <> "CLASS_CONSTRUCTOR_DECL" Then Continue For
+        Dim ctorKind As String = UCase(Trim(ps.ast.nodes(i).kind))
+        ' S-560: an overloaded constructor is lowered to METHOD __UXB_CTOR<n>; it is still a constructor body
+        If ctorKind <> "CLASS_CONSTRUCTOR_DECL" AndAlso Not (ctorKind = "CLASS_METHOD_DECL" AndAlso Left(UCase(Trim(ps.ast.nodes(i).value)), 10) = "__UXB_CTOR") Then Continue For
         If MIRNodeInSubtree(ps, i, nodeIdx) = 0 Then Continue For
         Dim owner As Integer = MIRFieldOwnerClassNode(ps, i)
         If owner >= 0 AndAlso UCase(Trim(ps.ast.nodes(owner).value)) = className Then Return 1
@@ -2381,8 +2383,86 @@ Function MIRInlineFieldChainCall(ByRef ps As ParseState, ByVal nodeIdx As Intege
     Return cur
 End Function
 
+' S-861: an inline TYPE/CLASS array field with several dimensions (`p.a(2, 3)`, `a(i, j)` in a
+' method) is folded, once, into ONE row-major index operand built from the source indexes:
+'   lower0 + (i0 - lower0) * stride0 + (i1 - lower1) * stride1 + ...
+' Every INLINE_FIELD_ARRAY opcode subtracts lower0 and checks against the total count, so the
+' single-index read/write/BYREF paths of all four engines serve the folded call unchanged.
+' Constant indexes are checked per dimension here; a runtime index is checked against the total.
+Declare Function MIRLowerExprNode(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef module As MIRModule, ByVal fnIdx As Integer, ByRef blkIdx As Integer, ByRef tempSeed As Integer, ByRef valueNameOut As String, ByRef errText As String) As Integer
+
+' S-235 / S-230: for FIELD_EXPR `<base>.f` whose base is itself a field access yielding a CLASS object
+' (`a.m`, `THIS.m`, `k.m` with `m AS Motor`), lower the base to an object value and resolve f inside that
+' class. Returns 1 with objOut/fieldTypeOut/offsetOut set, 0 when the rule does not apply, -1 on error.
+Function MIRLowerClassRefFieldBase(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef rootTypeRaw As String, ByRef memberPathRaw As String, ByRef module As MIRModule, ByVal fnIdx As Integer, ByRef blkIdx As Integer, ByRef tempSeed As Integer, ByRef objOut As String, ByRef fieldTypeOut As String, ByRef offsetOut As Integer, ByRef errText As String) As Integer
+    objOut = "": fieldTypeOut = "": offsetOut = 0
+    If nodeIdx < 0 OrElse UCase(Trim(ps.ast.nodes(nodeIdx).kind)) <> "FIELD_EXPR" Then Return 0
+    Dim baseNode As Integer = ps.ast.nodes(nodeIdx).left
+    If baseNode < 0 OrElse UCase(Trim(ps.ast.nodes(baseNode).kind)) <> "FIELD_EXPR" Then Return 0
+    Dim lastField As String = UCase(Trim(ps.ast.nodes(nodeIdx).value))
+    If lastField = "" Or InStr(lastField, ".") > 0 Or InStr(lastField, "(") > 0 Then Return 0
+    Dim path As String = UCase(Trim(memberPathRaw))
+    Dim lastDot As Integer = InStrRev(path, ".")
+    If lastDot <= 1 Then Return 0
+    If Mid(path, lastDot + 1) <> lastField Then Return 0
+    Dim prefix As String = Left(path, lastDot - 1)
+    If InStr(prefix, "(") > 0 Then Return 0
+    Dim rootType As String = UCase(Trim(rootTypeRaw))
+    If Left(rootType, 5) = "TYPE_" Then rootType = Mid(rootType, 6)
+    Dim pOff As Integer, pType As String, pSize As Integer, pErr As String
+    If TypeLayoutResolvePath(ps, rootType, prefix, pOff, pType, pSize, pErr) = 0 Then Return 0
+    pType = UCase(Trim(pType))
+    If Left(pType, 5) = "TYPE_" Then pType = Mid(pType, 6)
+    If MIRFindClassDeclNode(ps, pType) = -1 Then Return 0
+    Dim fOff As Integer, fType As String, fSize As Integer, fErr As String
+    If TypeLayoutResolvePath(ps, pType, lastField, fOff, fType, fSize, fErr) = 0 Then
+        errText = "mir: class field " & lastField & " not found in " & pType & ": " & fErr
+        Return -1
+    End If
+    If MIRLowerExprNode(ps, baseNode, module, fnIdx, blkIdx, tempSeed, objOut, errText) = 0 Then Return -1
+    fieldTypeOut = UCase(Trim(fType)): offsetOut = fOff
+    Return 1
+End Function
+
+Dim Shared gMIRInlineFlatErr As String
+
+Function MIRFlattenInlineFieldIndexes(ByRef ps As ParseState, ByVal callNode As Integer, ByRef rootTypeRaw As String, ByRef fieldNameRaw As String, ByRef errText As String) As Integer
+    Dim argCount As Integer = MIRChildCount(ps, callNode)
+    If argCount <= 1 Then Return 1
+    Dim lowers(0 To 15) As Integer, extents(0 To 15) As Integer
+    Dim dimCount As Integer = TypeLayoutFieldArrayDims(ps, rootTypeRaw, fieldNameRaw, lowers(), extents())
+    If dimCount <> argCount Then Return 0
+    Dim args(0 To 15) As Integer
+    For k As Integer = 0 To dimCount - 1
+        args(k) = MIRChildAt(ps, callNode, k)
+        If args(k) < 0 Then Return 0
+        If UCase(Trim(ps.ast.nodes(args(k)).kind)) = "NUMBER" Then
+            Dim cv As Integer = CInt(Val(ps.ast.nodes(args(k)).value))
+            If cv < lowers(k) Or cv >= lowers(k) + extents(k) Then
+                errText = "mir: inline array field index " & LTrim(Str(cv)) & " out of bounds in dimension " & LTrim(Str(k + 1)) & " of " & UCase(Trim(fieldNameRaw))
+                gMIRInlineFlatErr = errText
+                Return 0
+            End If
+        End If
+    Next k
+    Dim ln As Integer = ps.ast.nodes(callNode).lineNo, cl As Integer = ps.ast.nodes(callNode).colNo
+    Dim expr As Integer = ASTNewTypedNode(ps.ast, "NUMBER", LTrim(Str(lowers(0))), "", "I32", ln, cl)
+    For k As Integer = 0 To dimCount - 1
+        Dim stride As Integer = 1
+        For j As Integer = k + 1 To dimCount - 1: stride *= extents(j): Next j
+        ps.ast.nodes(args(k)).nextSibling = -1
+        Dim rel As Integer = ASTMakeBinary(ps.ast, "-", args(k), ASTNewTypedNode(ps.ast, "NUMBER", LTrim(Str(lowers(k))), "", "I32", ln, cl), ln, cl)
+        Dim term As Integer = ASTMakeBinary(ps.ast, "*", rel, ASTNewTypedNode(ps.ast, "NUMBER", LTrim(Str(stride)), "", "I32", ln, cl), ln, cl)
+        expr = ASTMakeBinary(ps.ast, "+", expr, term, ln, cl)
+    Next k
+    ps.ast.nodes(expr).nextSibling = -1
+    ps.ast.nodes(callNode).firstChild = expr
+    Return 1
+End Function
+
 Function MIRTryResolveInlineFieldArray(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef rootNameOut As String, ByRef fieldNameOut As String, ByRef elemTypeOut As String, ByRef elemOffsetOut As Integer, ByRef elemSizeOut As Integer) As Integer
     rootNameOut = "": fieldNameOut = "": elemTypeOut = "": elemOffsetOut = 0: elemSizeOut = 0
+    gMIRInlineFlatErr = ""
     If nodeIdx < 0 Or nodeIdx >= ps.ast.count Then Return 0
     Dim nk As String = UCase(Trim(ps.ast.nodes(nodeIdx).kind))
     If nk <> "CALL_EXPR" And nk <> "FIELD_EXPR" Then Return 0
@@ -2422,6 +2502,8 @@ Function MIRTryResolveInlineFieldArray(ByRef ps As ParseState, ByVal nodeIdx As 
         Dim nestedRootType As String
         If MIRResolveFieldRootType(ps, nestedCall, rootNameOut, nestedRootType) = 0 Then Return 0
         If Left(UCase(Trim(nestedRootType)), 5) = "TYPE_" Then nestedRootType = Mid(UCase(Trim(nestedRootType)), 6)
+        Dim nestedFlatErr As String
+        If MIRFlattenInlineFieldIndexes(ps, nestedCall, nestedRootType, outerField, nestedFlatErr) = 0 Then Return 0
         Dim fullOffset As Integer, fullSize As Integer, fullType As String, nestedErr As String
         ' S-794: the first element's index uses the field's own lower bounds (`1 TO 3` has no index 0).
         Dim zeroPath As String = TypeLayoutFieldFirstIndexText(ps, nestedRootType, outerField)
@@ -2444,7 +2526,7 @@ Function MIRTryResolveInlineFieldArray(ByRef ps As ParseState, ByVal nodeIdx As 
     Dim dotted As String = Trim(ps.ast.nodes(nodeIdx).value)
     Dim dotPos As Integer = InStr(dotted, ".")
     If nk = "CALL_EXPR" Then
-        If dotPos <= 1 Or dotPos >= Len(dotted) Or MIRChildCount(ps, nodeIdx) <> 1 Then Return 0
+        If dotPos <= 1 Or dotPos >= Len(dotted) Or MIRChildCount(ps, nodeIdx) < 1 Then Return 0
         rootNameOut = UCase(Trim(Left(dotted, dotPos - 1)))
         fieldNameOut = UCase(Trim(Mid(dotted, dotPos + 1)))
     Else
@@ -2471,6 +2553,7 @@ Function MIRTryResolveInlineFieldArray(ByRef ps As ParseState, ByVal nodeIdx As 
     End If
     If Left(UCase(Trim(rootType)), 5) = "TYPE_" Then rootType = Mid(UCase(Trim(rootType)), 6)
     Dim pathErr As String
+    If nk = "CALL_EXPR" AndAlso MIRFlattenInlineFieldIndexes(ps, nodeIdx, rootType, fieldNameOut, pathErr) = 0 Then Return 0
     ' S-794: ask for the field's first element (its own lower bound), not index 0.
     Dim firstIdxText As String = TypeLayoutFieldFirstIndexText(ps, rootType, fieldNameOut)
     If firstIdxText = "" Then firstIdxText = "(0)"

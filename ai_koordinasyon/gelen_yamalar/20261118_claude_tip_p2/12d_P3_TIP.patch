@@ -1,0 +1,279 @@
+diff --git a/src/semantic/semantic_tipn.fbs b/src/semantic/semantic_tipn.fbs
+index 78ba00e..5d87657 100644
+--- a/src/semantic/semantic_tipn.fbs
++++ b/src/semantic/semantic_tipn.fbs
+@@ -158,6 +158,26 @@ Private Function SemTnTypeOf(ByRef ps As ParseState, ByVal node As Integer) As S
+     Return ""
+ End Function
+ 
++' Tamsayi literal (NUMBER ya da -NUMBER). 1 = literal; negOut, magOut (mutlak deger)
++Private Function SemTnLiteral(ByRef ps As ParseState, ByVal node As Integer, ByRef negOut As Integer, ByRef magOut As ULongInt, ByRef numNode As Integer) As Integer
++    negOut = 0: numNode = -1
++    If node < 0 Then Return 0
++    Dim n As Integer = node
++    If SemTnUp(ps.ast.nodes(n).kind) = "UNARY" AndAlso ps.ast.nodes(n).op = "-" Then negOut = 1: n = ps.ast.nodes(n).left
++    If n < 0 Then Return 0
++    If SemTnUp(ps.ast.nodes(n).kind) <> "NUMBER" Then Return 0
++    Dim txt As String = SemTnUp(ps.ast.nodes(n).value)
++    If txt = "" Then Return 0
++    For i As Integer = 1 To Len(txt)
++        Dim c As String = Mid(txt, i, 1)
++        If c < "0" Or c > "9" Then Return 0
++    Next i
++    If Len(txt) > 20 Then Return 0
++    magOut = ValULng(txt)
++    numNode = n
++    Return 1
++End Function
++
+ ' TipN olmayan ifadenin sinifi: "INT" (baseOut = I8..U64), "FLOAT", "STRING", "BOOL", "OTHER"
+ Private Function SemTnPlainClass(ByRef ps As ParseState, ByVal node As Integer, ByRef baseOut As String) As String
+     baseOut = ""
+@@ -192,6 +212,61 @@ Private Function SemTnPlainClass(ByRef ps As ParseState, ByVal node As Integer,
+         End If
+         If lc = "BOOL" And rc = "BOOL" Then Return "BOOL"
+     End If
++    Select Case k
++    Case "NUMBER"
++        Dim numText As String = SemTnUp(ps.ast.nodes(node).value)
++        If Left(numText, 1) <> "&" AndAlso (InStr(numText, ".") > 0 Or InStr(numText, "E") > 0) Then baseOut = "F64": Return "FLOAT"
++        Dim neg0 As Integer, mag0 As ULongInt, nn0 As Integer
++        If SemTnLiteral(ps, node, neg0, mag0, nn0) <> 0 Then
++            If mag0 <= 2147483647ULL Then
++                baseOut = "I32"
++            ElseIf mag0 <= 9223372036854775807ULL Then
++                baseOut = "I64"
++            Else
++                baseOut = "U64"
++            End If
++            Return "INT"
++        End If
++        baseOut = "I32": Return "INT"
++    Case "STRING": Return "STRING"
++    Case "BOOLEAN": Return "BOOL"
++    Case "IDENT", "IDENTIFIER", "KEYWORD_REF", "FIELD_EXPR", "CALL_EXPR"
++        Dim declType As String
++        Dim d As Integer = SemFhExprDecl(ps, node, declType)
++        Dim canon As String = ""
++        If d >= 0 Then
++            Dim tr As Integer = SemFhDeclTypeRef(ps, d)
++            If tr >= 0 Then canon = SemTnUp(ps.ast.nodes(tr).value)
++            If Right(canon, 2) = "[]" Then canon = Left(canon, Len(canon) - 2)
++        ElseIf k = "CALL_EXPR" Then
++            Dim r As Integer = SemTnFindRoutine(ps, ps.ast.nodes(node).value)
++            If r >= 0 Then
++                SemTnRoutineReturn ps, r, canon
++            Else
++                Select Case SemTnUp(ps.ast.nodes(node).value)
++                Case "CDBL", "CSNG", "SQR", "SQRT", "SIN", "COS", "TAN", "ATN", "EXP", "LOG", "RND", "TIMER", "VAL", "F64", "F32"
++                    canon = "F64"
++                Case "LEN", "ASC", "CINT", "CLNG", "FIX", "INT", "SGN", "INSTR", "LBOUND", "UBOUND"
++                    canon = "I32"
++                Case "I8", "U8", "I16", "U16", "I32", "U32", "I64", "U64"
++                    canon = SemTnUp(ps.ast.nodes(node).value)
++                Case "STR", "STR$", "CHR", "LEFT", "RIGHT", "MID", "UCASE", "LCASE", "TRIM", "LTRIM", "RTRIM", "SPACE", "STRING"
++                    canon = "STRING"
++                Case "ISNAN", "ISINF", "ISFINITE"
++                    canon = "BOOLEAN"
++                End Select
++            End If
++        End If
++        If canon <> "" Then
++            If UXBTipNIntWidth(canon) > 0 Then baseOut = canon: Return "INT"
++            Select Case canon
++            Case "F32", "F64", "F80", "F128": baseOut = canon: Return "FLOAT"
++            Case "STRING", "WSTRING": Return "STRING"
++            Case "BOOL", "BOOLEAN": Return "BOOL"
++            End Select
++            Return "OTHER"
++        End If
++    End Select
+     Dim inferred As String, inferErr As String
+     If UXBStep3InferExprType(ps, node, inferred, inferErr) = 0 Then Return "OTHER"
+     inferred = SemTnUp(inferred)
+@@ -287,25 +362,6 @@ Private Function SemTnLine(ByRef ps As ParseState, ByVal node As Integer) As Str
+     Return LTrim(Str(ps.ast.nodes(node).lineNo))
+ End Function
+ 
+-' Tamsayi literal (NUMBER ya da -NUMBER). 1 = literal; negOut, magOut (mutlak deger)
+-Private Function SemTnLiteral(ByRef ps As ParseState, ByVal node As Integer, ByRef negOut As Integer, ByRef magOut As ULongInt, ByRef numNode As Integer) As Integer
+-    negOut = 0: numNode = -1
+-    If node < 0 Then Return 0
+-    Dim n As Integer = node
+-    If SemTnUp(ps.ast.nodes(n).kind) = "UNARY" AndAlso ps.ast.nodes(n).op = "-" Then negOut = 1: n = ps.ast.nodes(n).left
+-    If n < 0 Then Return 0
+-    If SemTnUp(ps.ast.nodes(n).kind) <> "NUMBER" Then Return 0
+-    Dim txt As String = SemTnUp(ps.ast.nodes(n).value)
+-    If txt = "" Then Return 0
+-    For i As Integer = 1 To Len(txt)
+-        Dim c As String = Mid(txt, i, 1)
+-        If c < "0" Or c > "9" Then Return 0
+-    Next i
+-    If Len(txt) > 20 Then Return 0
+-    magOut = ValULng(txt)
+-    numNode = n
+-    Return 1
+-End Function
+ 
+ Private Function SemTnFoldLiteral(ByRef ps As ParseState, ByVal node As Integer, ByRef tn As String, ByRef handledOut As Integer) As Integer
+     handledOut = 0
+@@ -701,6 +757,13 @@ Private Function SemTnVerify(ByRef ps As ParseState, ByVal node As Integer, ByVa
+     If node < 0 Or node >= ps.ast.count Then Return 1
+     Dim k As String = SemTnUp(ps.ast.nodes(node).kind)
+     If SemTnRoutineKind(k) <> 0 AndAlso Left(SemTnUp(ps.ast.nodes(node).value), 8) = "_UXB_TN_" Then Return 1
++    If k = "FOR_STMT" Or k = "FOR_EACH_STMT" Then
++        Dim loopDecl As Integer = SemFhFindVarDecl(ps, node)
++        If loopDecl >= 0 AndAlso SemTnOfTypeNode(ps, SemFhDeclTypeRef(ps, loopDecl)) <> "" Then
++            errText = "semantic: TipN: satir " & SemTnLine(ps, node) & ": " & SemTnOfTypeNode(ps, SemFhDeclTypeRef(ps, loopDecl)) & " dongu sayaci olarak kullanilamaz (NaN/INF adimi tanimsiz); taban tamsayi sayac kullanin"
++            Return 0
++        End If
++    End If
+     Select Case k
+     Case "IDENT", "IDENTIFIER", "KEYWORD_REF", "FIELD_EXPR", "CALL_EXPR"
+         Dim t As String = SemTnTypeOf(ps, node)
+@@ -726,12 +789,12 @@ End Function
+ Private Function SemTnConstLines(ByRef tn As String) As String
+     Dim b As String = UXBTipNBase(tn)
+     Dim s As String
+-    s = "DIM nanv AS " & b & " = " & UXBTipNConstText(tn, "NAN") & Chr(10)
+-    s &= "DIM pinf AS " & b & " = " & UXBTipNConstText(tn, "PINF") & Chr(10)
+-    s &= "DIM maxn AS " & b & " = " & UXBTipNConstText(tn, "MAXN") & Chr(10)
+-    s &= "DIM minn AS " & b & " = " & UXBTipNConstText(tn, "MINN") & Chr(10)
++    s = "DIM nanv AS " & b & " = " & b & "(" & UXBTipNConstText(tn, "NAN") & ")" & Chr(10)
++    s &= "DIM pinf AS " & b & " = " & b & "(" & UXBTipNConstText(tn, "PINF") & ")" & Chr(10)
++    s &= "DIM maxn AS " & b & " = " & b & "(" & UXBTipNConstText(tn, "MAXN") & ")" & Chr(10)
++    s &= "DIM minn AS " & b & " = " & b & "(" & UXBTipNConstText(tn, "MINN") & ")" & Chr(10)
+     If UXBTipNIntSigned(b) <> 0 Then
+-        s &= "DIM minf AS " & b & " = " & UXBTipNConstText(tn, "MINF") & Chr(10)
++        s &= "DIM minf AS " & b & " = " & b & "(" & UXBTipNConstText(tn, "MINF") & ")" & Chr(10)
+     Else
+         s &= "DIM minf AS " & b & " = nanv" & Chr(10)
+     End If
+@@ -775,7 +838,7 @@ Private Function SemTnHelperCode(ByRef nameRaw As String, ByRef depsOut As Strin
+         s &= "IF ca = 3 OR cb = 3 THEN RETURN minf" & nl
+         s &= "IF b > 0 THEN" & nl & "IF a > maxn - b THEN RETURN pinf" & nl & "END IF" & nl
+         If sg <> 0 Then s &= "IF b < 0 THEN" & nl & "IF a < minn - b THEN RETURN minf" & nl & "END IF" & nl
+-        s &= "RETURN a + b" & nl
++        s &= "RETURN " & b & "(a + b)" & nl
+     Case "SUB"
+         depsOut = clsName
+         s = hdr2 & k & SemTnClsLines(tn, 1)
+@@ -789,7 +852,7 @@ Private Function SemTnHelperCode(ByRef nameRaw As String, ByRef depsOut As Strin
+         Else
+             s &= "IF b > a THEN RETURN nanv" & nl
+         End If
+-        s &= "RETURN a - b" & nl
++        s &= "RETURN " & b & "(a - b)" & nl
+     Case "MUL"
+         depsOut = clsName
+         s = hdr2 & k & SemTnClsLines(tn, 1)
+@@ -807,15 +870,15 @@ Private Function SemTnHelperCode(ByRef nameRaw As String, ByRef depsOut As Strin
+         s &= "END IF" & nl
+         s &= "IF a = 0 OR b = 0 THEN RETURN 0" & nl
+         If sg <> 0 Then
+-            s &= "DIM aa AS " & b & " = a" & nl & "IF aa < 0 THEN aa = -aa" & nl
+-            s &= "DIM ab AS " & b & " = b" & nl & "IF ab < 0 THEN ab = -ab" & nl
++            s &= "DIM aa AS " & b & " = a" & nl & "IF aa < 0 THEN aa = " & b & "(-aa)" & nl
++            s &= "DIM ab AS " & b & " = b" & nl & "IF ab < 0 THEN ab = " & b & "(-ab)" & nl
+             s &= "IF aa > maxn \ ab THEN" & nl
+             s &= "IF (a > 0 AND b > 0) OR (a < 0 AND b < 0) THEN RETURN pinf" & nl
+             s &= "RETURN minf" & nl & "END IF" & nl
+         Else
+             s &= "IF a > maxn \ b THEN RETURN pinf" & nl
+         End If
+-        s &= "RETURN a * b" & nl
++        s &= "RETURN " & b & "(a * b)" & nl
+     Case "IDIV"
+         depsOut = clsName
+         s = hdr2 & k & SemTnClsLines(tn, 1)
+@@ -832,7 +895,7 @@ Private Function SemTnHelperCode(ByRef nameRaw As String, ByRef depsOut As Strin
+         s &= "IF b = 0 THEN" & nl & "IF a = 0 THEN RETURN nanv" & nl
+         If sg <> 0 Then s &= "IF a < 0 THEN RETURN minf" & nl
+         s &= "RETURN pinf" & nl & "END IF" & nl
+-        s &= "RETURN a \ b" & nl
++        s &= "RETURN " & b & "(a \ b)" & nl
+     Case "MOD"
+         depsOut = clsName
+         s = hdr2 & k & SemTnClsLines(tn, 1)
+@@ -840,13 +903,13 @@ Private Function SemTnHelperCode(ByRef nameRaw As String, ByRef depsOut As Strin
+         s &= "IF cb = 1 THEN RETURN nanv" & nl
+         s &= "IF cb <> 0 THEN RETURN a" & nl
+         s &= "IF b = 0 THEN RETURN nanv" & nl
+-        s &= "RETURN a MOD b" & nl
++        s &= "RETURN " & b & "(a MOD b)" & nl
+     Case "NEG"
+         depsOut = clsName
+         s = hdr1 & k & SemTnClsLines(tn, 0)
+         s &= "IF ca = 1 THEN RETURN nanv" & nl
+         If sg <> 0 Then
+-            s &= "IF ca = 2 THEN RETURN minf" & nl & "IF ca = 3 THEN RETURN pinf" & nl & "RETURN -a" & nl
++            s &= "IF ca = 2 THEN RETURN minf" & nl & "IF ca = 3 THEN RETURN pinf" & nl  & "RETURN " & b & "(-a)" & nl
+         Else
+             s &= "IF ca = 0 AND a = 0 THEN RETURN 0" & nl & "RETURN nanv" & nl
+         End If
+@@ -854,7 +917,7 @@ Private Function SemTnHelperCode(ByRef nameRaw As String, ByRef depsOut As Strin
+         depsOut = clsName
+         s = hdr1 & k & SemTnClsLines(tn, 0)
+         s &= "IF ca = 1 THEN RETURN nanv" & nl & "IF ca <> 0 THEN RETURN pinf" & nl
+-        If sg <> 0 Then s &= "IF a < 0 THEN RETURN -a" & nl
++        If sg <> 0 Then s &= "IF a < 0 THEN RETURN " & b & "(-a)" & nl
+         s &= "RETURN a" & nl
+     Case "EQ", "NE", "LT", "LE", "GT", "GE"
+         Dim rel As String
+@@ -867,7 +930,7 @@ Private Function SemTnHelperCode(ByRef nameRaw As String, ByRef depsOut As Strin
+         Case Else: rel = ">="
+         End Select
+         s = "FUNCTION " & nm & "(a AS " & b & ", b AS " & b & ") AS BOOLEAN" & nl
+-        s &= "DIM nanv AS " & b & " = " & UXBTipNConstText(tn, "NAN") & nl
++        s &= "DIM nanv AS " & b & " = " & b & "(" & UXBTipNConstText(tn, "NAN") & ")" & nl
+         s &= "IF a = nanv OR b = nanv THEN RETURN " & IIf(op = "NE", "TRUE", "FALSE") & nl
+         s &= "RETURN a " & rel & " b" & nl
+     Case "STR"
+@@ -896,13 +959,13 @@ Private Function SemTnHelperCode(ByRef nameRaw As String, ByRef depsOut As Strin
+             s &= "IF v < 0 THEN RETURN 0" & nl
+         Else
+             s &= "DIM hi AS I64 = " & UXBTipNConstText(tn, "MAXN") & nl & "DIM lo AS I64 = " & UXBTipNConstText(tn, "MINN") & nl
+-            s &= "IF v > hi THEN RETURN hi" & nl & "IF v < lo THEN RETURN lo" & nl
++            s &= "IF v > hi THEN RETURN " & b & "(hi)" & nl & "IF v < lo THEN RETURN " & b & "(lo)" & nl
+         End If
+-        s &= "RETURN v" & nl
++        s &= "RETURN " & b & "(v)" & nl
+     Case "FROMU64"
+         s = "FUNCTION " & nm & "(v AS U64) AS " & b & nl
+-        s &= "DIM hi AS U64 = " & UXBTipNConstText(tn, "MAXN") & nl
+-        s &= "IF v > hi THEN RETURN hi" & nl & "RETURN v" & nl
++        s &= "DIM hi AS U64 = U64(" & UXBTipNConstText(tn, "MAXN") & ")" & nl
++        s &= "IF v > hi THEN RETURN " & b & "(hi)" & nl & "RETURN " & b & "(v)" & nl
+     Case "FROMF64"
+         s = "FUNCTION " & nm & "(x AS F64) AS " & b & nl & k
+         s &= "IF ISNAN(x) THEN RETURN nanv" & nl
+@@ -918,7 +981,7 @@ Private Function SemTnHelperCode(ByRef nameRaw As String, ByRef depsOut As Strin
+             If sg <> 0 Then s &= "IF x < CDBL(minn) THEN RETURN minf" & nl
+         End If
+         If sg = 0 Then s &= "IF x <= -1 THEN RETURN nanv" & nl & "IF x < 0 THEN RETURN 0" & nl
+-        s &= "DIM r AS " & b & " = x" & nl & "RETURN r" & nl
++        s &= "RETURN " & b & "(x)" & nl
+     Case "CONV"
+         Dim rest As String = Mid(nm, Len("_UXB_TN_CONV_") + 1)
+         Dim src As String = Left(rest, InStr(rest, "_") - 1)
+@@ -929,16 +992,16 @@ Private Function SemTnHelperCode(ByRef nameRaw As String, ByRef depsOut As Strin
+         s &= "DIM c AS I32 = _UXB_TN_CLS_" & src & "(a)" & nl
+         s &= "IF c = 1 THEN RETURN nanv" & nl & "IF c = 2 THEN RETURN pinf" & nl & "IF c = 3 THEN RETURN minf" & nl
+         If sb = "U64" Then
+-            s &= "DIM v AS U64 = a" & nl & "DIM hi AS U64 = " & UXBTipNConstText(tn, "MAXN") & nl
++            s &= "DIM v AS U64 = a" & nl & "DIM hi AS U64 = U64(" & UXBTipNConstText(tn, "MAXN") & ")" & nl
+             s &= "IF v > hi THEN RETURN pinf" & nl
+         ElseIf b = "U64" Then
+-            s &= "DIM v AS I64 = a" & nl & "IF v < 0 THEN RETURN nanv" & nl
++            s &= "DIM v AS I64 = I64(a)" & nl & "IF v < 0 THEN RETURN nanv" & nl
+         Else
+-            s &= "DIM v AS I64 = a" & nl
++            s &= "DIM v AS I64 = I64(a)" & nl
+             s &= "DIM hi AS I64 = " & UXBTipNConstText(tn, "MAXN") & nl & "DIM lo AS I64 = " & UXBTipNConstText(tn, "MINN") & nl
+             s &= "IF v > hi THEN RETURN pinf" & nl & "IF v < lo THEN RETURN minf" & nl
+         End If
+-        s &= "RETURN v" & nl
++        s &= "RETURN " & b & "(v)" & nl
+     Case "PSTATUS", "PVALUE"
+         Dim baseKind As Long = UXBParseFamilyKindOfType(b)
+         s = "FUNCTION " & nm & "(uxbText AS STRING, uxbFlags AS I32) AS " & IIf(op = "PSTATUS", "I32", b) & nl & k

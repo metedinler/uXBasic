@@ -1,0 +1,617 @@
+diff --git a/native/uxb_runtime/uxb_runtime_mir.cpp b/native/uxb_runtime/uxb_runtime_mir.cpp
+index 1f8d371..b6acdb2 100644
+--- a/native/uxb_runtime/uxb_runtime_mir.cpp
++++ b/native/uxb_runtime/uxb_runtime_mir.cpp
+@@ -878,6 +878,28 @@ UXB_RT_API int32_t UXB_RT_CDECL __uxb_rt_parse_num(const char* text, int32_t kin
+     return st;
+ }
+ 
++// TIP-P2b: x64 MIR ve AST-x64 icin; kind 1..10, flags bit0 = LAX. Durum 0/6101/6102/6103.
++UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_parse_status(const char* text, int64_t kind, int64_t flags) {
++    uint64_t bits = 0;
++    return uxb_parse_num(text, text ? std::strlen(text) : 0, static_cast<int>(kind), static_cast<int>(flags), &bits);
++}
++
++// TIP-P2b: tamsayi turleri (1..8): isaret/sifir genisletilmis 64 bit desen RAX'ta; basarisizlikta 0.
++UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_parse_i64(const char* text, int64_t kind, int64_t flags) {
++    uint64_t bits = 0;
++    if (uxb_parse_num(text, text ? std::strlen(text) : 0, static_cast<int>(kind), static_cast<int>(flags), &bits) != 0) return 0;
++    return static_cast<int64_t>(bits);
++}
++
++// TIP-P2b: F32 (9) / F64 (10) degeri XMM0'da double olarak; F32 degeri double'da tam temsil edilir
++// (cagiran F32 hedefe cvtsd2ss ile kayipsiz yazar). Basarisizlikta 0.0.
++UXB_RT_API double UXB_RT_CDECL __uxb_rt_parse_f64(const char* text, int64_t kind, int64_t flags) {
++    uint64_t bits = 0;
++    if (uxb_parse_num(text, text ? std::strlen(text) : 0, static_cast<int>(kind), static_cast<int>(flags), &bits) != 0) return 0.0;
++    if (kind == 9) { float f; const uint32_t u = static_cast<uint32_t>(bits); std::memcpy(&f, &u, 4); return static_cast<double>(f); }
++    double d; std::memcpy(&d, &bits, 8); return d;
++}
++
+ UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_val_i64(const char* value) {
+     const UxbValResult r = uxb_val_parse(value);
+     if (r.radix) return r.bits;
+diff --git a/runtime/js/common/ux_runtime_core.js b/runtime/js/common/ux_runtime_core.js
+index 6df0fb3..9e0c109 100644
+--- a/runtime/js/common/ux_runtime_core.js
++++ b/runtime/js/common/ux_runtime_core.js
+@@ -397,6 +397,20 @@
+         case "VAL": return uxbVal(a[0]);
+         case "SGN": return typeof a[0] === "bigint" ? (a[0] > 0n ? 1 : a[0] < 0n ? -1 : 0) : Math.sign(Number(a[0] || 0));
+         // TIP-P1b: BOOLEAN -1/0; BigInt and integer Numbers are never NaN/Inf.
++        // TIP-P2b: tipli parse ic yuzeyi (semantic uretilmis yardimcilar cagirir). I64/U64 S-085 hibrit
++        // tasiyicisiyla (ux.i64/u64: guvenli aralikta Number, disinda BigInt) tam; digerleri Number.
++        case "_UXB_VAL_STATUS": return uxbParseNum.raw(a[0], Number(a[1]), Number(a[2]))[0];
++        case "_UXB_VALI8_VALUE":
++        case "_UXB_VALU8_VALUE":
++        case "_UXB_VALI16_VALUE":
++        case "_UXB_VALU16_VALUE":
++        case "_UXB_VALI32_VALUE":
++        case "_UXB_VALU32_VALUE":
++        case "_UXB_VALI64_VALUE":
++        case "_UXB_VALU64_VALUE":
++        case "_UXB_VALF32_VALUE":
++        case "_UXB_VALF64_VALUE":
++          { const k = { _UXB_VALI8_VALUE: 1, _UXB_VALU8_VALUE: 2, _UXB_VALI16_VALUE: 3, _UXB_VALU16_VALUE: 4, _UXB_VALI32_VALUE: 5, _UXB_VALU32_VALUE: 6, _UXB_VALI64_VALUE: 7, _UXB_VALU64_VALUE: 8, _UXB_VALF32_VALUE: 9, _UXB_VALF64_VALUE: 10 }[op]; const r = uxbParseNum(a[0], k, Number(a[1])); return r[0] ? 0 : k === 7 ? i64(r[1]) : k === 8 ? u64(r[1]) : Number(r[1]); }
+         case "ISNAN": return typeof a[0] === "number" && Number.isNaN(a[0]) ? -1 : 0;
+         case "ISINF": return a[0] === Infinity || a[0] === -Infinity ? -1 : 0;
+         case "ISFINITE": return typeof a[0] === "bigint" || Number.isFinite(Number(a[0])) ? -1 : 0;
+diff --git a/runtime/wasm/ux_value_runtime.js b/runtime/wasm/ux_value_runtime.js
+index 6db0682..43f0291 100644
+--- a/runtime/wasm/ux_value_runtime.js
++++ b/runtime/wasm/ux_value_runtime.js
+@@ -268,6 +268,107 @@ const stringOp = (id, a, b) => {
+     default: throw new Error('UXB_WASM_STRING_OPERATION_UNBOUND:' + id);
+   }
+ };
++// TIP-P2: tipli parse cekirdegi (native uxb_parse_num aynasi). Donus [durum, deger]:
++// 0 OK, 6101 bos, 6102 sozdizimi, 6103 aralik. Deger: I8..U32 Number, I64/U64 BigInt, F32/F64 Number.
++// F32/F64 BigInt ile kesin yuvarlanir (Number(text) 20 basamaktan sonra dogru yuvarlamayi garanti etmez).
++const uxbParseNum = (() => {
++  const WS = ' \t\n\r\v\f';
++  const HEX = '0123456789abcdef';
++  const bitLen = (v) => v.toString(2).length;
++  const roundIeee = (dig, ex, f32) => {          // dig > 0n, deger dig*10^ex; donus binary bitleri veya null (tasma)
++    const mant = f32 ? 24 : 53, emin = f32 ? -149 : -1074, emax = f32 ? 127 : 1023;
++    const num0 = ex >= 0 ? dig * 10n ** BigInt(ex) : dig;
++    const den0 = ex >= 0 ? 1n : 10n ** BigInt(-ex);
++    const ratio = (k) => (k >= 0 ? [num0, den0 << BigInt(k)] : [num0 << BigInt(-k), den0]);
++    let k = bitLen(num0) - bitLen(den0) - mant;
++    for (;;) { const [n, d] = ratio(k); if (n >= d << BigInt(mant)) k++; else break; }
++    for (;;) { const [n, d] = ratio(k); if (n < d << BigInt(mant - 1)) k--; else break; }
++    if (k < emin) k = emin;
++    const [n, d] = ratio(k);
++    let q = n / d;
++    const r2 = (n % d) * 2n;
++    if (r2 > d || (r2 === d && (q & 1n))) q++;
++    if (q === 1n << BigInt(mant)) { q >>= 1n; k++; }
++    if (k + mant - 1 > emax) return null;
++    if (q < 1n << BigInt(mant - 1)) return q;                       // alt normal (q*2^emin)
++    const bias = f32 ? 127 : 1023;
++    return (BigInt(k + mant - 1 + bias) << BigInt(mant - 1)) | (q - (1n << BigInt(mant - 1)));
++  };
++  const toValue = (kind, bits) => {
++    if (kind <= 6) { const w = 8 << ((kind - 1) >> 1); const v = Number(BigInt.asUintN(w, bits));
++      return kind & 1 ? Number(BigInt.asIntN(w, bits)) : v; }
++    if (kind === 7) return BigInt.asIntN(64, bits);
++    if (kind === 8) return BigInt.asUintN(64, bits);
++    const dv = new DataView(new ArrayBuffer(8));
++    if (kind === 9) { dv.setUint32(0, Number(bits)); return dv.getFloat32(0); }
++    dv.setBigUint64(0, bits); return dv.getFloat64(0);
++  };
++  const raw = (text, kind, flags) => {
++    const s = String(text ?? '');
++    const lax = (flags & 1) !== 0;
++    let p = 0, e = s.length;
++    while (p < e && WS.includes(s[p])) p++;
++    if (p === e) return [6101, 0n];
++    while (e > p && WS.includes(s[e - 1])) e--;
++    const isInt = kind <= 8, width = isInt ? 8 << ((kind - 1) >> 1) : 64, signed = isInt && (kind & 1) === 1;
++    const done = (q) => (lax || q === e ? 0 : 6102);
++    const dig = (c, b) => { const d = HEX.indexOf((c || '').toLowerCase()); return d >= 0 && d < b ? d : -1; };
++    let base = 0, q = p;
++    if (s[p] === '&') {
++      base = { h: 16, o: 8, b: 2 }[(s[p + 1] || '').toLowerCase()] || 0;
++      if (!base || p + 1 >= e) return [6102, 0n];
++      q = p + 2;
++    } else if (s[p] === '0' && p + 2 < e) {
++      const b = { x: 16, o: 8, b: 2 }[s[p + 1].toLowerCase()] || 0;
++      if (b && dig(s[p + 2], b) >= 0) { base = b; q = p + 2; }
++    }
++    if (base) {
++      let acc = 0n; const start = q;
++      while (q < e && dig(s[q], base) >= 0) { acc = acc * BigInt(base) + BigInt(dig(s[q], base)); q++; }
++      if (q === start) return [6102, 0n];
++      const st = done(q); if (st) return [st, 0n];
++      if (acc >> 64n || (width < 64 && acc >> BigInt(width))) return [6103, 0n];
++      if (isInt) return [0, signed ? BigInt.asUintN(64, BigInt.asIntN(width, acc)) : acc];
++      const sv = BigInt.asIntN(64, acc);
++      if (sv === 0n) return [0, 0n];
++      const b = roundIeee(sv < 0n ? -sv : sv, 0, kind === 9);
++      return [0, b | (sv < 0n ? 1n << BigInt(kind === 9 ? 31 : 63) : 0n)];
++    }
++    let neg = false;
++    if (s[q] === '+' || s[q] === '-') { neg = s[q] === '-'; q++; }
++    if (isInt) {
++      const start = q;
++      while (q < e && s[q] >= '0' && s[q] <= '9') q++;
++      if (q === start) return [6102, 0n];
++      const st = done(q); if (st) return [st, 0n];
++      const mag = BigInt(s.slice(start, q));
++      const posMax = signed ? (1n << BigInt(width - 1)) - 1n : (1n << BigInt(width)) - 1n;
++      const negMax = signed ? posMax + 1n : 0n;
++      if (mag > (neg ? negMax : posMax)) return [6103, 0n];
++      return [0, BigInt.asUintN(64, neg ? -mag : mag)];
++    }
++    const m = /^(?:(\d+)\.?(\d*)|\.(\d+))(?:[eEdD]([+-]?\d+))?/.exec(s.slice(q, e));
++    if (!m) return [6102, 0n];
++    q += m[0].length;
++    const st = done(q); if (st) return [st, 0n];
++    const ip = m[1] ?? '', fp = m[3] ?? m[2] ?? '';
++    const digits = (ip + fp).replace(/^0+/, '');
++    const signBit = neg ? 1n << BigInt(kind === 9 ? 31 : 63) : 0n;
++    if (!digits) return [0, signBit];
++    const expNum = m[4] === undefined ? 0 : Number(m[4]);          // asiri us: Number +-Infinity olabilir
++    const ex = expNum - fp.length;
++    const scale = digits.length + ex;
++    if (scale > 400) return [6103, 0n];
++    if (scale < -400) return [0, signBit];
++    const b = roundIeee(BigInt(digits), ex, kind === 9);
++    if (b === null) return [6103, 0n];
++    return [0, b | signBit];
++  };
++  const parse = (text, kind, flags) => { const [st, bits] = raw(text, kind, flags); return [st, st ? 0 : toValue(kind, bits)]; };
++  parse.raw = raw;
++  return parse;
++})();
++
+ const hostNumber4 = (id, a, b, c, d) => {
+   switch (id | 0) {
+     case 1: write(a); return a;
+@@ -297,6 +398,11 @@ const hostNumber4 = (id, a, b, c, d) => {
+     case 24: return a;
+     case 25: return Math.fround(a);
+     case 33: return uxbVal(text(a));
++    // TIP-P2b: tipli parse; F64 tasiyici (I64/U64 2^53 ustu S085 genis I64 ile birlikte acik).
++    case 39: return uxbParseNum.raw(text(a), b | 0, c | 0)[0];
++    case 40: case 41: case 42: case 43: case 44: case 45: case 46: case 47: case 48: case 49: {
++      const r = uxbParseNum(text(a), (id | 0) - 39, b | 0); return r[0] ? 0 : Number(r[1]);
++    }
+     case 34: return internText(fmtNum(a));
+     case 35: return internText(formatWasmNumber(Math.fround(a), 7));
+     case 86: case 87: {
+diff --git a/src/codegen/js/js_stmt_emit.fbs b/src/codegen/js/js_stmt_emit.fbs
+index 14b3f4e..4d8cf16 100644
+--- a/src/codegen/js/js_stmt_emit.fbs
++++ b/src/codegen/js/js_stmt_emit.fbs
+@@ -550,6 +550,8 @@ Private Function UXBJsIsRuntimeBuiltinName(ByRef callName As String) As Integer
+         Return 1
+     Case "ABS", "SQR", "SQRT", "SIN", "COS", "TAN", "ATN", "LOG", "EXP", "FIX", "INT", "SGN", "RND", "TIMER", "ISNAN", "ISINF", "ISFINITE"
+         Return 1
++    Case "_UXB_VAL_STATUS", "_UXB_VALI8_VALUE", "_UXB_VALU8_VALUE", "_UXB_VALI16_VALUE", "_UXB_VALU16_VALUE", "_UXB_VALI32_VALUE", "_UXB_VALU32_VALUE", "_UXB_VALI64_VALUE", "_UXB_VALU64_VALUE", "_UXB_VALF32_VALUE", "_UXB_VALF64_VALUE"   ' TIP-P2b
++        Return 1
+     Case "ASC", "CHR", "VAL", "STR", "CINT", "CLNG", "CSNG", "CDBL", "LEN", "CPLEN", "LEFT", "RIGHT", "MID", "INSTR", "LCASE", "UCASE", "LTRIM", "RTRIM", "TRIM", "SPACE", "STRING", "HEX", "OCT", "BIN", "BIGINIT"
+         Return 1
+     End Select
+@@ -560,7 +562,7 @@ Private Function UXBJsEmitRuntimeBuiltin(ByRef ins As MIRIRInstruction, ByRef ou
+     Select Case callName
+     Case "CSRLIN", "POS"
+         If Trim(ins.result) <> "" Then outText &= "      " & UXBJsAssignTarget(ins.result) & " = ux.builtin(" & UXBJsQuote(callName) & ", []);" & Chr(10)
+-    Case "ABS", "SQR", "SQRT", "SIN", "COS", "TAN", "ATN", "LOG", "EXP", "FIX", "INT", "SGN", "RND", "TIMER", "ISNAN", "ISINF", "ISFINITE"
++    Case "ABS", "SQR", "SQRT", "SIN", "COS", "TAN", "ATN", "LOG", "EXP", "FIX", "INT", "SGN", "RND", "TIMER", "ISNAN", "ISINF", "ISFINITE", "_UXB_VAL_STATUS", "_UXB_VALI8_VALUE", "_UXB_VALU8_VALUE", "_UXB_VALI16_VALUE", "_UXB_VALU16_VALUE", "_UXB_VALI32_VALUE", "_UXB_VALU32_VALUE", "_UXB_VALI64_VALUE", "_UXB_VALU64_VALUE", "_UXB_VALF32_VALUE", "_UXB_VALF64_VALUE"
+         If Trim(ins.result) <> "" Then outText &= "      " & UXBJsAssignTarget(ins.result) & " = ux.builtin(" & UXBJsQuote(callName) & ", [" & args & "]);" & Chr(10)
+     Case "ASC", "CHR", "VAL", "STR", "CINT", "CLNG", "CSNG", "CDBL", "LEN", "CPLEN", "LEFT", "RIGHT", "MID", "INSTR", "LCASE", "UCASE", "LTRIM", "RTRIM", "TRIM", "SPACE", "STRING", "HEX", "OCT", "BIN", "BIGINIT"
+         If Trim(ins.result) <> "" Then
+diff --git a/src/codegen/js/runtime/js_runtime_embedded_generated.fbs b/src/codegen/js/runtime/js_runtime_embedded_generated.fbs
+index 9d8bc72..285fa06 100644
+--- a/src/codegen/js/runtime/js_runtime_embedded_generated.fbs
++++ b/src/codegen/js/runtime/js_runtime_embedded_generated.fbs
+@@ -405,6 +405,20 @@ Function UXBJsEmbeddedRuntimeText() As String
+     s &= "        case ""VAL"": return uxbVal(a[0]);" & Chr(10)
+     s &= "        case ""SGN"": return typeof a[0] === ""bigint"" ? (a[0] > 0n ? 1 : a[0] < 0n ? -1 : 0) : Math.sign(Number(a[0] || 0));" & Chr(10)
+     s &= "        // TIP-P1b: BOOLEAN -1/0; BigInt and integer Numbers are never NaN/Inf." & Chr(10)
++    s &= "        // TIP-P2b: tipli parse ic yuzeyi (semantic uretilmis yardimcilar cagirir). I64/U64 S-085 hibrit" & Chr(10)
++    s &= "        // tasiyicisiyla (ux.i64/u64: guvenli aralikta Number, disinda BigInt) tam; digerleri Number." & Chr(10)
++    s &= "        case ""_UXB_VAL_STATUS"": return uxbParseNum.raw(a[0], Number(a[1]), Number(a[2]))[0];" & Chr(10)
++    s &= "        case ""_UXB_VALI8_VALUE"":" & Chr(10)
++    s &= "        case ""_UXB_VALU8_VALUE"":" & Chr(10)
++    s &= "        case ""_UXB_VALI16_VALUE"":" & Chr(10)
++    s &= "        case ""_UXB_VALU16_VALUE"":" & Chr(10)
++    s &= "        case ""_UXB_VALI32_VALUE"":" & Chr(10)
++    s &= "        case ""_UXB_VALU32_VALUE"":" & Chr(10)
++    s &= "        case ""_UXB_VALI64_VALUE"":" & Chr(10)
++    s &= "        case ""_UXB_VALU64_VALUE"":" & Chr(10)
++    s &= "        case ""_UXB_VALF32_VALUE"":" & Chr(10)
++    s &= "        case ""_UXB_VALF64_VALUE"":" & Chr(10)
++    s &= "          { const k = { _UXB_VALI8_VALUE: 1, _UXB_VALU8_VALUE: 2, _UXB_VALI16_VALUE: 3, _UXB_VALU16_VALUE: 4, _UXB_VALI32_VALUE: 5, _UXB_VALU32_VALUE: 6, _UXB_VALI64_VALUE: 7, _UXB_VALU64_VALUE: 8, _UXB_VALF32_VALUE: 9, _UXB_VALF64_VALUE: 10 }[op]; const r = uxbParseNum(a[0], k, Number(a[1])); return r[0] ? 0 : k === 7 ? i64(r[1]) : k === 8 ? u64(r[1]) : Number(r[1]); }" & Chr(10)
+     s &= "        case ""ISNAN"": return typeof a[0] === ""number"" && Number.isNaN(a[0]) ? -1 : 0;" & Chr(10)
+     s &= "        case ""ISINF"": return a[0] === Infinity || a[0] === -Infinity ? -1 : 0;" & Chr(10)
+     s &= "        case ""ISFINITE"": return typeof a[0] === ""bigint"" || Number.isFinite(Number(a[0])) ? -1 : 0;" & Chr(10)
+diff --git a/src/codegen/wasm/runtime/wasm_value_runtime_generated.fbs b/src/codegen/wasm/runtime/wasm_value_runtime_generated.fbs
+index 18abcbb..95e2549 100644
+--- a/src/codegen/wasm/runtime/wasm_value_runtime_generated.fbs
++++ b/src/codegen/wasm/runtime/wasm_value_runtime_generated.fbs
+@@ -271,6 +271,107 @@ Private Function UXBWasmValueRuntimeJs() As String
+     s &= "    default: throw new Error('UXB_WASM_STRING_OPERATION_UNBOUND:' + id);" & Chr(10)
+     s &= "  }" & Chr(10)
+     s &= "};" & Chr(10)
++    s &= "// TIP-P2: tipli parse cekirdegi (native uxb_parse_num aynasi). Donus [durum, deger]:" & Chr(10)
++    s &= "// 0 OK, 6101 bos, 6102 sozdizimi, 6103 aralik. Deger: I8..U32 Number, I64/U64 BigInt, F32/F64 Number." & Chr(10)
++    s &= "// F32/F64 BigInt ile kesin yuvarlanir (Number(text) 20 basamaktan sonra dogru yuvarlamayi garanti etmez)." & Chr(10)
++    s &= "const uxbParseNum = (() => {" & Chr(10)
++    s &= "  const WS = ' \t\n\r\v\f';" & Chr(10)
++    s &= "  const HEX = '0123456789abcdef';" & Chr(10)
++    s &= "  const bitLen = (v) => v.toString(2).length;" & Chr(10)
++    s &= "  const roundIeee = (dig, ex, f32) => {          // dig > 0n, deger dig*10^ex; donus binary bitleri veya null (tasma)" & Chr(10)
++    s &= "    const mant = f32 ? 24 : 53, emin = f32 ? -149 : -1074, emax = f32 ? 127 : 1023;" & Chr(10)
++    s &= "    const num0 = ex >= 0 ? dig * 10n ** BigInt(ex) : dig;" & Chr(10)
++    s &= "    const den0 = ex >= 0 ? 1n : 10n ** BigInt(-ex);" & Chr(10)
++    s &= "    const ratio = (k) => (k >= 0 ? [num0, den0 << BigInt(k)] : [num0 << BigInt(-k), den0]);" & Chr(10)
++    s &= "    let k = bitLen(num0) - bitLen(den0) - mant;" & Chr(10)
++    s &= "    for (;;) { const [n, d] = ratio(k); if (n >= d << BigInt(mant)) k++; else break; }" & Chr(10)
++    s &= "    for (;;) { const [n, d] = ratio(k); if (n < d << BigInt(mant - 1)) k--; else break; }" & Chr(10)
++    s &= "    if (k < emin) k = emin;" & Chr(10)
++    s &= "    const [n, d] = ratio(k);" & Chr(10)
++    s &= "    let q = n / d;" & Chr(10)
++    s &= "    const r2 = (n % d) * 2n;" & Chr(10)
++    s &= "    if (r2 > d || (r2 === d && (q & 1n))) q++;" & Chr(10)
++    s &= "    if (q === 1n << BigInt(mant)) { q >>= 1n; k++; }" & Chr(10)
++    s &= "    if (k + mant - 1 > emax) return null;" & Chr(10)
++    s &= "    if (q < 1n << BigInt(mant - 1)) return q;                       // alt normal (q*2^emin)" & Chr(10)
++    s &= "    const bias = f32 ? 127 : 1023;" & Chr(10)
++    s &= "    return (BigInt(k + mant - 1 + bias) << BigInt(mant - 1)) | (q - (1n << BigInt(mant - 1)));" & Chr(10)
++    s &= "  };" & Chr(10)
++    s &= "  const toValue = (kind, bits) => {" & Chr(10)
++    s &= "    if (kind <= 6) { const w = 8 << ((kind - 1) >> 1); const v = Number(BigInt.asUintN(w, bits));" & Chr(10)
++    s &= "      return kind & 1 ? Number(BigInt.asIntN(w, bits)) : v; }" & Chr(10)
++    s &= "    if (kind === 7) return BigInt.asIntN(64, bits);" & Chr(10)
++    s &= "    if (kind === 8) return BigInt.asUintN(64, bits);" & Chr(10)
++    s &= "    const dv = new DataView(new ArrayBuffer(8));" & Chr(10)
++    s &= "    if (kind === 9) { dv.setUint32(0, Number(bits)); return dv.getFloat32(0); }" & Chr(10)
++    s &= "    dv.setBigUint64(0, bits); return dv.getFloat64(0);" & Chr(10)
++    s &= "  };" & Chr(10)
++    s &= "  const raw = (text, kind, flags) => {" & Chr(10)
++    s &= "    const s = String(text ?? '');" & Chr(10)
++    s &= "    const lax = (flags & 1) !== 0;" & Chr(10)
++    s &= "    let p = 0, e = s.length;" & Chr(10)
++    s &= "    while (p < e && WS.includes(s[p])) p++;" & Chr(10)
++    s &= "    if (p === e) return [6101, 0n];" & Chr(10)
++    s &= "    while (e > p && WS.includes(s[e - 1])) e--;" & Chr(10)
++    s &= "    const isInt = kind <= 8, width = isInt ? 8 << ((kind - 1) >> 1) : 64, signed = isInt && (kind & 1) === 1;" & Chr(10)
++    s &= "    const done = (q) => (lax || q === e ? 0 : 6102);" & Chr(10)
++    s &= "    const dig = (c, b) => { const d = HEX.indexOf((c || '').toLowerCase()); return d >= 0 && d < b ? d : -1; };" & Chr(10)
++    s &= "    let base = 0, q = p;" & Chr(10)
++    s &= "    if (s[p] === '&') {" & Chr(10)
++    s &= "      base = { h: 16, o: 8, b: 2 }[(s[p + 1] || '').toLowerCase()] || 0;" & Chr(10)
++    s &= "      if (!base || p + 1 >= e) return [6102, 0n];" & Chr(10)
++    s &= "      q = p + 2;" & Chr(10)
++    s &= "    } else if (s[p] === '0' && p + 2 < e) {" & Chr(10)
++    s &= "      const b = { x: 16, o: 8, b: 2 }[s[p + 1].toLowerCase()] || 0;" & Chr(10)
++    s &= "      if (b && dig(s[p + 2], b) >= 0) { base = b; q = p + 2; }" & Chr(10)
++    s &= "    }" & Chr(10)
++    s &= "    if (base) {" & Chr(10)
++    s &= "      let acc = 0n; const start = q;" & Chr(10)
++    s &= "      while (q < e && dig(s[q], base) >= 0) { acc = acc * BigInt(base) + BigInt(dig(s[q], base)); q++; }" & Chr(10)
++    s &= "      if (q === start) return [6102, 0n];" & Chr(10)
++    s &= "      const st = done(q); if (st) return [st, 0n];" & Chr(10)
++    s &= "      if (acc >> 64n || (width < 64 && acc >> BigInt(width))) return [6103, 0n];" & Chr(10)
++    s &= "      if (isInt) return [0, signed ? BigInt.asUintN(64, BigInt.asIntN(width, acc)) : acc];" & Chr(10)
++    s &= "      const sv = BigInt.asIntN(64, acc);" & Chr(10)
++    s &= "      if (sv === 0n) return [0, 0n];" & Chr(10)
++    s &= "      const b = roundIeee(sv < 0n ? -sv : sv, 0, kind === 9);" & Chr(10)
++    s &= "      return [0, b | (sv < 0n ? 1n << BigInt(kind === 9 ? 31 : 63) : 0n)];" & Chr(10)
++    s &= "    }" & Chr(10)
++    s &= "    let neg = false;" & Chr(10)
++    s &= "    if (s[q] === '+' || s[q] === '-') { neg = s[q] === '-'; q++; }" & Chr(10)
++    s &= "    if (isInt) {" & Chr(10)
++    s &= "      const start = q;" & Chr(10)
++    s &= "      while (q < e && s[q] >= '0' && s[q] <= '9') q++;" & Chr(10)
++    s &= "      if (q === start) return [6102, 0n];" & Chr(10)
++    s &= "      const st = done(q); if (st) return [st, 0n];" & Chr(10)
++    s &= "      const mag = BigInt(s.slice(start, q));" & Chr(10)
++    s &= "      const posMax = signed ? (1n << BigInt(width - 1)) - 1n : (1n << BigInt(width)) - 1n;" & Chr(10)
++    s &= "      const negMax = signed ? posMax + 1n : 0n;" & Chr(10)
++    s &= "      if (mag > (neg ? negMax : posMax)) return [6103, 0n];" & Chr(10)
++    s &= "      return [0, BigInt.asUintN(64, neg ? -mag : mag)];" & Chr(10)
++    s &= "    }" & Chr(10)
++    s &= "    const m = /^(?:(\d+)\.?(\d*)|\.(\d+))(?:[eEdD]([+-]?\d+))?/.exec(s.slice(q, e));" & Chr(10)
++    s &= "    if (!m) return [6102, 0n];" & Chr(10)
++    s &= "    q += m[0].length;" & Chr(10)
++    s &= "    const st = done(q); if (st) return [st, 0n];" & Chr(10)
++    s &= "    const ip = m[1] ?? '', fp = m[3] ?? m[2] ?? '';" & Chr(10)
++    s &= "    const digits = (ip + fp).replace(/^0+/, '');" & Chr(10)
++    s &= "    const signBit = neg ? 1n << BigInt(kind === 9 ? 31 : 63) : 0n;" & Chr(10)
++    s &= "    if (!digits) return [0, signBit];" & Chr(10)
++    s &= "    const expNum = m[4] === undefined ? 0 : Number(m[4]);          // asiri us: Number +-Infinity olabilir" & Chr(10)
++    s &= "    const ex = expNum - fp.length;" & Chr(10)
++    s &= "    const scale = digits.length + ex;" & Chr(10)
++    s &= "    if (scale > 400) return [6103, 0n];" & Chr(10)
++    s &= "    if (scale < -400) return [0, signBit];" & Chr(10)
++    s &= "    const b = roundIeee(BigInt(digits), ex, kind === 9);" & Chr(10)
++    s &= "    if (b === null) return [6103, 0n];" & Chr(10)
++    s &= "    return [0, b | signBit];" & Chr(10)
++    s &= "  };" & Chr(10)
++    s &= "  const parse = (text, kind, flags) => { const [st, bits] = raw(text, kind, flags); return [st, st ? 0 : toValue(kind, bits)]; };" & Chr(10)
++    s &= "  parse.raw = raw;" & Chr(10)
++    s &= "  return parse;" & Chr(10)
++    s &= "})();" & Chr(10)
++    s &= "" & Chr(10)
+     s &= "const hostNumber4 = (id, a, b, c, d) => {" & Chr(10)
+     s &= "  switch (id | 0) {" & Chr(10)
+     s &= "    case 1: write(a); return a;" & Chr(10)
+@@ -300,6 +401,11 @@ Private Function UXBWasmValueRuntimeJs() As String
+     s &= "    case 24: return a;" & Chr(10)
+     s &= "    case 25: return Math.fround(a);" & Chr(10)
+     s &= "    case 33: return uxbVal(text(a));" & Chr(10)
++    s &= "    // TIP-P2b: tipli parse; F64 tasiyici (I64/U64 2^53 ustu S085 genis I64 ile birlikte acik)." & Chr(10)
++    s &= "    case 39: return uxbParseNum.raw(text(a), b | 0, c | 0)[0];" & Chr(10)
++    s &= "    case 40: case 41: case 42: case 43: case 44: case 45: case 46: case 47: case 48: case 49: {" & Chr(10)
++    s &= "      const r = uxbParseNum(text(a), (id | 0) - 39, b | 0); return r[0] ? 0 : Number(r[1]);" & Chr(10)
++    s &= "    }" & Chr(10)
+     s &= "    case 34: return internText(fmtNum(a));" & Chr(10)
+     s &= "    case 35: return internText(formatWasmNumber(Math.fround(a), 7));" & Chr(10)
+     s &= "    case 86: case 87: {" & Chr(10)
+diff --git a/src/codegen/wasm/wasm_instr_emit.fbs b/src/codegen/wasm/wasm_instr_emit.fbs
+index db21716..97cb18d 100644
+--- a/src/codegen/wasm/wasm_instr_emit.fbs
++++ b/src/codegen/wasm/wasm_instr_emit.fbs
+@@ -345,6 +345,18 @@ Public Function UXBWasmHostCallId(ByRef callName As String) As Integer
+     Case "ISNAN": Return 36
+     Case "ISINF": Return 37
+     Case "ISFINITE": Return 38
++    ' TIP-P2b: tipli parse (39 durum, 40..49 deger kind 1..10)
++    Case "_UXB_VAL_STATUS": Return 39
++    Case "_UXB_VALI8_VALUE": Return 40
++    Case "_UXB_VALU8_VALUE": Return 41
++    Case "_UXB_VALI16_VALUE": Return 42
++    Case "_UXB_VALU16_VALUE": Return 43
++    Case "_UXB_VALI32_VALUE": Return 44
++    Case "_UXB_VALU32_VALUE": Return 45
++    Case "_UXB_VALI64_VALUE": Return 46
++    Case "_UXB_VALU64_VALUE": Return 47
++    Case "_UXB_VALF32_VALUE": Return 48
++    Case "_UXB_VALF64_VALUE": Return 49
+     Case "OPEN": Return 50
+     Case "CLOSE": Return 51
+     Case "GET": Return 52
+diff --git a/src/codegen/wasm/wasm_typed_instructions.fbs b/src/codegen/wasm/wasm_typed_instructions.fbs
+index b3d14b0..4558396 100644
+--- a/src/codegen/wasm/wasm_typed_instructions.fbs
++++ b/src/codegen/wasm/wasm_typed_instructions.fbs
+@@ -258,6 +258,8 @@ Private Function UXBWasmTypedInstruction(ByRef m As MIRModule, ByRef ins As MIRI
+         End If
+         Dim numberCall As Integer = IIf(UXBWasmCarrier(resultType) <> "i32", 1, 0)
+         Select Case callName
++        Case "_UXB_VAL_STATUS", "_UXB_VALI8_VALUE", "_UXB_VALU8_VALUE", "_UXB_VALI16_VALUE", "_UXB_VALU16_VALUE", "_UXB_VALI32_VALUE", "_UXB_VALU32_VALUE", "_UXB_VALI64_VALUE", "_UXB_VALU64_VALUE", "_UXB_VALF32_VALUE", "_UXB_VALF64_VALUE"
++            numberCall = 1
+         Case "STR", "VAL", "CLNG", "CINT", "FIX", "INT", "SGN", "ISNAN", "ISINF", "ISFINITE", "CSNG", "CDBL", "ABS", "SQR", "SQRT", "SIN", "COS", "TAN", "ATN", "LOG", "EXP"
+             numberCall = 1
+         End Select
+diff --git a/src/codegen/x64/code_generator.fbs b/src/codegen/x64/code_generator.fbs
+index ee052d4..49ed893 100644
+--- a/src/codegen/x64/code_generator.fbs
++++ b/src/codegen/x64/code_generator.fbs
+@@ -5,6 +5,7 @@ Declare Function X64DcaDescriptor(ByRef ps As ParseState, ByRef cg As X64Codegen
+ Dim Shared gX64CallTextOffsets(0 To 2047) As Integer
+ Dim Shared gX64CallTextCount As Integer
+ #include once "../../common/array_memory_ref.fbs"
++#include once "../../common/uxb_parse_family.fbs"
+ Declare Sub X64EmitClassArrayIndexCheck(ByRef ps As ParseState, ByRef cg As X64CodegenContext, ByRef varName As String, ByVal elementCount As Integer)
+ Declare Function X64TryEmitNarrowRegToType(ByRef cg As X64CodegenContext, ByRef regName As String, ByRef typeNameRaw As String) As Integer
+ Declare Function X64EmitInputStmt(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef cg As X64CodegenContext, ByRef errText As String) As Integer
+@@ -1067,6 +1068,9 @@ Private Function X64TryResolveCallReturnType(ByRef ps As ParseState, ByVal nodeI
+ 
+     Dim builtinName As String
+     builtinName = X64Upper(callName)
++        ' TIP-P2b: tipli parse ic yuzeyinin donus tipi aile tablosundan.
++        If UXBParseFamilyIsStatusBuiltin(builtinName) <> 0 Then returnTypeOut = "I32": Return 1
++        If UXBParseFamilyValueBuiltinKind(builtinName) <> 0 Then returnTypeOut = UXBParseFamilyTypeName(UXBParseFamilyValueBuiltinKind(builtinName)): Return 1
+         Select Case builtinName
+         Case "ABS"
+             Dim absArg As Integer
+@@ -1568,6 +1572,11 @@ Private Function X64EmitExprToXmm0As(ByRef ps As ParseState, ByVal nodeIdx As In
+             If mathLibSymbol = "atn" Then mathLibSymbol = "atan"
+             X64EmitCall0 cg, mathLibSymbol
+             Return 1
++        ElseIf UXBParseFamilyValueBuiltinKind(callName) >= 9 Then
++            ' TIP-P2b: VALF32 / VALF64 degeri; runtime double dondurur (F32 degeri double'da tam).
++            If X64EmitParseFamilyCall(ps, nodeIdx, cg, errText) = 0 Then Return 0
++            If targetKind = UXF_F32 Then X64EmitText cg, "    cvtsd2ss xmm0, xmm0"
++            Return 1
+         ElseIf callName = "FIX" Then
+             ' FIX returns an integer, but it can appear in a floating target
+             ' expression (for example: DIM f AS F64 : f = FIX(p)). Evaluate
+@@ -2303,6 +2312,37 @@ Private Sub X64EmitCall3(ByRef cg As X64CodegenContext, ByRef symbolName As Stri
+     X64EmitCall0 cg, symbolName
+ End Sub
+ 
++' TIP-P2b: tipli parse ic yuzeyi (semantic'in urettigi yardimcilar cagirir). Win64 ABI X64EmitCall3 ile:
++' rcx metin, rdx kind, r8 bayrak. Durum ve tamsayi deger RAX'ta; F32/F64 deger XMM0'da double.
++Private Function X64EmitParseFamilyCall(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef cg As X64CodegenContext, ByRef errText As String) As Integer
++    Dim nameText As String = X64Upper(Trim(ps.ast.nodes(nodeIdx).value))
++    Dim isStatus As Integer = UXBParseFamilyIsStatusBuiltin(nameText)
++    Dim valueKind As Long = UXBParseFamilyValueBuiltinKind(nameText)
++    Dim argCount As Integer = 0
++    Dim ch As Integer = ps.ast.nodes(nodeIdx).firstChild
++    Do While ch >= 0
++        argCount += 1
++        ch = ps.ast.nodes(ch).nextSibling
++    Loop
++    If argCount <> IIf(isStatus <> 0, 3, 2) Then
++        errText = "x64-codegen: " & nameText & " argument count"
++        Return 0
++    End If
++    If X64EmitExprToRax(ps, X64ChildAt(ps, nodeIdx, 0), cg, errText) = 0 Then Return 0
++    X64EmitText cg, "    push rax"
++    If isStatus <> 0 Then
++        If X64EmitExprToRax(ps, X64ChildAt(ps, nodeIdx, 1), cg, errText) = 0 Then Return 0
++        X64EmitText cg, "    push rax"
++        If X64EmitExprToRax(ps, X64ChildAt(ps, nodeIdx, 2), cg, errText) = 0 Then Return 0
++        X64EmitCall3 cg, "__uxb_rt_parse_status"
++        Return 1
++    End If
++    X64EmitText cg, "    push " & LTrim(Str(valueKind))
++    If X64EmitExprToRax(ps, X64ChildAt(ps, nodeIdx, 1), cg, errText) = 0 Then Return 0
++    X64EmitCall3 cg, IIf(valueKind >= 9, "__uxb_rt_parse_f64", "__uxb_rt_parse_i64")
++    Return 1
++End Function
++
+ Private Function X64BuiltinCallSymbol(ByRef callName As String) As String
+     Select Case X64Upper(Trim(callName))
+     Case "CSRLIN": Return "__uxb_rt_csrlin"
+@@ -5709,6 +5749,9 @@ Private Function X64EmitProgram(ByRef ps As ParseState, ByVal nodeIdx As Integer
+     X64EmitText cg, "extern strlen"
+     X64EmitText cg, "extern __uxb_rt_rnd_f64"
+     X64EmitText cg, "extern __uxb_rt_val_f64"
++    X64EmitText cg, "extern __uxb_rt_parse_status"
++    X64EmitText cg, "extern __uxb_rt_parse_i64"
++    X64EmitText cg, "extern __uxb_rt_parse_f64"
+     X64EmitText cg, "extern __uxb_rt_randomize_seed"
+     X64EmitText cg, "extern sin"
+     X64EmitText cg, "extern cos"
+@@ -7738,6 +7781,25 @@ Private Function X64EmitBuiltinCall(ByRef ps As ParseState, ByVal nodeIdx As Int
+         Return 1
+     End If
+ 
++    ' TIP-P2b: tipli parse durum kodu ve tamsayi degeri (F32/F64 degeri kayan nokta yolunda).
++    Dim parseValueKind As Long = UXBParseFamilyValueBuiltinKind(builtinName)
++    If UXBParseFamilyIsStatusBuiltin(builtinName) <> 0 OrElse (parseValueKind >= 1 AndAlso parseValueKind <= 8) Then
++        handledOut = 1
++        If X64EmitParseFamilyCall(ps, nodeIdx, cg, errText) = 0 Then Return 0
++        If parseValueKind >= 1 AndAlso parseValueKind <= 6 Then
++            If X64TryEmitNarrowRegToType(cg, "rax", UXBParseFamilyTypeName(parseValueKind)) = 0 Then
++                errText = "x64-codegen: " & UCase(builtinName) & " result narrowing unavailable"
++                Return 0
++            End If
++        End If
++        Return 1
++    End If
++    If parseValueKind >= 9 Then
++        handledOut = 1
++        errText = "x64-codegen: " & UCase(builtinName) & " is a floating value and needs a floating context"
++        Return 0
++    End If
++
+     ' TIP-P1b: classify the evaluated numeric value before symbol lookup. These
+     ' inline builtins have no runtime symbol. Preserve argument side effects.
+     Dim ieeeBuiltin As String = UCase(builtinName)
+diff --git a/src/codegen/x64/mir_x64_builtins.fbs b/src/codegen/x64/mir_x64_builtins.fbs
+index cceb645..66af5e1 100644
+--- a/src/codegen/x64/mir_x64_builtins.fbs
++++ b/src/codegen/x64/mir_x64_builtins.fbs
+@@ -7,6 +7,7 @@
+ ' "Duplicated definition" error.
+ 
+ #include once "mir_x64_runtime_call_contract.fbs"
++#include once "../../common/uxb_parse_family.fbs"
+ 
+ Function MIRX64BuiltinRuntimeSymbol(ByRef targetText As String) As String
+     Dim t As String
+@@ -369,6 +370,47 @@ Function MIRX64EmitBuiltinNoArgResult(ByRef ins As MIRIRInstruction, ByRef cg As
+     Return 0
+ End Function
+ 
++' TIP-P2b: _UXB_VAL_STATUS(text, kind, flags) ve _UXB_VAL<T>_VALUE(text, flags) -> native runtime
++' (__uxb_rt_parse_status / __uxb_rt_parse_i64 / __uxb_rt_parse_f64). Win64: rcx text, rdx kind, r8 flags.
++Function MIRX64EmitParseFamilyCall(ByRef ins As MIRIRInstruction, ByRef cg As MIRX64Context, ByRef errText As String) As Integer
++    Dim target As String = UCase(Trim(ins.operands(0)))
++    Dim isStatus As Integer = UXBParseFamilyIsStatusBuiltin(target)
++    Dim valueKind As Long = UXBParseFamilyValueBuiltinKind(target)
++    Dim needArgs As Integer = IIf(isStatus <> 0, 3, 2)
++    If ins.operandCount <> needArgs + 1 Or Trim(ins.result) = "" Then
++        errText = "MIR x64 " & target & " requires " & LTrim(Str(needArgs)) & " arguments and a result"
++        Return 0
++    End If
++    If MIRX64LoadOperandToReg(cg, ins.operands(1), "rax", errText) = 0 Then Return 0
++    MIRX64Emit cg, "    push rax"
++    If isStatus <> 0 Then
++        If MIRX64LoadOperandToReg(cg, ins.operands(2), "rax", errText) = 0 Then Return 0
++        MIRX64Emit cg, "    push rax"
++        If MIRX64LoadOperandToReg(cg, ins.operands(3), "rax", errText) = 0 Then Return 0
++        MIRX64Emit cg, "    mov r8, rax"
++        MIRX64Emit cg, "    pop rdx"
++    Else
++        If MIRX64LoadOperandToReg(cg, ins.operands(2), "rax", errText) = 0 Then Return 0
++        MIRX64Emit cg, "    mov r8, rax"
++        MIRX64Emit cg, "    mov rdx, " & LTrim(Str(valueKind))
++    End If
++    MIRX64Emit cg, "    pop rcx"
++    Dim symbolText As String
++    If isStatus <> 0 Then
++        symbolText = "__uxb_rt_parse_status"
++    ElseIf valueKind >= 9 Then
++        symbolText = "__uxb_rt_parse_f64"
++    Else
++        symbolText = "__uxb_rt_parse_i64"
++    End If
++    MIRX64EmitRuntimeExtern cg, symbolText
++    MIRX64Emit cg, "    sub rsp, 32"
++    MIRX64Emit cg, "    call " & symbolText
++    MIRX64Emit cg, "    add rsp, 32"
++    If isStatus = 0 AndAlso valueKind >= 9 Then Return MIRX64StoreXmmToVar(cg, "xmm0", ins.result, errText)
++    Return MIRX64StoreRegToVar(cg, "rax", ins.result, errText)
++End Function
++
+ Function MIRX64TryEmitBuiltinCall(ByRef ins As MIRIRInstruction, ByRef cg As MIRX64Context, ByRef handledOut As Integer, ByRef errText As String) As Integer
+     handledOut = 0
+     If ins.operandCount < 1 Then Return 1
+@@ -380,6 +422,11 @@ Function MIRX64TryEmitBuiltinCall(ByRef ins As MIRIRInstruction, ByRef cg As MIR
+     Dim target As String
+     target = UCase(Trim(ins.operands(0)))
+ 
++    If UXBParseFamilyIsStatusBuiltin(target) <> 0 OrElse UXBParseFamilyValueBuiltinKind(target) <> 0 Then
++        handledOut = 1
++        Return MIRX64EmitParseFamilyCall(ins, cg, errText)
++    End If
++
+     Select Case target
+     Case "SADD"
+         ' S-076: a native STRING value already IS a pointer to its NUL-terminated
+diff --git a/src/interpreter/mir/mir_interp_builtin.fbs b/src/interpreter/mir/mir_interp_builtin.fbs
+index 34aba64..8081ad3 100644
+--- a/src/interpreter/mir/mir_interp_builtin.fbs
++++ b/src/interpreter/mir/mir_interp_builtin.fbs
+@@ -5,6 +5,8 @@
+ #include once "../common/interp_context.fbs"
+ #include once "mir_interp_state.fbs"
+ #include once "../../common/uxb_val_text.fbs"
++#include once "../../common/uxb_parse_num.fbs"
++#include once "../../common/uxb_parse_family.fbs"
+ 
+ Private Function UXBMIRBuiltinAsDouble(ByRef v As UXBInterpValue) As Double
+     If v.kind = UXB_VAL_STRING Or v.kind = UXB_VAL_WSTRING Or v.kind = UXB_VAL_BIGF Or v.kind = UXB_VAL_BIGD Or v.kind = UXB_VAL_BALL Or v.kind = UXB_VAL_BIGINT Then Return Val(v.stringValue)
+@@ -69,6 +71,8 @@ Function UXBMIRInterpBuiltinOpcodeFromCall(ByRef ins As UXBMIRInstructionRecord)
+     Case "TAN": Return "MIR_TAN"
+     Case "UCASE", "UCASE$": Return "MIR_UCASE"
+     Case "VAL": Return "MIR_VAL"
++    Case "_UXB_VAL_STATUS": Return "MIR_VAL_STATUS"   ' TIP-P2b
++    Case "_UXB_VALI8_VALUE", "_UXB_VALU8_VALUE", "_UXB_VALI16_VALUE", "_UXB_VALU16_VALUE", "_UXB_VALI32_VALUE", "_UXB_VALU32_VALUE", "_UXB_VALI64_VALUE", "_UXB_VALU64_VALUE", "_UXB_VALF32_VALUE", "_UXB_VALF64_VALUE": Return "MIR_VAL_VALUE"
+     Case "INSTR": Return "MIR_INSTR"
+     Case "HEX", "HEX$": Return "MIR_HEX"
+     Case "OCT", "OCT$": Return "MIR_OCT"
+@@ -110,6 +114,25 @@ Function UXBMIRInterpExecBuiltin(ByRef ins As UXBMIRInstructionRecord, ByRef ctx
+         Return UXBInterpValueInt(Asc(Left(s, 1)))
+     Case "MIR_CHR"
+         Return UXBInterpValueString(Chr(CInt(UXBMIRBuiltinAsInt(a) And 255)))
++    Case "MIR_VAL_STATUS"
++        ' TIP-P2b: tipli parse cekirdegi durum kodu (uxb_parse_num.fbs).
++        Dim pnStatusBits As ULongInt
++        Return UXBInterpValueInt(UXBParseNum(UXBInterpValueToString(a), CLng(UXBMIRBuiltinAsInt(b)), CLng(UXBMIRBuiltinAsInt(c)), pnStatusBits))
++    Case "MIR_VAL_VALUE"
++        ' TIP-P2b: cekirdek degeri hedef tipte; tip adi cagri adinda (_UXB_VAL<T>_VALUE).
++        Dim pnKind As Long = UXBParseFamilyValueBuiltinKind(UXBMIRInterpBuiltinNameFromCall(ins))
++        Dim pnBits As ULongInt
++        If UXBParseNum(UXBInterpValueToString(a), pnKind, CLng(UXBMIRBuiltinAsInt(b)), pnBits) <> 0 Then pnBits = 0
++        Select Case pnKind
++        Case 8
++            Return UXBInterpValueUInt(pnBits)
++        Case 9
++            Dim pnSingleBits As ULong = CULng(pnBits And &hFFFFFFFFull)
++            Return UXBInterpApplyDeclaredType(UXBInterpValueFloat(CDbl(*CPtr(Single Ptr, @pnSingleBits))), "F32")
++        Case 10
++            Return UXBInterpValueFloat(*CPtr(Double Ptr, @pnBits))
++        End Select
++        Return UXBInterpApplyDeclaredType(UXBInterpValueInt(CLngInt(pnBits)), UXBParseFamilyTypeName(pnKind))
+     Case "MIR_VAL"
+         Return UXBInterpValueFloat(UXBValText(UXBInterpValueToString(a)))
+     Case "MIR_STR"

@@ -1366,6 +1366,23 @@ Private Function SemClassImplementsInterface(ByRef ps As ParseState, ByRef class
     Return 0
 End Function
 
+' S-556: actual = wanted, or wanted is reachable through INTERFACE_BASE_REF links
+Private Function SemInterfaceIsOrExtends(ByRef ps As ParseState, ByRef actualRaw As String, ByRef wantedRaw As String, ByVal depth As Integer) As Integer
+    Dim a As String = UCase(Trim(actualRaw)), w As String = UCase(Trim(wantedRaw))
+    If a = "" Or w = "" Or depth > 64 Then Return 0
+    If a = w Then Return 1
+    Dim n As Integer = SemFindInterfaceNode(ps, a)
+    If n = -1 Then Return 0
+    Dim c As Integer = ps.ast.nodes(n).firstChild
+    Do While c <> -1
+        If UCase(ps.ast.nodes(c).kind) = "INTERFACE_BASE_REF" Then
+            If SemInterfaceIsOrExtends(ps, ps.ast.nodes(c).value, w, depth + 1) <> 0 Then Return 1
+        End If
+        c = ps.ast.nodes(c).nextSibling
+    Loop
+    Return 0
+End Function
+
 Private Function SemCanAssignClassType(ByRef ps As ParseState, ByRef declTypeRaw As String, ByRef actualTypeRaw As String) As Integer
     Dim declType As String
     Dim actualType As String
@@ -1376,7 +1393,11 @@ Private Function SemCanAssignClassType(ByRef ps As ParseState, ByRef declTypeRaw
     If SemHasClassName(ps, actualType) = 0 Then Return 0
 
     If declType = "OBJECT" Or declType = "TYPE_OBJECT" Then Return 1
-    If SemFindInterfaceNode(ps, declType) <> -1 Then Return SemClassImplementsInterface(ps, actualType, declType)
+    If SemFindInterfaceNode(ps, declType) <> -1 Then
+        ' S-556: an interface value is assignable to any of its ancestor interfaces (INTERFACE ID EXTENDS IB EXTENDS IC)
+        If SemFindInterfaceNode(ps, actualType) <> -1 Then Return SemInterfaceIsOrExtends(ps, actualType, declType, 0)
+        Return SemClassImplementsInterface(ps, actualType, declType)
+    End If
     Return SemClassIsOrDerivedFrom(ps, actualType, declType)
 End Function
 

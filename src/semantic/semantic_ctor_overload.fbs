@@ -1,0 +1,385 @@
+#ifndef UXB_SEMANTIC_CTOR_OVERLOAD_FBS
+#define UXB_SEMANTIC_CTOR_OVERLOAD_FBS
+
+' S-560: kurucu asiri yuklemesi (parametre sayisina gore; S-223 islev kurali ile ayni).
+' Birden cok CONSTRUCTOR bildiren sinifta:
+'   * her kullanici kurucusu  ->  METHOD __UXB_CTOR<n>(...) AS <Sinif>  (govde + RETURN THIS; ciplak RETURN -> RETURN THIS)
+'   * gercek kurucu tek kalir: parametresiz, bos (alan ilk degerleri ve taban SUPER() cagrisi sonraki gecislerde buraya girer)
+'   * NEW K(a, b)  ->  NEW K().__UXB_CTOR2(a, b)   (n parametreli kurucu yoksa UXB_CTOR_NO_MATCH)
+' Taban zinciri:
+'   * asiri yuklu tabandan tureyen sinifin kurucusu: SUPER(a,b) -> SUPER() + SUPER.__UXB_CTOR2(a,b); SUPER yoksa taban
+'     0 parametreli kurucu bildiriyorsa SUPER() + SUPER.__UXB_CTOR0(), bildirmiyorsa UXB_BASE_CTOR_REQUIRED
+'   * asiri yuklu kurucu icinde SUPER(a,b): taban da asiri yukluyse SUPER.__UXB_CTOR2(a,b); taban tek kuruculu ise yalniz
+'     SUPER() kabul edilir (gercek kurucunun ortuk SUPER() cagrisi onu zaten calistirir), argumanli SUPER UXB_CTOR_OVERLOAD_SCOPE.
+
+' a subtree taken out of the tree: every node becomes REMOVED_NODE with no links. Unlike SemIfxDetach the kind keeps no
+' trace of the old one: a parentless REMOVED_CALL_EXPR is still read as "expression used as statement" by the step3 scan.
+Private Sub SemCtoDetach(ByRef ps As ParseState, ByVal node As Integer)
+    If node < 0 Then Exit Sub
+    Dim l As Integer = ps.ast.nodes(node).left, r As Integer = ps.ast.nodes(node).right
+    Dim ch As Integer = ps.ast.nodes(node).firstChild
+    ps.ast.nodes(node).kind = "REMOVED_NODE"
+    ps.ast.nodes(node).value = ""
+    ps.ast.nodes(node).parent = -1
+    ps.ast.nodes(node).nextSibling = -1
+    ps.ast.nodes(node).left = -1
+    ps.ast.nodes(node).right = -1
+    ps.ast.nodes(node).firstChild = -1
+    SemCtoDetach ps, l
+    SemCtoDetach ps, r
+    Do While ch <> -1
+        Dim nx As Integer = ps.ast.nodes(ch).nextSibling
+        SemCtoDetach ps, ch
+        ch = nx
+    Loop
+End Sub
+
+Declare Function SemCtoReplace(ByRef ps As ParseState, ByVal oldNode As Integer, ByVal newNode As Integer) As Integer
+
+Private Function SemCtoArity(ByRef ps As ParseState, ByVal node As Integer) As Integer
+    Dim n As Integer = 0
+    Dim c As Integer = ps.ast.nodes(node).firstChild
+    Do While c >= 0
+        If UCase(Trim(ps.ast.nodes(c).kind)) = "PARAM_DECL" Then n += 1
+        c = ps.ast.nodes(c).nextSibling
+    Loop
+    Return n
+End Function
+
+Private Function SemCtoHasSuper(ByRef ps As ParseState, ByVal node As Integer, ByVal depth As Integer) As Integer
+    If node < 0 Or depth > 4000 Then Return 0
+    Dim v As String = UCase(Trim(ps.ast.nodes(node).value))
+    If v = "SUPER" Or Left(v, 6) = "SUPER." Then Return 1
+    If SemCtoHasSuper(ps, ps.ast.nodes(node).left, depth + 1) Then Return 1
+    If SemCtoHasSuper(ps, ps.ast.nodes(node).right, depth + 1) Then Return 1
+    Dim c As Integer = ps.ast.nodes(node).firstChild
+    Do While c >= 0
+        If SemCtoHasSuper(ps, c, depth + 1) Then Return 1
+        c = ps.ast.nodes(c).nextSibling
+    Loop
+    Return 0
+End Function
+
+' bare RETURN inside the former constructor body becomes RETURN THIS
+Private Sub SemCtoFixReturns(ByRef ps As ParseState, ByVal node As Integer, ByVal depth As Integer)
+    If node < 0 Or depth > 4000 Then Exit Sub
+    If UCase(Trim(ps.ast.nodes(node).kind)) = "RETURN_STMT" AndAlso ps.ast.nodes(node).firstChild = -1 AndAlso Trim(ps.ast.nodes(node).op) = "" Then
+        Dim t As Integer = SemStaticNode(ps, node, "IDENT", "this", "")
+        ASTAddChild ps.ast, node, t
+    End If
+    SemCtoFixReturns ps, ps.ast.nodes(node).left, depth + 1
+    SemCtoFixReturns ps, ps.ast.nodes(node).right, depth + 1
+    Dim c As Integer = ps.ast.nodes(node).firstChild
+    Do While c >= 0
+        SemCtoFixReturns ps, c, depth + 1
+        c = ps.ast.nodes(c).nextSibling
+    Loop
+End Sub
+
+' the CALL node of a statement that is exactly `SUPER(...)`, -1 otherwise
+Private Function SemCtoSuperCallOf(ByRef ps As ParseState, ByVal stmtNode As Integer) As Integer
+    If stmtNode < 0 Then Return -1
+    Dim sk As String = UCase(Trim(ps.ast.nodes(stmtNode).kind))
+    Dim cn As Integer = -1
+    If sk = "EXPR_STMT" Then
+        cn = ps.ast.nodes(stmtNode).left
+        If cn = -1 Then cn = ps.ast.nodes(stmtNode).firstChild
+    ElseIf sk = "CALL_STMT" Then
+        cn = stmtNode
+    End If
+    If cn < 0 Then Return -1
+    Dim ck As String = UCase(Trim(ps.ast.nodes(cn).kind))
+    If ck <> "CALL_EXPR" And ck <> "CALL_STMT" Then Return -1
+    If UCase(Trim(ps.ast.nodes(cn).value)) <> "SUPER" Then Return -1
+    Return cn
+End Function
+
+Private Function SemCtoFirstStmt(ByRef ps As ParseState, ByVal routine As Integer) As Integer
+    Dim c As Integer = ps.ast.nodes(routine).firstChild
+    Do While c >= 0
+        If Right(UCase(Trim(ps.ast.nodes(c).kind)), 5) = "_STMT" Then Return c
+        c = ps.ast.nodes(c).nextSibling
+    Loop
+    Return -1
+End Function
+
+' turn a SUPER(...) call node into SUPER.<method>(...) (same shape as SemBaseCtorMakeDotted)
+Private Sub SemCtoMakeSuperDotted(ByRef ps As ParseState, ByVal callNode As Integer, ByRef methodRaw As String)
+    ps.ast.nodes(callNode).kind = "CALL_EXPR"
+    ps.ast.nodes(callNode).value = "super." & LCase(methodRaw)
+    ps.ast.nodes(callNode).op = "."
+    ps.ast.nodes(callNode).symbolName = "SUPER." & UCase(methodRaw)
+    Dim si As Integer = SemStaticNode(ps, callNode, "IDENT", "super", "")
+    ps.ast.nodes(si).typeName = "TYPE_OBJECT"
+    ps.ast.nodes(si).symbolName = "SUPER"
+    ASTSetLeft ps.ast, callNode, si
+End Sub
+
+' a new statement `SUPER(...)`-shaped call; dotted=1 gives SUPER.<method>()
+Private Function SemCtoNewSuperStmt(ByRef ps As ParseState, ByVal origin As Integer, ByRef methodRaw As String) As Integer
+    Dim cn As Integer = SemStaticNode(ps, origin, "CALL_EXPR", "super", "")
+    If methodRaw <> "" Then SemCtoMakeSuperDotted ps, cn, methodRaw
+    Dim st As Integer = SemStaticNode(ps, origin, "EXPR_STMT", "", "")
+    ASTSetLeft ps.ast, st, cn
+    Return st
+End Function
+
+' link stmt as the first statement of routine (before firstStmt; after PARAM_DECL / RETURN_TYPE / CLASS_ACCESS)
+Private Sub SemCtoInsertFirst(ByRef ps As ParseState, ByVal routine As Integer, ByVal stmt As Integer)
+    Dim fs As Integer = SemCtoFirstStmt(ps, routine)
+    ps.ast.nodes(stmt).parent = routine
+    If fs = -1 Then
+        ps.ast.nodes(stmt).nextSibling = -1
+        ASTAddChild ps.ast, routine, stmt
+        Exit Sub
+    End If
+    If ps.ast.nodes(routine).firstChild = fs Then
+        ps.ast.nodes(stmt).nextSibling = fs
+        ps.ast.nodes(routine).firstChild = stmt
+        Exit Sub
+    End If
+    Dim c As Integer = ps.ast.nodes(routine).firstChild
+    Do While c >= 0 AndAlso ps.ast.nodes(c).nextSibling <> fs
+        c = ps.ast.nodes(c).nextSibling
+    Loop
+    ps.ast.nodes(stmt).nextSibling = fs
+    ps.ast.nodes(c).nextSibling = stmt
+End Sub
+
+Private Function SemCtoArityList(ByRef clsArities As String, ByRef clsU As String) As String
+    Dim key As String = "|" & clsU & "="
+    Dim p0 As Integer = InStr(clsArities, key)
+    If p0 = 0 Then Return ""
+    Dim r As String = Mid(clsArities, p0 + Len(key))
+    Return "," & Left(r, InStr(r, "|") - 1)
+End Function
+
+Private Function SemCtoBaseName(ByRef ps As ParseState, ByVal classNode As Integer) As String
+    Dim b As Integer = ps.ast.nodes(classNode).firstChild
+    Do While b >= 0
+        If UCase(Trim(ps.ast.nodes(b).kind)) = "CLASS_BASE_REF" Then Return UCase(Trim(ps.ast.nodes(b).value))
+        b = ps.ast.nodes(b).nextSibling
+    Loop
+    Return ""
+End Function
+
+' the SUPER handling of one constructor body (or __UXB_CTOR method) whose class derives from baseU.
+' realCtor=1: a real CONSTRUCTOR (keep SUPER() first for the base pass); 0: an overloaded __UXB_CTOR method.
+Private Function SemCtoChainBody(ByRef ps As ParseState, ByVal routine As Integer, ByRef clsU As String, ByRef baseU As String, ByVal baseOverloaded As Integer, ByRef baseAr As String, ByVal realCtor As Integer, ByRef errText As String) As Integer
+    Dim fs As Integer = SemCtoFirstStmt(ps, routine)
+    Dim sc As Integer = SemCtoSuperCallOf(ps, fs)
+    Dim argc As Integer = 0
+    If sc >= 0 Then
+        Dim a As Integer = ps.ast.nodes(sc).firstChild
+        Do While a >= 0
+            argc += 1
+            a = ps.ast.nodes(a).nextSibling
+        Loop
+    End If
+    If baseOverloaded = 0 Then
+        ' only reached for an overloaded class over a single-constructor base
+        If sc < 0 Then Return 1
+        If argc <> 0 Then
+            errText = "semantic: UXB_CTOR_OVERLOAD_SCOPE: class " & clsU & " has several constructors and its base " & baseU & " has one; SUPER(...) with arguments is not supported in that case (the base is built by the implicit SUPER())" & " [line " & LTrim(Str(ps.ast.nodes(sc).lineNo)) & "]"
+            Return 0
+        End If
+        ' SUPER() is already done by the real constructor: drop the statement
+        If ps.ast.nodes(routine).firstChild = fs Then
+            ps.ast.nodes(routine).firstChild = ps.ast.nodes(fs).nextSibling
+        Else
+            Dim pv As Integer = ps.ast.nodes(routine).firstChild
+            Do While pv >= 0 AndAlso ps.ast.nodes(pv).nextSibling <> fs
+                pv = ps.ast.nodes(pv).nextSibling
+            Loop
+            If pv >= 0 Then ps.ast.nodes(pv).nextSibling = ps.ast.nodes(fs).nextSibling
+        End If
+        SemCtoDetach ps, fs   ' whole subtree -> REMOVED_NODE (pool scans must see neither SUPER nor a bare *_EXPR)
+        Return 1
+    End If
+    If sc < 0 Then
+        If InStr(baseAr, ",0,") = 0 Then
+            errText = "semantic: UXB_BASE_CTOR_REQUIRED: a CONSTRUCTOR of " & clsU & " must start with SUPER(...): base class " & baseU & " has no parameterless CONSTRUCTOR [line " & LTrim(Str(ps.ast.nodes(routine).lineNo)) & "]"
+            Return 0
+        End If
+        SemCtoInsertFirst ps, routine, SemCtoNewSuperStmt(ps, routine, "__UXB_CTOR0")
+        If realCtor <> 0 Then SemCtoInsertFirst ps, routine, SemCtoNewSuperStmt(ps, routine, "")
+        Return 1
+    End If
+    If InStr(baseAr, "," & LTrim(Str(argc)) & ",") = 0 Then
+        errText = "semantic: UXB_CTOR_NO_MATCH: SUPER(...) passes " & LTrim(Str(argc)) & " argument(s) but base class " & baseU & " has no CONSTRUCTOR with that many parameters [line " & LTrim(Str(ps.ast.nodes(sc).lineNo)) & "]"
+        Return 0
+    End If
+    If UCase(Trim(ps.ast.nodes(sc).kind)) = "CALL_STMT" Then
+        ' a statement-form SUPER(...) call: the dotted call is an expression, so it needs an EXPR_STMT wrapper
+        Dim wrap As Integer = SemStaticNode(ps, sc, "EXPR_STMT", "", "")
+        If SemCtoReplace(ps, sc, wrap) = 0 Then
+            errText = "semantic: UXB_CTOR_OVERLOAD_SCOPE: SUPER(...) could not be lowered [line " & LTrim(Str(ps.ast.nodes(sc).lineNo)) & "]"
+            Return 0
+        End If
+        ps.ast.nodes(sc).nextSibling = -1
+        ASTSetLeft ps.ast, wrap, sc
+    End If
+    SemCtoMakeSuperDotted ps, sc, "__UXB_CTOR" & LTrim(Str(argc))
+    If realCtor <> 0 Then SemCtoInsertFirst ps, routine, SemCtoNewSuperStmt(ps, routine, "")
+    Return 1
+End Function
+
+' put newNode where oldNode stood (left/right link or child list of its parent)
+Private Function SemCtoReplace(ByRef ps As ParseState, ByVal oldNode As Integer, ByVal newNode As Integer) As Integer
+    Dim p As Integer = ps.ast.nodes(oldNode).parent
+    If p < 0 Then Return 0
+    ps.ast.nodes(newNode).parent = p
+    If ps.ast.nodes(p).left = oldNode Then ps.ast.nodes(p).left = newNode: Return 1
+    If ps.ast.nodes(p).right = oldNode Then ps.ast.nodes(p).right = newNode: Return 1
+    If ps.ast.nodes(p).firstChild = oldNode Then
+        ps.ast.nodes(newNode).nextSibling = ps.ast.nodes(oldNode).nextSibling
+        ps.ast.nodes(p).firstChild = newNode
+        Return 1
+    End If
+    Dim c As Integer = ps.ast.nodes(p).firstChild
+    Do While c >= 0
+        If ps.ast.nodes(c).nextSibling = oldNode Then
+            ps.ast.nodes(newNode).nextSibling = ps.ast.nodes(oldNode).nextSibling
+            ps.ast.nodes(c).nextSibling = newNode
+            Return 1
+        End If
+        c = ps.ast.nodes(c).nextSibling
+    Loop
+    Return 0
+End Function
+
+Private Function SemNormalizeCtorOverloads(ByRef ps As ParseState, ByRef errText As String) As Integer
+    Dim original As Integer = ps.ast.count
+    Dim clsNames As String = "|"
+    Dim clsArities As String = "|"
+    For ci As Integer = 0 To original - 1
+        If UCase(Trim(ps.ast.nodes(ci).kind)) <> "CLASS_STMT" Then Continue For
+        Dim nCtor As Integer = 0
+        Dim c As Integer = ps.ast.nodes(ci).firstChild
+        Do While c >= 0
+            If UCase(Trim(ps.ast.nodes(c).kind)) = "CLASS_CONSTRUCTOR_DECL" Then nCtor += 1
+            c = ps.ast.nodes(c).nextSibling
+        Loop
+        If nCtor < 2 Then Continue For
+        Dim clsRaw As String = Trim(ps.ast.nodes(ci).value)
+        Dim clsU As String = UCase(clsRaw)
+        Dim ar As String = ""
+        c = ps.ast.nodes(ci).firstChild
+        Do While c >= 0
+            Dim nx As Integer = ps.ast.nodes(c).nextSibling
+            If UCase(Trim(ps.ast.nodes(c).kind)) = "CLASS_CONSTRUCTOR_DECL" Then
+                Dim n As Integer = SemCtoArity(ps, c)
+                ar &= LTrim(Str(n)) & ","
+                ps.ast.nodes(c).kind = "CLASS_METHOD_DECL"
+                ps.ast.nodes(c).value = "__UXB_CTOR" & LTrim(Str(n))
+                ' RETURN_TYPE after the last PARAM_DECL
+                Dim rt As Integer = SemStaticNode(ps, c, "RETURN_TYPE", clsRaw, "")
+                ps.ast.nodes(rt).parent = c
+                Dim lastP As Integer = -1
+                Dim pc As Integer = ps.ast.nodes(c).firstChild
+                Do While pc >= 0
+                    If UCase(Trim(ps.ast.nodes(pc).kind)) <> "PARAM_DECL" Then Exit Do
+                    lastP = pc
+                    pc = ps.ast.nodes(pc).nextSibling
+                Loop
+                If lastP < 0 Then
+                    ps.ast.nodes(rt).nextSibling = ps.ast.nodes(c).firstChild
+                    ps.ast.nodes(c).firstChild = rt
+                Else
+                    ps.ast.nodes(rt).nextSibling = ps.ast.nodes(lastP).nextSibling
+                    ps.ast.nodes(lastP).nextSibling = rt
+                End If
+                SemCtoFixReturns ps, c, 0
+                Dim rs As Integer = SemStaticNode(ps, c, "RETURN_STMT", "", "")
+                Dim rv As Integer = SemStaticNode(ps, c, "IDENT", "this", "")
+                ASTAddChild ps.ast, rs, rv
+                ASTAddChild ps.ast, c, rs
+            End If
+            c = nx
+        Loop
+        ' the one real constructor: parameterless, empty
+        Dim ctor As Integer = SemStaticNode(ps, ci, "CLASS_CONSTRUCTOR_DECL", "", "PUBLIC")
+        Dim acc As Integer = SemStaticNode(ps, ci, "CLASS_ACCESS", "PUBLIC", "")
+        ASTAddChild ps.ast, ctor, acc
+        ASTAddChild ps.ast, ci, ctor
+        clsNames &= clsU & "|"
+        clsArities &= clsU & "=" & ar & "|"
+    Next ci
+    If clsNames = "|" Then Return 1
+
+    ' base-constructor chains of overloaded classes and of classes derived from one
+    For ci As Integer = 0 To original - 1
+        If UCase(Trim(ps.ast.nodes(ci).kind)) <> "CLASS_STMT" Then Continue For
+        Dim dU As String = UCase(Trim(ps.ast.nodes(ci).value))
+        Dim bU As String = SemCtoBaseName(ps, ci)
+        If bU = "" Then Continue For
+        Dim selfOv As Integer = IIf(InStr(clsNames, "|" & dU & "|") > 0, 1, 0)
+        Dim baseOv As Integer = IIf(InStr(clsNames, "|" & bU & "|") > 0, 1, 0)
+        If selfOv = 0 And baseOv = 0 Then Continue For
+        Dim bAr As String = SemCtoArityList(clsArities, bU)
+        If selfOv <> 0 Then
+            Dim m As Integer = ps.ast.nodes(ci).firstChild
+            Do While m >= 0
+                If UCase(Trim(ps.ast.nodes(m).kind)) = "CLASS_METHOD_DECL" AndAlso Left(UCase(Trim(ps.ast.nodes(m).value)), 10) = "__UXB_CTOR" Then
+                    If SemCtoChainBody(ps, m, dU, bU, baseOv, bAr, 0, errText) = 0 Then Return 0
+                End If
+                m = ps.ast.nodes(m).nextSibling
+            Loop
+        Else
+            Dim own As Integer = -1
+            Dim m2 As Integer = ps.ast.nodes(ci).firstChild
+            Do While m2 >= 0
+                If UCase(Trim(ps.ast.nodes(m2).kind)) = "CLASS_CONSTRUCTOR_DECL" Then own = m2
+                m2 = ps.ast.nodes(m2).nextSibling
+            Loop
+            If own < 0 Then
+                own = SemStaticNode(ps, ci, "CLASS_CONSTRUCTOR_DECL", "", "PUBLIC")
+                Dim acc2 As Integer = SemStaticNode(ps, ci, "CLASS_ACCESS", "PUBLIC", "")
+                ASTAddChild ps.ast, own, acc2
+                ASTAddChild ps.ast, ci, own
+            End If
+            If SemCtoChainBody(ps, own, dU, bU, 1, bAr, 1, errText) = 0 Then Return 0
+        End If
+    Next ci
+
+    ' NEW K(args) -> NEW K().__UXB_CTOR<n>(args)
+    For ni As Integer = 0 To original - 1
+        If UCase(Trim(ps.ast.nodes(ni).kind)) <> "NEW_EXPR" Then Continue For
+        Dim k As String = UCase(Trim(ps.ast.nodes(ni).value))
+        If InStr(clsNames, "|" & k & "|") = 0 Then Continue For
+        Dim n As Integer = SemCtoArity(ps, ni)
+        Dim argc As Integer = 0
+        Dim a As Integer = ps.ast.nodes(ni).firstChild
+        Do While a >= 0
+            argc += 1
+            a = ps.ast.nodes(a).nextSibling
+        Loop
+        Dim key As String = "|" & k & "="
+        Dim p0 As Integer = InStr(clsArities, key)
+        Dim arList As String = Mid(clsArities, p0 + Len(key))
+        arList = "," & Left(arList, InStr(arList, "|") - 1)
+        If InStr(arList, "," & LTrim(Str(argc)) & ",") = 0 Then
+            errText = "semantic: UXB_CTOR_NO_MATCH: class " & k & " has no CONSTRUCTOR with " & LTrim(Str(argc)) & " parameters [line " & LTrim(Str(ps.ast.nodes(ni).lineNo)) & "]"
+            Return 0
+        End If
+        Dim callN As Integer = SemStaticNode(ps, ni, "CALL_EXPR", LCase(Trim(ps.ast.nodes(ni).value)) & ".__uxb_ctor" & LTrim(Str(argc)), ".")
+        If SemCtoReplace(ps, ni, callN) = 0 Then
+            errText = "semantic: UXB_CTOR_OVERLOAD_SCOPE: NEW " & k & "(...) in this position cannot be lowered [line " & LTrim(Str(ps.ast.nodes(ni).lineNo)) & "]"
+            Return 0
+        End If
+        ps.ast.nodes(callN).firstChild = ps.ast.nodes(ni).firstChild
+        Dim m As Integer = ps.ast.nodes(callN).firstChild
+        Do While m >= 0
+            ps.ast.nodes(m).parent = callN
+            m = ps.ast.nodes(m).nextSibling
+        Loop
+        ps.ast.nodes(ni).firstChild = -1
+        ps.ast.nodes(ni).nextSibling = -1
+        ps.ast.nodes(ni).parent = callN
+        ps.ast.nodes(callN).left = ni
+    Next ni
+    gUxbAstEpoch += 1
+    Return 1
+End Function
+
+#endif

@@ -1,0 +1,58 @@
+'
+' ADIM42 recursion function return type fix
+'
+' Dosya: src/type_binding/type_infer_expr.fbs
+'
+' Sorun:
+'   CALL_EXPR builtin değilse TYPE_OBJECT dönüyor.
+'   Recursive FACT(N-1) gibi çağrılarda numeric operands required oluşuyor.
+'
+' CALL_EXPR case şu mantığa genişletilecek:
+
+Case "CALL_EXPR"
+    If UXBStep3BuiltinReturnType(v, typeOut) <> 0 Then errText = "": Return 1
+
+    Dim scopeCall42 As Integer
+    scopeCall42 = UXBStep3InferScopeForNode(ps, nodeIdx)
+
+    Dim fnType42 As String
+    Dim fnErr42 As String
+    If UXBStep3ResolveSymbol(v, "FUNCTION", scopeCall42, fnType42, fnErr42) <> 0 Then
+        typeOut = UXBStep3TypeCanonical(fnType42)
+        If Trim(typeOut) = "" Or typeOut = TYPE_OBJECT Then typeOut = TYPE_I32
+        errText = ""
+        Return 1
+    End If
+
+    If UXBStep3ResolveSymbol(v, "SUB", scopeCall42, fnType42, fnErr42) <> 0 Then
+        typeOut = TYPE_VOID
+        errText = ""
+        Return 1
+    End If
+
+    ' Son çare: AST içindeki FUNCTION_DECL/FUNCTION_STMT return type taraması.
+    Dim i42 As Integer
+    For i42 = 0 To ps.ast.count - 1
+        Dim k42 As String
+        k42 = UCase(Trim(ps.ast.nodes(i42).kind))
+        If (k42 = "FUNCTION_DECL" Or k42 = "FUNCTION_STMT" Or k42 = "FUNCTION") And UCase(Trim(ps.ast.nodes(i42).value)) = UCase(Trim(v)) Then
+            If Trim(ps.ast.nodes(i42).typeName) <> "" Then
+                typeOut = UXBStep3TypeCanonical(ps.ast.nodes(i42).typeName)
+                errText = ""
+                Return 1
+            End If
+            Dim ch42 As Integer
+            ch42 = ps.ast.nodes(i42).firstChild
+            Do While ch42 <> -1
+                If UCase(Trim(ps.ast.nodes(ch42).kind)) = "RETURN_TYPE" Or UCase(Trim(ps.ast.nodes(ch42).kind)) = "TYPE_REF" Then
+                    typeOut = UXBStep3TypeCanonical(ps.ast.nodes(ch42).value)
+                    If Trim(typeOut) = "" Then typeOut = TYPE_I32
+                    errText = ""
+                    Return 1
+                End If
+                ch42 = ps.ast.nodes(ch42).nextSibling
+            Loop
+        End If
+    Next i42
+
+    typeOut = TYPE_OBJECT: errText = "": Return 1

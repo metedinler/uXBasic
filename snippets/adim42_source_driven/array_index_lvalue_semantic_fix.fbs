@@ -1,0 +1,63 @@
+'
+' ADIM42 array-index lvalue semantic fix
+'
+' Dosyalar:
+' - src/type_binding/type_check_assign.fbs
+' - src/semantic/semantic_step3_gate.fbs
+'
+' Sorun:
+'   A(i)=... parserda CALL_EXPR olarak görünebiliyor ve "left side is not writable: CALL_EXPR" hatası veriyor.
+'
+' Kural:
+'   Genel CALL_EXPR writable değildir.
+'   Sadece callee sembolü ARRAY/VAR olan ve argCount>=1 olan CALL_EXPR writable kabul edilir.
+'
+' type_check_assign.fbs içine yeni context-aware fonksiyon ekle:
+
+Function UXBStep3CheckAssignableNode(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef errText As String) As Integer
+    If nodeIdx < 0 Or nodeIdx >= ps.ast.count Then
+        errText = "assign: bad lvalue"
+        Return 0
+    End If
+
+    Dim k As String
+    k = UCase(Trim(ps.ast.nodes(nodeIdx).kind))
+
+    Select Case k
+    Case "IDENT", "IDENTIFIER", "FIELD_EXPR", "MEMBER_EXPR", "INDEX_EXPR"
+        errText = ""
+        Return 1
+
+    Case "CALL_EXPR"
+        Dim callee As String
+        callee = Trim(ps.ast.nodes(nodeIdx).value)
+        If callee = "" Then
+            errText = "assign: CALL_EXPR without callee is not writable"
+            Return 0
+        End If
+        If ps.ast.nodes(nodeIdx).firstChild = -1 Then
+            errText = "assign: CALL_EXPR without index is not writable"
+            Return 0
+        End If
+
+        Dim t As String, e As String
+        If UXBStep3ResolveSymbol(callee, "", UXBStep3InferScopeForNode(ps, nodeIdx), t, e) <> 0 Then
+            Dim ct As String
+            ct = UCase(Trim(UXBStep3TypeCanonical(t)))
+            If ct = TYPE_ARRAY Or ct = "ARRAY" Or InStr(ct, "ARRAY") > 0 Then
+                errText = ""
+                Return 1
+            End If
+        End If
+
+        errText = "assign: CALL_EXPR is not writable unless it is array indexing: " & callee
+        Return 0
+    End Select
+
+    errText = "assign: left side is not writable: " & k
+    Return 0
+End Function
+
+' semantic_step3_gate.fbs içinde assignment kontrolünde nodeKind-only fonksiyon yerine:
+'   UXBStep3CheckAssignableNode(ps, lhsNodeIdx, errText)
+' çağır.

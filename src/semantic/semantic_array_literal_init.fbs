@@ -1,0 +1,161 @@
+#ifndef UXB_SEMANTIC_ARRAY_LITERAL_INIT_FBS
+#define UXB_SEMANTIC_ARRAY_LITERAL_INIT_FBS
+
+' S-551 (L1, L4, L5, L13): dizi bildiriminde seri baslangic degeri.
+'   DIM a(2) AS I32 = {1, 2, 3}                  -> DIM a(2) AS I32 : a(0) = 1 : a(1) = 2 : a(2) = 3
+'   DIM m(1, 2) AS I32 = {{1, 2, 3}, {4, 5, 6}}  -> her ic kume bir satir (son indis en hizli)
+' Uc ayrac da ({ }, [ ], ( )) hedef dizi oldugu icin seridir (L1). Ogeler ifadedir ve sirayla atanir (L3);
+' her oge dizinin ogesine mevcut atama kurallariyla atanir (L5: tip denetimi atamanin kendisinde).
+' Oge sayisi bildirilen sayiya esit olmalidir: UXB_LITERAL_COUNT_MISMATCH (L4). Sinirlar sabit olmalidir
+' (sayi ya da CONST); skaler baslangic degeri S-568/L13 ile acik ret olarak kalir.
+' Ayni indirgeme motorlardan once yapildigi icin dort motor ayni sonucu verir.
+
+Private Function SemAliIsSeries(ByRef ps As ParseState, ByVal n As Integer) As Integer
+    If n < 0 Then Return 0
+    If UCase(Trim(ps.ast.nodes(n).kind)) <> "CALL_EXPR" Then Return 0
+    Select Case UCase(Trim(ps.ast.nodes(n).value))
+    Case "SET_LITERAL", "LIST_LITERAL", "TUPLE_LITERAL"
+        Return 1
+    Case "DICT_LITERAL"
+        Return IIf(ps.ast.nodes(n).firstChild < 0, 1, 0)   ' bos {} : sifir ogeli seri
+    End Select
+    Return 0
+End Function
+
+Private Function SemAliConstInt(ByRef ps As ParseState, ByVal n As Integer, ByRef valueOut As Integer) As Integer
+    If n < 0 Then Return 0
+    Dim k As String = UCase(Trim(ps.ast.nodes(n).kind))
+    If k = "NUMBER" Then
+        valueOut = CInt(Val(ps.ast.nodes(n).value))
+        Return 1
+    End If
+    If (k = "UNARY" Or k = "UNARY_EXPR") AndAlso Trim(ps.ast.nodes(n).op) = "-" Then
+        Dim inner As Integer = ps.ast.nodes(n).left
+        If inner < 0 Then inner = ps.ast.nodes(n).firstChild
+        If SemAliConstInt(ps, inner, valueOut) = 0 Then Return 0
+        valueOut = -valueOut
+        Return 1
+    End If
+    If k = "IDENT" Or k = "IDENTIFIER" Then
+        Dim nameU As String = UCase(Trim(ps.ast.nodes(n).value))
+        For i As Integer = 0 To ps.ast.count - 1
+            If UCase(Trim(ps.ast.nodes(i).kind)) <> "CONST_DECL" Then Continue For
+            If UCase(Trim(ps.ast.nodes(i).value)) <> nameU Then Continue For
+            Dim c As Integer = ps.ast.nodes(i).left
+            If c >= 0 AndAlso SemAliConstInt(ps, c, valueOut) <> 0 Then Return 1
+            c = ps.ast.nodes(i).firstChild
+            Do While c >= 0
+                If UCase(Trim(ps.ast.nodes(c).kind)) = "INIT_EXPR" Then
+                    Dim e As Integer = ps.ast.nodes(c).left
+                    If e < 0 Then e = ps.ast.nodes(c).firstChild
+                    If SemAliConstInt(ps, e, valueOut) <> 0 Then Return 1
+                ElseIf SemAliConstInt(ps, c, valueOut) <> 0 Then
+                    Return 1
+                End If
+                c = ps.ast.nodes(c).nextSibling
+            Loop
+            Return 0
+        Next i
+    End If
+    Return 0
+End Function
+
+' Seriyi satir sirasiyla dolasir; her yaprak oge icin `ad(i0, i1, ...) = oge` uretir.
+Private Function SemAliEmit(ByRef ps As ParseState, ByVal series As Integer, ByVal depth As Integer, ByVal dimCount As Integer, lowers() As Integer, extents() As Integer, idx() As Integer, ByRef nameText As String, ByVal origin As Integer, ByRef anchor As Integer, ByRef errText As String) As Integer
+    Dim items(0 To 4095) As Integer, cnt As Integer = 0
+    Dim c As Integer = ps.ast.nodes(series).firstChild
+    Do While c >= 0
+        If cnt > 4095 Then errText = "semantic: UXB_LITERAL_COUNT_MISMATCH: array " & nameText & " initializer is too long [line " & LTrim(Str(ps.ast.nodes(origin).lineNo)) & "]": Return 0
+        items(cnt) = c: cnt += 1
+        c = ps.ast.nodes(c).nextSibling
+    Loop
+    If cnt <> extents(depth) Then
+        errText = "semantic: UXB_LITERAL_COUNT_MISMATCH: array " & nameText & " dimension " & LTrim(Str(depth + 1)) & " declares " & LTrim(Str(extents(depth))) & " elements but its initializer has " & LTrim(Str(cnt)) & " [line " & LTrim(Str(ps.ast.nodes(origin).lineNo)) & "]"
+        Return 0
+    End If
+    For k As Integer = 0 To cnt - 1
+        idx(depth) = lowers(depth) + k
+        Dim it As Integer = items(k)
+        If depth < dimCount - 1 Then
+            If SemAliIsSeries(ps, it) = 0 Then
+                errText = "semantic: UXB_LITERAL_COUNT_MISMATCH: array " & nameText & " has " & LTrim(Str(dimCount)) & " dimensions; row " & LTrim(Str(k + 1)) & " of dimension " & LTrim(Str(depth + 1)) & " must be a nested { } series [line " & LTrim(Str(ps.ast.nodes(origin).lineNo)) & "]"
+                Return 0
+            End If
+            If SemAliEmit(ps, it, depth + 1, dimCount, lowers(), extents(), idx(), nameText, origin, anchor, errText) = 0 Then Return 0
+        Else
+            If UCase(Trim(ps.ast.nodes(it).kind)) = "CALL_EXPR" AndAlso UCase(Trim(ps.ast.nodes(it).value)) = "DICT_LITERAL" AndAlso ps.ast.nodes(it).firstChild >= 0 Then
+                errText = "semantic: UXB_LITERAL_ELEMENT_TYPE: array " & nameText & " element " & LTrim(Str(k + 1)) & " is a DICT literal; an array element takes a single value [line " & LTrim(Str(ps.ast.nodes(origin).lineNo)) & "]"
+                Return 0
+            End If
+            ps.ast.nodes(it).nextSibling = -1
+            Dim lhs As Integer = SemFfcNew(ps, origin, "CALL_EXPR", nameText)
+            For d As Integer = 0 To dimCount - 1
+                ASTAddChild ps.ast, lhs, SemFfcNew(ps, origin, "NUMBER", LTrim(Str(idx(d))))
+            Next d
+            Dim a As Integer = SemFfcAssign(ps, origin, lhs, it)
+            SemFfcInsertAfter ps, anchor, a
+            anchor = a
+        End If
+    Next k
+    Return 1
+End Function
+
+Private Function SemNormalizeArrayLiteralInits(ByRef ps As ParseState, ByRef errText As String) As Integer
+    Dim original As Integer = ps.ast.count
+    Dim lastStmt As Integer = -1, lastAnchor As Integer = -1
+    For i As Integer = 0 To original - 1
+        If UCase(Trim(ps.ast.nodes(i).kind)) <> "DIM_DECL" Then Continue For
+        Dim stmt As Integer = ps.ast.nodes(i).parent
+        If stmt < 0 OrElse UCase(Trim(ps.ast.nodes(stmt).kind)) <> "DIM_STMT" Then Continue For
+        If ps.ast.nodes(stmt).parent < 0 Then Continue For
+        Dim boundsNode As Integer = -1, initNode As Integer = -1, prevInit As Integer = -1, prev As Integer = -1
+        Dim c As Integer = ps.ast.nodes(i).firstChild
+        Do While c >= 0
+            Select Case UCase(Trim(ps.ast.nodes(c).kind))
+            Case "DIM_BOUNDS": boundsNode = c
+            Case "INIT_EXPR": initNode = c: prevInit = prev
+            End Select
+            prev = c
+            c = ps.ast.nodes(c).nextSibling
+        Loop
+        If boundsNode < 0 Or initNode < 0 Then Continue For
+        Dim series As Integer = ps.ast.nodes(initNode).left
+        If series < 0 Then series = ps.ast.nodes(initNode).firstChild
+        If SemAliIsSeries(ps, series) = 0 Then Continue For   ' skaler: S-568 acik ret kapisi karar verir
+        Dim nameText As String = Trim(ps.ast.nodes(i).value)
+        Dim lowers(0 To 15) As Integer, extents(0 To 15) As Integer, idx(0 To 15) As Integer, dimCount As Integer = 0
+        Dim b As Integer = ps.ast.nodes(boundsNode).firstChild
+        Do While b >= 0
+            If dimCount >= 16 Then errText = "semantic: UXB_LITERAL_COUNT_MISMATCH: array " & nameText & " has too many dimensions for an initializer": Return 0
+            Dim lo As Integer = 0, hi As Integer = 0, okB As Integer
+            If UCase(Trim(ps.ast.nodes(b).kind)) = "RANGE_EXPR" Then
+                okB = SemAliConstInt(ps, ps.ast.nodes(b).left, lo) And SemAliConstInt(ps, ps.ast.nodes(b).right, hi)
+            Else
+                okB = SemAliConstInt(ps, b, hi)
+            End If
+            If okB = 0 Or hi < lo Then
+                errText = "semantic: UXB_LITERAL_COUNT_MISMATCH: array " & nameText & " needs constant bounds (a number or CONST) to take a { } initializer [line " & LTrim(Str(ps.ast.nodes(i).lineNo)) & "]"
+                Return 0
+            End If
+            lowers(dimCount) = lo: extents(dimCount) = hi - lo + 1
+            dimCount += 1
+            b = ps.ast.nodes(b).nextSibling
+        Loop
+        If dimCount = 0 Then Continue For
+        ' INIT_EXPR bildirimden ayrilir; atamalar DIM deyiminin hemen arkasina, sirayla.
+        If prevInit < 0 Then
+            ps.ast.nodes(i).firstChild = ps.ast.nodes(initNode).nextSibling
+        Else
+            ps.ast.nodes(prevInit).nextSibling = ps.ast.nodes(initNode).nextSibling
+        End If
+        ps.ast.nodes(initNode).nextSibling = -1
+        Dim anchor As Integer = stmt
+        ' ayni DIM deyimindeki onceki bildirimlerin atamalari zaten eklendiyse onlarin arkasina (kaynak sirasi)
+        If stmt = lastStmt Then anchor = lastAnchor
+        If SemAliEmit(ps, series, 0, dimCount, lowers(), extents(), idx(), nameText, i, anchor, errText) = 0 Then Return 0
+        lastStmt = stmt: lastAnchor = anchor
+    Next i
+    Return 1
+End Function
+
+#endif

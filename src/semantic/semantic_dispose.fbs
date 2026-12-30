@@ -1,0 +1,98 @@
+#ifndef UXB_SEMANTIC_DISPOSE_FBS
+#define UXB_SEMANTIC_DISPOSE_FBS
+
+' S-811: DISPOSE(nesne)
+'   * deyim `DISPOSE(x)` -> DELETE_STMT x (yikici hemen calisir, x NONE olur, ikinci DISPOSE etkisiz, sonraki erisim
+'     dort motorda ortak "null object reference" hatasi -- mevcut birakma sozlesmesi)
+'   * sinif METHOD DISPOSE() tanimliyorsa yikicinin ilk deyimi THIS.DISPOSE() olur (yikici yoksa olusturulur):
+'     yontem tam bir kez calisir.
+
+Private Function SemDspCallOf(ByRef ps As ParseState, ByVal stmtNode As Integer) As Integer
+    If stmtNode < 0 Then Return -1
+    Dim sk As String = UCase(Trim(ps.ast.nodes(stmtNode).kind))
+    Dim cn As Integer = -1
+    If sk = "EXPR_STMT" Then
+        cn = ps.ast.nodes(stmtNode).left
+        If cn = -1 Then cn = ps.ast.nodes(stmtNode).firstChild
+    ElseIf sk = "CALL_STMT" Then
+        cn = stmtNode
+    End If
+    If cn < 0 Then Return -1
+    Dim ck As String = UCase(Trim(ps.ast.nodes(cn).kind))
+    If ck <> "CALL_EXPR" And ck <> "CALL_STMT" Then Return -1
+    If UCase(Trim(ps.ast.nodes(cn).value)) <> "DISPOSE" Then Return -1
+    Return cn
+End Function
+
+Private Function SemNormalizeDispose(ByRef ps As ParseState, ByRef errText As String) As Integer
+    Dim original As Integer = ps.ast.count
+    Dim changed As Integer = 0
+    ' 1) classes with METHOD DISPOSE(): the destructor calls it first
+    For ci As Integer = 0 To original - 1
+        If UCase(Trim(ps.ast.nodes(ci).kind)) <> "CLASS_STMT" Then Continue For
+        Dim hasM As Integer = 0, dtor As Integer = -1
+        Dim c As Integer = ps.ast.nodes(ci).firstChild
+        Do While c >= 0
+            Dim k As String = UCase(Trim(ps.ast.nodes(c).kind))
+            If k = "CLASS_METHOD_DECL" AndAlso UCase(Trim(ps.ast.nodes(c).value)) = "DISPOSE" Then
+                If SemCtoArity(ps, c) <> 0 Then
+                    errText = "semantic: UXB_DISPOSE_SIGNATURE: METHOD DISPOSE of class " & UCase(Trim(ps.ast.nodes(ci).value)) & " must take no parameters [line " & LTrim(Str(ps.ast.nodes(c).lineNo)) & "]"
+                    Return 0
+                End If
+                hasM = 1
+            End If
+            If k = "CLASS_DESTRUCTOR_DECL" Then dtor = c
+            c = ps.ast.nodes(c).nextSibling
+        Loop
+        If hasM = 0 Then Continue For
+        If dtor < 0 Then
+            dtor = SemStaticNode(ps, ci, "CLASS_DESTRUCTOR_DECL", "", "PUBLIC")
+            Dim acc As Integer = SemStaticNode(ps, ci, "CLASS_ACCESS", "PUBLIC", "")
+            ASTAddChild ps.ast, dtor, acc
+            ASTAddChild ps.ast, ci, dtor
+        End If
+        Dim cl As Integer = SemStaticNode(ps, dtor, "CALL_EXPR", "this.dispose", ".")
+        Dim ti As Integer = SemStaticNode(ps, dtor, "IDENT", "this", "")
+        ASTSetLeft ps.ast, cl, ti
+        Dim st As Integer = SemStaticNode(ps, dtor, "EXPR_STMT", "", "")
+        ASTSetLeft ps.ast, st, cl
+        SemCtoInsertFirst ps, dtor, st
+        changed = 1
+    Next ci
+    ' 2) DISPOSE(x) statements -> DELETE_STMT x
+    For si As Integer = 0 To original - 1
+        Dim cn As Integer = SemDspCallOf(ps, si)
+        If cn < 0 Then Continue For
+        If ps.ast.nodes(si).parent < 0 Then Continue For
+        Dim argc As Integer = 0
+        Dim a As Integer = ps.ast.nodes(cn).firstChild
+        Dim arg As Integer = a
+        Do While a >= 0
+            argc += 1
+            a = ps.ast.nodes(a).nextSibling
+        Loop
+        If argc <> 1 Then
+            errText = "semantic: UXB_DISPOSE_ARGS: DISPOSE needs exactly one object variable, got " & LTrim(Str(argc)) & " argument(s) [line " & LTrim(Str(ps.ast.nodes(cn).lineNo)) & "]"
+            Return 0
+        End If
+        Dim ak As String = UCase(Trim(ps.ast.nodes(arg).kind))
+        If ak <> "IDENT" And ak <> "IDENTIFIER" And ak <> "FIELD_EXPR" Then
+            errText = "semantic: UXB_DISPOSE_ARGS: DISPOSE needs an object variable or field, not an expression [line " & LTrim(Str(ps.ast.nodes(cn).lineNo)) & "]"
+            Return 0
+        End If
+        Dim relStmt As Integer = SemStaticNode(ps, si, "DELETE_STMT", "", "")
+        If SemCtoReplace(ps, si, relStmt) = 0 Then
+            errText = "semantic: UXB_DISPOSE_ARGS: DISPOSE(...) in this position cannot be lowered [line " & LTrim(Str(ps.ast.nodes(cn).lineNo)) & "]"
+            Return 0
+        End If
+        ps.ast.nodes(cn).firstChild = -1
+        ps.ast.nodes(arg).nextSibling = -1
+        ASTAddChild ps.ast, relStmt, arg
+        SemCtoDetach ps, si
+        changed = 1
+    Next si
+    If changed <> 0 Then gUxbAstEpoch += 1
+    Return 1
+End Function
+
+#endif

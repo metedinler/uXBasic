@@ -142,11 +142,17 @@ Sub UXBDiagnosticEmitTerminalList45(ByRef list As UXBDiagnosticList)
 End Sub
 
 Function UXBDiagnosticPushBilingual(ByRef list As UXBDiagnosticList, ByRef codeText As String, ByVal sev As Integer, ByRef layerText As String, ByRef phaseText As String, ByRef msgEn As String, ByRef msgTr As String, ByRef sourceLoc As SourceLocation, ByRef relatedSurfaceText As String = "", ByRef hintEn As String = "", ByRef hintTr As String = "") As Integer
+    ' S-501/D30: every coded diagnostic is normalized at insertion, so JSON,
+    ' terminal and VS Code consumers receive the catalog's UTF-8 message_tr,
+    ' not the ASCII/English producer fallback.
+    Dim normalizedEn As String = msgEn
+    Dim normalizedTr As String = msgTr
+    UXBErrorNormalizeDiagnostic45 codeText, normalizedEn, normalizedTr
     For existing As Integer = 0 To list.count - 1
         With list.items(existing)
             If .code = Trim(codeText) And .severity = sev And .layer = Trim(layerText) And .phase = Trim(phaseText) And _
                .sourceFile = sourceLoc.filePath And .lineNo = sourceLoc.lineNo And .colNo = sourceLoc.colNo And .length = sourceLoc.length And _
-               .messageEn = msgEn And .messageTr = msgTr And .relatedSurface = relatedSurfaceText And .hintEn = hintEn And .hintTr = hintTr Then
+               .messageEn = normalizedEn And .messageTr = normalizedTr And .relatedSurface = relatedSurfaceText And .hintEn = hintEn And .hintTr = hintTr Then
                 .occurrences += 1
                 Return existing
             End If
@@ -168,8 +174,8 @@ Function UXBDiagnosticPushBilingual(ByRef list As UXBDiagnosticList, ByRef codeT
         .severity = sev
         .layer = Trim(layerText)
         .phase = Trim(phaseText)
-        .messageTr = msgTr
-        .messageEn = msgEn
+        .messageTr = normalizedTr
+        .messageEn = normalizedEn
         .sourceFile = sourceLoc.filePath
         .lineNo = sourceLoc.lineNo
         .colNo = sourceLoc.colNo

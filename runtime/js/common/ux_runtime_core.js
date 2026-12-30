@@ -23,6 +23,10 @@
     cursor: { row: 1, col: 1 },
     colorState: [],
     seed: 1,
+    rng0: 0n,
+    rng1: 0n,
+    rng2: 0n,
+    rng3: 0n,
     canvas: null,
     ctx: null,
     sink: null,
@@ -33,6 +37,39 @@
     error.code = String(code);
     throw error;
   };
+
+  // S-341/S-163: the product engines share xoshiro256** seeded by SplitMix64.
+  // Keep the arithmetic in BigInt so JS does not silently reduce the state to
+  // the 32-bit LCG that was previously used only by this backend.
+  const RNG_MASK = 0xffffffffffffffffn;
+  const rngRotl = (value, shift) => ((value << BigInt(shift)) | (value >> BigInt(64 - shift))) & RNG_MASK;
+  const rngSplitMix = (value) => {
+    let x = (value + 0x9e3779b97f4a7c15n) & RNG_MASK;
+    let z = x;
+    z = ((z ^ (z >> 30n)) * 0xbf58476d1ce4e5b9n) & RNG_MASK;
+    z = ((z ^ (z >> 27n)) * 0x94d049bb133111ebn) & RNG_MASK;
+    return [((z ^ (z >> 31n)) & RNG_MASK), x];
+  };
+  const rngSeed = (seed) => {
+    let x;
+    try { x = BigInt(seed ?? 1); } catch (_) { x = 1n; }
+    let q = rngSplitMix(x); state.rng0 = q[0]; q = rngSplitMix(q[1]); state.rng1 = q[0];
+    q = rngSplitMix(q[1]); state.rng2 = q[0]; q = rngSplitMix(q[1]); state.rng3 = q[0];
+    state.seed = Number(x & 0xffffffffn) >>> 0;
+    return state.seed;
+  };
+  const rngNext = () => {
+    const result = rngRotl((state.rng1 * 5n) & RNG_MASK, 7) * 9n & RNG_MASK;
+    const t = (state.rng1 << 17n) & RNG_MASK;
+    state.rng2 = (state.rng2 ^ state.rng0) & RNG_MASK;
+    state.rng3 = (state.rng3 ^ state.rng1) & RNG_MASK;
+    state.rng1 = (state.rng1 ^ state.rng2) & RNG_MASK;
+    state.rng0 = (state.rng0 ^ state.rng3) & RNG_MASK;
+    state.rng2 = (state.rng2 ^ t) & RNG_MASK;
+    state.rng3 = rngRotl(state.rng3, 45);
+    return Number(result >> 11n) / 9007199254740992;
+  };
+  rngSeed(0x5eed0000c0ffee01n);
 
   // S-142b: the language's floating-point text rule, parameterized by the
   // declared precision. F64 uses 16 significant digits; F32 uses 7 after
@@ -287,6 +324,10 @@
     if (value.ballMidCoeff !== undefined) {
       return decimalText(value.ballMidCoeff, value.ballMidScale) + " +/- " + decimalText(value.ballRadCoeff, value.ballRadScale);
     }
+    if (value.ballMidMantissa !== undefined) {
+      return extBigBinaryText({ binMantissa: value.ballMidMantissa, binExponent: value.ballMidExponent }) + " +/- " +
+        extBigBinaryText({ binMantissa: value.ballRadMantissa, binExponent: value.ballRadExponent });
+    }
     let coeff = value.coeff, scale = value.scale | 0;
     if (coeff === 0n) return "0";
     const neg = coeff < 0n; if (neg) coeff = -coeff;
@@ -329,7 +370,13 @@
     let coeff = sign * BigInt(digits);
     let normalizedScale = scale;
     while (coeff !== 0n && normalizedScale > 0 && coeff % 10n === 0n) { coeff /= 10n; normalizedScale--; }
-    if (requestedKind === "BALL") return { __uxbExtBig: true, kind: requestedKind, ballMidCoeff: coeff, ballMidScale: normalizedScale, ballRadCoeff: 0n, ballRadScale: 0 };
+    if (requestedKind === "BALL") {
+      const mid = extBigBinaryFromDecimal((sign < 0n ? "-" : "") + digits + (normalizedScale > 0 ? "." + "0".repeat(Math.max(0, normalizedScale - digits.length)) : ""));
+      const sourceMid = extBigBinaryFromDecimal((sign < 0n ? "-" : "") + (dot < 0 ? source : source));
+      return { __uxbExtBig: true, kind: requestedKind,
+        ballMidMantissa: sourceMid.mantissa, ballMidExponent: sourceMid.exponent,
+        ballRadMantissa: 0n, ballRadExponent: 0 };
+    }
     return { __uxbExtBig: true, kind: String(kind).toUpperCase(), coeff, scale: normalizedScale };
   };
   const extBigAlign = (a, b) => {
@@ -379,6 +426,44 @@
         mid = norm(-a.ballMidCoeff, a.ballMidScale); rad = radA;
       } else return fail("UXB_BIG_OP_UNSUPPORTED", `external-number operation unsupported: ${name}`);
       return { __uxbExtBig: true, kind: "BALL", ballMidCoeff: mid.coeff, ballMidScale: mid.scale, ballRadCoeff: rad.coeff, ballRadScale: rad.scale };
+    }
+    if (a.ballMidMantissa !== undefined && b.ballMidMantissa !== undefined) {
+      const midA = extBigBinaryValue("BIGF", a.ballMidMantissa, a.ballMidExponent);
+      const midB = extBigBinaryValue("BIGF", b.ballMidMantissa, b.ballMidExponent);
+      const radA = extBigBinaryValue("BIGF", a.ballRadMantissa, a.ballRadExponent);
+      const radB = extBigBinaryValue("BIGF", b.ballRadMantissa, b.ballRadExponent);
+      const cmp = (x, y) => {
+        const negative = v => v < 0n;
+        if (negative(x.binMantissa) !== negative(y.binMantissa)) return negative(x.binMantissa) ? -1 : 1;
+        const e = Math.min(x.binExponent, y.binExponent);
+        const xm = x.binMantissa << BigInt(x.binExponent - e), ym = y.binMantissa << BigInt(y.binExponent - e);
+        return xm < ym ? -1 : xm > ym ? 1 : 0;
+      };
+      const add = (x, y) => { const e = Math.min(x.binExponent, y.binExponent); return extBigBinaryValue("BIGF", (x.binMantissa << BigInt(x.binExponent - e)) + (y.binMantissa << BigInt(y.binExponent - e)), e); };
+      const sub = (x, y) => add(x, extBigBinaryValue("BIGF", -y.binMantissa, y.binExponent));
+      const mul = (x, y) => extBigBinaryValue("BIGF", x.binMantissa * y.binMantissa, x.binExponent + y.binExponent);
+      const abs = x => extBigBinaryValue("BIGF", x.binMantissa < 0n ? -x.binMantissa : x.binMantissa, x.binExponent);
+      if (["EQ", "NE", "LT", "LE", "GT", "GE"].includes(name)) {
+        const c = cmp(midA, midB);
+        if (name === "EQ") return c === 0 ? -1 : 0;
+        if (name === "NE") return c !== 0 ? -1 : 0;
+        if (name === "LT") return c < 0 ? -1 : 0;
+        if (name === "LE") return c <= 0 ? -1 : 0;
+        if (name === "GT") return c > 0 ? -1 : 0;
+        return c >= 0 ? -1 : 0;
+      }
+      let mid, rad;
+      if (name === "ADD" || name === "SUB") { mid = name === "ADD" ? add(midA, midB) : sub(midA, midB); rad = add(radA, radB); }
+      else if (name === "MUL") {
+        mid = mul(midA, midB);
+        rad = add(add(mul(abs(midA), radB), mul(abs(midB), radA)), mul(radA, radB));
+      } else if (name === "DIV") {
+        if (midB.binMantissa === 0n) return fail("UXB_BIG_OP_FAILED", "BALL operation failed: /");
+        mid = extBigBinaryValue("BIGF", (midA.binMantissa << 264n) / midB.binMantissa, midA.binExponent - midB.binExponent - 264);
+        rad = add(radA, radB);
+      } else if (name === "NEG") { mid = extBigBinaryValue("BIGF", -midA.binMantissa, midA.binExponent); rad = radA; }
+      else return fail("UXB_BIG_OP_UNSUPPORTED", `external-number operation unsupported: ${name}`);
+      return { __uxbExtBig: true, kind: "BALL", ballMidMantissa: mid.binMantissa, ballMidExponent: mid.binExponent, ballRadMantissa: rad.binMantissa, ballRadExponent: rad.binExponent };
     }
     if (a.binMantissa !== undefined && b.binMantissa !== undefined) {
       const am = a.binMantissa, bm = b.binMantissa;
@@ -637,15 +722,13 @@ const shiftBig = (v, n, kind, uns) => {
 
   uxb.random = {
     seed(value = Date.now()) {
-      state.seed = (Number(value) || 1) >>> 0;
-      return state.seed;
+      return rngSeed(value);
     },
     u32() {
-      state.seed = (Math.imul(1664525, state.seed) + 1013904223) >>> 0;
-      return state.seed;
+      return Math.floor(rngNext() * 4294967296) >>> 0;
     },
     next() {
-      return uxb.random.u32() / 4294967296;
+      return rngNext();
     },
   };
 
@@ -1864,6 +1947,86 @@ const shiftBig = (v, n, kind, uns) => {
     },
   };
 
+  // S-341/S-146: the JS backend uses the same MIR lock protocol for explicit
+  // LOCK blocks and compiler-generated STATIC initialization guards.  A
+  // function invocation supplies its own owner token, so nested locks in one
+  // invocation are re-entrant while a different async task waits in FIFO
+  // order.  Lock keys are the canonical ordered id list produced by MIR.
+  const lockRecords = new Map();
+  const lockFrames = new WeakMap();
+  const lockDefaultOwner = {};
+  const lockOwnerFrames = owner => {
+    const key = (owner && (typeof owner === "object" || typeof owner === "function")) ? owner : lockDefaultOwner;
+    let frames = lockFrames.get(key);
+    if (!frames) { frames = []; lockFrames.set(key, frames); }
+    return frames;
+  };
+  const lockKeys = (ids, names, dynamic) => {
+    const a = String(ids ?? "").split(",").map(x => x.trim()).filter(Boolean);
+    const b = String(names ?? "").split(",").map(x => x.trim()).filter(Boolean);
+    const out = [];
+    for (let i = 0; i < Math.max(a.length, b.length); i++) {
+      const id = a[i] ?? "";
+      const name = b[i] ?? "";
+      const key = id !== "" ? `id:${id}` : `name:${name}`;
+      if (!out.includes(key)) out.push(key);
+    }
+    if (!out.length && dynamic) {
+      for (const value of (Array.isArray(dynamic) ? dynamic : [dynamic])) {
+        const key = `mutex:${String(value)}`;
+        if (!out.includes(key)) out.push(key);
+      }
+    }
+    return out;
+  };
+  const lockReleaseKey = (key, owner) => {
+    const rec = lockRecords.get(key);
+    if (!rec || rec.owner !== owner) return;
+    rec.depth--;
+    if (rec.depth > 0) return;
+    const next = rec.queue.shift();
+    if (next) { rec.owner = null; rec.depth = 0; next(); }
+    else lockRecords.delete(key);
+  };
+  uxb.locks = {
+    async enter(ids, names, dynamic = [], owner = lockDefaultOwner) {
+      const actualOwner = (owner && (typeof owner === "object" || typeof owner === "function")) ? owner : lockDefaultOwner;
+      const keys = lockKeys(ids, names, dynamic);
+      const acquired = [];
+      for (const key of keys) {
+        let rec = lockRecords.get(key);
+        if (!rec) { rec = { owner: null, depth: 0, queue: [] }; lockRecords.set(key, rec); }
+        if (rec.owner !== null && rec.owner !== actualOwner) {
+          await new Promise(resolve => rec.queue.push(resolve));
+        }
+        if (rec.owner === actualOwner) rec.depth++;
+        else { rec.owner = actualOwner; rec.depth = 1; }
+        acquired.push(key);
+      }
+      lockOwnerFrames(actualOwner).push(acquired);
+      return 0;
+    },
+    leave(ids, names, dynamic = [], owner = lockDefaultOwner) {
+      const actualOwner = (owner && (typeof owner === "object" || typeof owner === "function")) ? owner : lockDefaultOwner;
+      const frames = lockOwnerFrames(actualOwner);
+      const keys = frames.length ? frames.pop() : lockKeys(ids, names, dynamic);
+      for (let i = keys.length - 1; i >= 0; i--) lockReleaseKey(keys[i], actualOwner);
+      return 0;
+    },
+    mark(owner = lockDefaultOwner) { return lockOwnerFrames(owner).length; },
+    releaseTo(mark, owner = lockDefaultOwner) {
+      const actualOwner = (owner && (typeof owner === "object" || typeof owner === "function")) ? owner : lockDefaultOwner;
+      const frames = lockOwnerFrames(actualOwner);
+      const target = Math.max(0, Math.trunc(Number(mark) || 0));
+      while (frames.length > target) {
+        const keys = frames.pop();
+        for (let i = keys.length - 1; i >= 0; i--) lockReleaseKey(keys[i], actualOwner);
+      }
+      return 0;
+    },
+    newMutex() { return { __uxbMutex: true, id: `m${Math.random()}` }; },
+  };
+
   uxb.host = {
     _call: null,
     install(callFunction) {
@@ -2060,6 +2223,11 @@ const shiftBig = (v, n, kind, uns) => {
     text: (...args) => uxb.canvas.text(...args),
     builtin: (...args) => uxb.lang.builtin(...args),
     callHost: async (...args) => await uxb.host.call(...args),
+    lockEnter: async (...args) => await uxb.locks.enter(...args),
+    lockLeave: (...args) => uxb.locks.leave(...args),
+    lockMark: (...args) => uxb.locks.mark(...args),
+    lockReleaseTo: (...args) => uxb.locks.releaseTo(...args),
+    mutexNew: (...args) => uxb.locks.newMutex(...args),
     iterators: uxb.iterators,
   };
 

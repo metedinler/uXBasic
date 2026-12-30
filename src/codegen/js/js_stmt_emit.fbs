@@ -622,6 +622,29 @@ Private Function UXBJsEmitCall(ByRef ins As MIRIRInstruction, ByRef outText As S
     ' S-030 (2026-12-18): SLOT_DEF/SLOT_CAP only register a task lane's metadata (the MIR interpreter keeps
     ' it in a table, native x64 emits nothing); SPAWN/TASKGROUP do not read it, so the web targets emit nothing.
     If UCase(callName) = "SLOT_DEF" Or UCase(callName) = "SLOT_CAP" Then Return 1
+    ' S-341/S-146: compiler-generated STATIC guards and explicit LOCK use the
+    ' shared JS lock manager.  The generated function owner token preserves
+    ' re-entrancy without making a second JS-only language surface.
+    Select Case UCase(callName)
+    Case "LOCK_ENTER"
+        If ins.operandCount < 3 Then errText = "JS LOCK_ENTER requires id and name lists": Return 0
+        outText &= "      await ux.lockEnter(" & UXBJsOperand(ins.operands(1)) & ", " & UXBJsOperand(ins.operands(2)) & ", [" & UXBJsArgsFromInstruction(ins, 3) & "], __uxbLockOwner);" & Chr(10)
+        Return 1
+    Case "LOCK_LEAVE"
+        If ins.operandCount < 3 Then errText = "JS LOCK_LEAVE requires id and name lists": Return 0
+        outText &= "      ux.lockLeave(" & UXBJsOperand(ins.operands(1)) & ", " & UXBJsOperand(ins.operands(2)) & ", [" & UXBJsArgsFromInstruction(ins, 3) & "], __uxbLockOwner);" & Chr(10)
+        Return 1
+    Case "LOCK_MARK"
+        If Trim(ins.result) <> "" Then outText &= "      " & UXBJsAssignTarget(ins.result) & " = ux.lockMark(__uxbLockOwner);" & Chr(10)
+        Return 1
+    Case "LOCK_RELEASE_TO"
+        If ins.operandCount < 2 Then errText = "JS LOCK_RELEASE_TO requires a depth": Return 0
+        outText &= "      ux.lockReleaseTo(" & UXBJsOperand(ins.operands(1)) & ", __uxbLockOwner);" & Chr(10)
+        Return 1
+    Case "MUTEX_NEW"
+        If Trim(ins.result) <> "" Then outText &= "      " & UXBJsAssignTarget(ins.result) & " = ux.mutexNew();" & Chr(10)
+        Return 1
+    End Select
     ' S-829 (R2 E): SHELL and its clauses, as the MIR interpreter (mir_interp.fbs SHELL_*): the clauses set
     ' options, SHELL runs the command (Node host, ux_runtime_core.js SHELL_RUN) and fills the named variables.
     Select Case UCase(callName)

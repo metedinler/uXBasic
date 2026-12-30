@@ -1,0 +1,53 @@
+diff --git a/src/codegen/x64/mir_x64_capability.fbs b/src/codegen/x64/mir_x64_capability.fbs
+index 0cc64ab..0bac2d0 100644
+--- a/src/codegen/x64/mir_x64_capability.fbs
++++ b/src/codegen/x64/mir_x64_capability.fbs
+@@ -2,6 +2,7 @@
+ #define UXB_MIR_X64_CAPABILITY_FBS
+ 
+ #include once "mir_x64_keyword_surface.fbs"
++#include once "../../common/uxb_parse_family.fbs"
+ 
+ Function MIRX64EmitterAvailable() As Integer
+     Return 1
+@@ -230,6 +231,8 @@ Function MIRX64CallTargetSupported(ByRef targetText As String) As Integer
+     Dim t As String
+     t = UCase(Trim(targetText))
+     If t = "CSRLIN" Or t = "POS" Then Return 1
++    ' TIP-P2b: tipli parse ic yuzeyi (MIRX64EmitParseFamilyCall, mir_x64_builtins.fbs).
++    If UXBParseFamilyIsStatusBuiltin(t) <> 0 OrElse UXBParseFamilyValueBuiltinKind(t) <> 0 Then Return 1
+ 
+     Select Case t
+     Case "PRINT", "PRINTLN", "CONSOLE_PRINT", "CONSOLE_PRINTLN", "PRINT_SEP_COMMA", "PRINT_SEP_SPACE", "PRINT_SEP_SEMICOLON"
+diff --git a/src/semantic/semantic_parse_family.fbs b/src/semantic/semantic_parse_family.fbs
+index fb6242b..c5ad8e0 100644
+--- a/src/semantic/semantic_parse_family.fbs
++++ b/src/semantic/semantic_parse_family.fbs
+@@ -94,10 +94,12 @@ Private Function SemParseFamilyHelperCode(ByVal kind As Long, ByVal form As Long
+     Return code
+ End Function
+ 
++' Cikis argumani: degisken veya alan. Dizi elemani REDDEDILIR: BYREF dizi elemani AST/MIR/JS'de kopya olarak
++' geciyor (cagiranin elemani degismiyor; olculen bulgu, 2026-11-19), sessiz yanlis yerine acik hata.
+ Private Function SemParseFamilyIsWritable(ByRef ps As ParseState, ByVal nodeIdx As Integer) As Integer
+     If nodeIdx < 0 Then Return 0
+     Select Case UCase(Trim(ps.ast.nodes(nodeIdx).kind))
+-    Case "IDENT", "IDENTIFIER", "FIELD_EXPR", "CALL_EXPR"
++    Case "IDENT", "IDENTIFIER", "FIELD_EXPR"
+         Return 1
+     End Select
+     Return 0
+@@ -131,11 +133,11 @@ Private Function SemNormalizeParseFamilyCalls(ByRef ps As ParseState, ByRef errT
+         Loop
+         If argCount < 1 Then errText = "semantic: " & userName & " needs the text to parse": Return 0
+         If argCount >= 2 AndAlso SemParseFamilyIsWritable(ps, args(1)) = 0 Then
+-            errText = "semantic: " & userName & ": argument 2 (result) must be a variable, field or array element of type " & UXBParseFamilyTypeName(kind)
++            errText = "semantic: " & userName & ": argument 2 (result) must be a variable or field of type " & UXBParseFamilyTypeName(kind)
+             Return 0
+         End If
+         If argCount = 3 AndAlso SemParseFamilyIsWritable(ps, args(2)) = 0 Then
+-            errText = "semantic: " & userName & ": argument 3 (error code) must be an I32 variable, field or array element"
++            errText = "semantic: " & userName & ": argument 3 (error code) must be an I32 variable or field"
+             Return 0
+         End If
+         ps.ast.nodes(i).value = UXBParseFamilyHelperName(kind, argCount)

@@ -1,0 +1,49 @@
+diff --git a/src/semantic/semantic_pass_tail.fbs b/src/semantic/semantic_pass_tail.fbs
+index 49927b2..5eee57f 100644
+--- a/src/semantic/semantic_pass_tail.fbs
++++ b/src/semantic/semantic_pass_tail.fbs
+@@ -1024,14 +1024,31 @@ Private Function SemValidateArrayBoundsCalls(ByRef ps As ParseState, ByRef errTe
+                 Return 0
+             End If
+             ' how many dimensions does the array have? (a `T[]` parameter has one)
++            ' S-101/S-111, tur 9: restrict the dimension-count walk to declarations
++            ' of the requested array name. Preserve the exact old declaration
++            ' order and the full-scan fallback when the shared index is unavailable.
+             Dim dimCount As Integer
+             dimCount = 1
+-            Dim d As Integer
+-            For d = 0 To ps.ast.count - 1
++            Dim dimUseIndex As Integer = UXBAstNameIndexEnsure(ps)
++            Dim dimEntry As Integer = -1
++            Dim dimName As String = UCase(Trim(arrayName))
++            If dimUseIndex <> 0 Then dimEntry = UXBAstNameIndexFirst(0, dimName)
++            Dim dimScan As Integer = 0
++            Do
++                Dim d As Integer
++                If dimUseIndex <> 0 Then
++                    If dimEntry = -1 Then Exit Do
++                    d = UXBAstNameIndexNode(dimEntry)
++                    dimEntry = UXBAstNameIndexNext(dimEntry)
++                Else
++                    If dimScan >= ps.ast.count Then Exit Do
++                    d = dimScan
++                    dimScan += 1
++                End If
+                 Dim dk As String
+                 dk = UCase(Trim(ps.ast.nodes(d).kind))
+-                If dk <> "DIM_DECL" And dk <> "REDIM_DECL" Then Continue For
+-                If UCase(Trim(ps.ast.nodes(d).value)) <> UCase(arrayName) Then Continue For
++                If dk <> "DIM_DECL" And dk <> "REDIM_DECL" Then Continue Do
++                If UCase(Trim(ps.ast.nodes(d).value)) <> dimName Then Continue Do
+                 Dim bch As Integer
+                 bch = ps.ast.nodes(d).firstChild
+                 Do While bch <> -1
+@@ -1048,7 +1065,7 @@ Private Function SemValidateArrayBoundsCalls(ByRef ps As ParseState, ByRef errTe
+                     End If
+                     bch = ps.ast.nodes(bch).nextSibling
+                 Loop
+-            Next d
++            Loop
+             If dimNo > dimCount Then
+                 errText = "semantic: " & calleeName & " dimension " & LTrim(Str(dimNo)) & " is out of range: array " & arrayName & " has " & LTrim(Str(dimCount)) & " dimension(s)"
+                 Return 0

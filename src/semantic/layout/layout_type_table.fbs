@@ -717,6 +717,37 @@ Function TypeLayoutFieldArrayBounds(ByRef ps As ParseState, ByRef rawTypeName As
     Return 0
 End Function
 
+' S-861: every dimension of an inline array field (lower bound + extent), searched along base types.
+' Returns the dimension count, 0 when it is not an array field.
+Function TypeLayoutFieldArrayDims(ByRef ps As ParseState, ByRef rawTypeName As String, ByRef fieldNameRaw As String, lowersOut() As Integer, extentsOut() As Integer) As Integer
+    If gTypeLayoutBuilt = 0 Then
+        If BuildTypeLayoutTable(ps) = 0 Then Return 0
+    End If
+    Dim cur As String = UCase(Trim(rawTypeName))
+    If Left(cur, 5) = "TYPE_" Then cur = Mid(cur, 6)
+    Dim wantField As String = UCase(Trim(fieldNameRaw))
+    Dim guard As Integer = 0
+    Do While cur <> "" AndAlso guard < 64
+        guard += 1
+        Dim li As Integer = FindTypeLayoutIndex(cur)
+        If li < 0 Then Return 0
+        For f As Integer = gTypeLayouts(li).firstField To gTypeLayouts(li).firstField + gTypeLayouts(li).fieldCount - 1
+            If f < 0 OrElse f >= gTypeLayoutFieldCount Then Continue For
+            If UCase(Trim(gTypeLayoutFields(f).fieldName)) <> wantField Then Continue For
+            Dim dc As Integer = gTypeLayoutFields(f).dimCount
+            If gTypeLayoutFields(f).isArray = 0 OrElse dc <= 0 OrElse dc - 1 > UBound(lowersOut) OrElse dc - 1 > UBound(extentsOut) Then Return 0
+            For k As Integer = 0 To dc - 1
+                Dim d As TypeLayoutDim = gTypeLayoutDims(gTypeLayoutFields(f).firstDim + k)
+                If d.extent <= 0 Then Return 0
+                lowersOut(k) = d.lowerBound: extentsOut(k) = d.extent
+            Next k
+            Return dc
+        Next f
+        cur = UCase(Trim(gTypeLayouts(li).baseTypeName))
+    Loop
+    Return 0
+End Function
+
 ' S-794: "(lo1,lo2,...)" -- the first element's index of an inline array field, so a layout path
 ' query for that field never asks for index 0 of a `1 TO 3` field. Returns "" when not an array field.
 Function TypeLayoutFieldFirstIndexText(ByRef ps As ParseState, ByRef rawTypeName As String, ByRef fieldNameRaw As String) As String

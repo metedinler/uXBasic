@@ -1,0 +1,31 @@
+DOSYA: src/codegen/x64/mir_x64_codegen.fbs
+EZME YOK.
+
+1) include bolumunde mir_x64_context.fbs / emit_helpers civarina ekle:
+#include once "mir_x64_typed_locals.fbs"
+#include once "mir_x64_abi_gate.fbs"
+#include once "mir_x64_emit_registry_adim13.fbs"
+
+2) Private Function MIRX64CollectLocals(...) icinde param/local string slot acma bolumunu tamamen silme.
+Fonksiyonun en basina su blok ekle:
+
+    If fn.localInfoCount > 0 Or fn.paramInfoCount > 0 Then
+        If MIRX64CollectTypedLocals(fn, cg, errText) = 0 Then Return 0
+        ' Eski fonksiyonun geri kalan scan kismi result/temp operandlarini toplamak icin devam eder.
+        ' Ancak paramVars/localVars uzerindeki ilk iki For dongusu typed toplayici tarafindan zaten yapildigi icin
+        ' o iki donguyu tekrarlama veya duplicate slot olusmasin diye MIRX64EnsureTypedLocalSlot kullan.
+    End If
+
+3) MIRX64CollectLocals icindeki asagidaki iki cagriyi degistir:
+Eski:
+    MIRX64EnsureLocalSlot(cg, fn.paramVars(i), off)
+Yeni:
+    MIRX64EnsureTypedLocalSlot(cg, fn, fn.paramVars(i), off)
+
+Eski:
+    MIRX64EnsureLocalSlot(cg, fn.localVars(i), off)
+Yeni:
+    MIRX64EnsureTypedLocalSlot(cg, fn, fn.localVars(i), off)
+
+4) MIRX64TrackLocalIfNeeded su anda cg + token aliyor. Bunu bozmadan kalsin.
+Adim13 sadece declaration/param/local slotlarini typed yapar; temp/result slotlari legacy I64 fallback ile kalabilir.

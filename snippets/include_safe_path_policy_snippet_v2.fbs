@@ -1,0 +1,35 @@
+' ADIM38 SNIPPET — INCLUDE safe path v2
+' Target: src/parser/parser/parser_stmt_import_include.fbs OR include validator helper.
+'
+' Allow repo-local include files under:
+'   includes/
+'   tests/
+'   tests/adim36_full_surface/includes/
+'   libs/
+'   src/include/
+' Extensions: .uxb, .bas, .bi, .uxbh, .inc
+' Reject absolute path, drive prefix, .. traversal after normalization.
+
+Private Function UXBIsSafeIncludePathV2(ByRef includePath As String) As Integer
+    Dim p As String = Trim(includePath)
+    p = Replace(p, "\\", "/")
+    If p = "" Then Return 0
+    If InStr(p, ":") > 0 Then Return 0
+    If Left(p, 1) = "/" Then Return 0
+    If InStr("/" & p & "/", "/../") > 0 Then Return 0
+    If Left(p, 3) = "../" Then Return 0
+
+    Dim ext As String = LCase(Mid(p, InStrRev(p, ".") + 1))
+    Select Case ext
+    Case "uxb", "bas", "bi", "uxbh", "inc"
+    Case Else
+        Return 0
+    End Select
+
+    Dim lu As String = LCase(p)
+    If Left(lu, 9) = "includes/" Then Return 1
+    If Left(lu, 6) = "tests/" Then Return 1
+    If Left(lu, 5) = "libs/" Then Return 1
+    If Left(lu, 12) = "src/include/" Then Return 1
+    Return 0
+End Function

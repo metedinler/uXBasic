@@ -1,0 +1,141 @@
+diff --git a/src/semantic/semantic_check_block.fbs b/src/semantic/semantic_check_block.fbs
+index f82be34..6376071 100644
+--- a/src/semantic/semantic_check_block.fbs
++++ b/src/semantic/semantic_check_block.fbs
+@@ -9,6 +9,7 @@
+ '
+ ' Blok icinde tamsayi (I8..U64) islemleri denetimli uretilmis yardimcilara iner:
+ '   a + b, a - b, a * b   -> _UXB_CK_ADD|SUB|MUL_<T>(a, b)
++'   a \ b, a MOD b        -> _UXB_CK_DIV|MOD_<T>(a, b)   (MIN \ -1 tasar; MIN MOD -1 = 0)
+ '   -a                    -> _UXB_CK_NEG_<T>(a)
+ '   x += y / -= / *=      -> x = _UXB_CK_<OP>_<tip(x)>(x, y)      (y x'in tipine denetimli cevrilir)
+ '   x++ / x--             -> x = _UXB_CK_ADD|SUB_<T>(x, T(1))
+@@ -18,7 +19,7 @@
+ ' yapar (genisletme yok): toplama/cikarma sinir farki, carpma tamsayi bolmesi (\ sifira dogru kirpar).
+ ' Blok disinda uretilen kod degismez (kabul olcutu: bloksuz program bayt esit). Blok BLOCK(value=CHECK)
+ ' olarak gelir ve indirgeme sonrasi ust deyim listesine acilir; motorlar BLOCK gormez.
+-' Kapsam disi: bolme/MOD, FOR sayaci artimi, TipN (kendi IEEE anlami var), kayan nokta.
++' Kapsam disi: FOR sayacinin cikis artimi (dongu sinirinda tasma beklenen davranis), TipN, kayan nokta.
+ ' ===========================================================================
+ 
+ Private Function SemCkMaxText(ByRef t As String) As String
+@@ -121,6 +122,8 @@ Private Function SemCkBinOpName(ByRef opRaw As String) As String
+     Case "+": Return "ADD"
+     Case "-": Return "SUB"
+     Case "*": Return "MUL"
++    Case "\": Return "DIV"
++    Case "MOD": Return "MOD"
+     End Select
+     Return ""
+ End Function
+@@ -130,6 +133,7 @@ Private Function SemCkCompoundOp(ByRef opRaw As String) As String
+     Case "+=", "=+": Return "ADD"
+     Case "-=", "=-": Return "SUB"
+     Case "*=": Return "MUL"
++    Case "\=": Return "DIV"
+     End Select
+     Return ""
+ End Function
+@@ -300,6 +304,16 @@ Private Function SemCkHelperCode(ByRef nameUpper As String) As String
+             s &= "IF a > maxv \ b THEN " & ov & nl
+         End If
+         s &= "RETURN " & t2 & "(a * b)" & nl
++    Case "DIV"
++        ' tek tasma: MIN \ -1 (sifira bolme motorun mevcut calisma zamani hatasi kalir)
++        s = "FUNCTION " & nameUpper & "(a AS " & t2 & ", b AS " & t2 & ") AS " & t2 & nl & k
++        If sg <> 0 Then s &= "IF b = -1 THEN" & nl & "IF a = minv THEN " & ov & nl & "END IF" & nl
++        s &= "RETURN " & t2 & "(a \ b)" & nl
++    Case "MOD"
++        ' MIN MOD -1 matematikte 0; native idiv bu ciftte tuzaga dusmesin diye ayrica verilir
++        s = "FUNCTION " & nameUpper & "(a AS " & t2 & ", b AS " & t2 & ") AS " & t2 & nl & k
++        If sg <> 0 Then s &= "IF b = -1 THEN RETURN " & t2 & "(0)" & nl
++        s &= "RETURN " & t2 & "(a MOD b)" & nl
+     Case "NEG"
+         s = "FUNCTION " & nameUpper & "(a AS " & t2 & ") AS " & t2 & nl & k
+         If sg <> 0 Then
+diff --git a/src/semantic/semantic_error_object.fbs b/src/semantic/semantic_error_object.fbs
+index ed5ec42..863713a 100644
+--- a/src/semantic/semantic_error_object.fbs
++++ b/src/semantic/semantic_error_object.fbs
+@@ -42,7 +42,20 @@ Private Function SemErrFieldSpecial(ByRef fieldUpper As String) As String
+ End Function
+ 
+ Private Function SemErrFieldList() As String
+-    Return "Code, Message, Line, Col, Source, Kind, Value, ValueText, ValueType, IsString, File, Engine"
++    Return "Code, Name, Message, Line, Col, Source, Kind, Value, ValueText, ValueType, IsString, File, Engine"
++End Function
++
++Dim Shared gSemErrNameUsed As Integer
++
++' e.Name: 61xx kanonik adi (uxb_error_codes.fbs tablosu), tablo disi kod icin "".
++Private Function SemErrNameHelperCode() As String
++    Dim nl As String = Chr(10)
++    Dim s As String = "FUNCTION _UXB_ERR_NAME(c AS I64) AS STRING" & nl & "SELECT CASE c" & nl
++    For code As Integer = UXB_ERR_FIRST To UXB_ERR_LAST
++        s &= "CASE " & LTrim(Str(code)) & nl & "RETURN " & Chr(34) & UXBErrorCodeName(code) & Chr(34) & nl
++    Next code
++    s &= "END SELECT" & nl & "RETURN " & Chr(34) & Chr(34) & nl & "END FUNCTION" & nl
++    Return s
+ End Function
+ 
+ Private Function SemErrIsIdent(ByRef ps As ParseState, ByVal nodeIdx As Integer) As Integer
+@@ -65,6 +78,12 @@ Private Function SemErrWhere(ByRef ps As ParseState, ByVal nodeIdx As Integer) A
+     Return " (satir " & LTrim(Str(ps.ast.nodes(nodeIdx).lineNo)) & ")"
+ End Function
+ 
++Private Function SemErrNewNode(ByRef ps As ParseState, ByVal origin As Integer, ByRef kindText As String, ByRef valueText As String) As Integer
++    Dim n As Integer = ASTNewNode(ps.ast, kindText, valueText, "", ps.ast.nodes(origin).lineNo, ps.ast.nodes(origin).colNo)
++    ps.ast.nodes(n).sourceFile = ps.ast.nodes(origin).sourceFile
++    Return n
++End Function
++
+ ' e.Alan -> __ERR_<ALAN> / sabit. Dugum yerinde degisir (ebeveyn baglari korunur); alici IDENT sahipsiz,
+ ' zararsiz bir NUMBER'a doner (genel AST taramalari bilinmeyen "e" adini gormez).
+ Private Function SemErrRewriteField(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef fieldUpper As String, ByVal catchNode As Integer, ByRef snapPrefix As String, ByRef usedList As String, ByRef errText As String) As Integer
+@@ -87,6 +106,17 @@ Private Function SemErrRewriteField(ByRef ps As ParseState, ByVal nodeIdx As Int
+     Case "ENGINE"
+         ps.ast.nodes(nodeIdx).kind = "STRING"
+         ps.ast.nodes(nodeIdx).value = gUXBEngineName
++    Case "NAME"
++        Dim codeName As String = "__ERR_CODE"
++        If snapPrefix <> "" Then
++            codeName = snapPrefix & "CODE"
++            If InStr(usedList, "|__ERR_CODE|") = 0 Then usedList &= "__ERR_CODE|"
++        End If
++        ps.ast.nodes(nodeIdx).kind = "CALL_EXPR"
++        ps.ast.nodes(nodeIdx).value = "_UXB_ERR_NAME"
++        ps.ast.nodes(nodeIdx).firstChild = -1
++        ASTAddChild ps.ast, nodeIdx, SemErrNewNode(ps, nodeIdx, "IDENT", codeName)
++        gSemErrNameUsed = 1
+     Case Else
+         Dim special As String = SemErrFieldSpecial(fieldUpper)
+         If special = "" Then
+@@ -214,12 +244,6 @@ Private Sub SemErrMoveBody(ByRef ps As ParseState, ByVal fromNode As Integer, By
+     Loop
+ End Sub
+ 
+-Private Function SemErrNewNode(ByRef ps As ParseState, ByVal origin As Integer, ByRef kindText As String, ByRef valueText As String) As Integer
+-    Dim n As Integer = ASTNewNode(ps.ast, kindText, valueText, "", ps.ast.nodes(origin).lineNo, ps.ast.nodes(origin).colNo)
+-    ps.ast.nodes(n).sourceFile = ps.ast.nodes(origin).sourceFile
+-    Return n
+-End Function
+-
+ Private Function SemErrLowerTry(ByRef ps As ParseState, ByVal tryNode As Integer, ByRef errText As String) As Integer
+     Dim parts(0 To 63) As Integer
+     Dim count As Integer = 0
+@@ -325,6 +349,7 @@ Private Function SemErrLowerTry(ByRef ps As ParseState, ByVal tryNode As Integer
+ End Function
+ 
+ Private Function SemNormalizeErrorCatch(ByRef ps As ParseState, ByRef errText As String) As Integer
++    gSemErrNameUsed = 0
+     Dim originalCount As Integer = ps.ast.count
+     Dim i As Integer
+     For i = 0 To originalCount - 1
+@@ -332,6 +357,7 @@ Private Function SemNormalizeErrorCatch(ByRef ps As ParseState, ByRef errText As
+             If SemErrLowerTry(ps, i, errText) = 0 Then Return 0
+         End If
+     Next i
++    If gSemErrNameUsed <> 0 Then Return SemGeneratedRoutinesAppend(ps, SemErrNameHelperCode(), "ERROR.Name", errText)
+     Return 1
+ End Function
+ 

@@ -1,0 +1,777 @@
+diff --git a/src/runtime/exec/exec_call_dispatch_helpers.fbs b/src/runtime/exec/exec_call_dispatch_helpers.fbs
+index 9c26182..6a259ca 100644
+--- a/src/runtime/exec/exec_call_dispatch_helpers.fbs
++++ b/src/runtime/exec/exec_call_dispatch_helpers.fbs
+@@ -631,23 +631,23 @@ Private Function ExecInferReceiverClassType(ByRef ps As ParseState, ByRef routin
+     Return bestOwner
+ End Function
+ 
+-' Callee locals are appended, so existing caller/global/BYREF cells retain
+-' their indices. Preserve those values once; never resolve them again by name
+-' or scan the AST for each cell. Refresh pinned storage before copying it.
+-Private Sub ExecRestoreRoutineVars(ByRef es As ExecState, snapshotVars() As ExecVar, ByVal snapshotCount As Integer, ByVal snapshotNextAddr As UInteger)
+-    Dim savedCount As Integer = snapshotCount
+-    If es.count < savedCount Then savedCount = es.count
+-    Dim callerValues(Any) As ExecValue
+-    If savedCount > 0 Then ReDim callerValues(savedCount - 1)
+-    For i As Integer = 0 To savedCount - 1
+-        If ExecVarAt(es, i).pinned <> 0 Then ExecVarPinLoad es, i
+-        callerValues(i) = ExecVarAt(es, i).value
+-    Next
+-    ExecRestoreVars es, snapshotVars(), snapshotCount, snapshotNextAddr
+-    For i As Integer = 0 To savedCount - 1
+-        ExecVarAt(es, i).value = callerValues(i)
+-        If ExecVarAt(es, i).pinned <> 0 Then ExecVarPinStore es, i
+-    Next
++' Callee locals are appended, so existing caller/global/BYREF cells retain
++' their indices. Preserve those values once; never resolve them again by name
++' or scan the AST for each cell. Refresh pinned storage before copying it.
++Private Sub ExecRestoreRoutineVars(ByRef es As ExecState, snapshotVars() As ExecVar, ByVal snapshotCount As Integer, ByVal snapshotNextAddr As UInteger)
++    Dim savedCount As Integer = snapshotCount
++    If es.count < savedCount Then savedCount = es.count
++    Dim callerValues(Any) As ExecValue
++    If savedCount > 0 Then ReDim callerValues(savedCount - 1)
++    For i As Integer = 0 To savedCount - 1
++        If ExecVarAt(es, i).pinned <> 0 Then ExecVarPinLoad es, i
++        callerValues(i) = ExecVarAt(es, i).value
++    Next
++    ExecRestoreVars es, snapshotVars(), snapshotCount, snapshotNextAddr
++    For i As Integer = 0 To savedCount - 1
++        ExecVarAt(es, i).value = callerValues(i)
++        If ExecVarAt(es, i).pinned <> 0 Then ExecVarPinStore es, i
++    Next
+ End Sub
+ 
+ ' S-612 (2026-10-17): does a PARAMETER of this routine have the routine's own name (`METHOD Deger(deger AS I32) AS I32`)? The function-name
+@@ -668,93 +668,93 @@ Private Function ExecRoutineHasParamNamedLikeItself(ByRef ps As ParseState, ByVa
+     Return 0
+ End Function
+ 
+-' Model D: collect calls without executing or resolving a receiver/index.
+-' Conditional/faulting/write-barrier expressions stay on their existing path.
+-' A call is one unit: its own argument plan executes when that call is invoked.
+-Private Function ExecPlanArgumentCalls(ByRef ps As ParseState, ByRef es As ExecState, ByVal n As Integer, calls() As Integer, ByRef callCount As Integer, ByRef hasShared As Integer, ByVal depth As Integer = 0) As Integer
+-    If n < 0 Or n >= ps.ast.count Or depth > 256 Then Return 0
+-    Dim k As String = UCase(ps.ast.nodes(n).kind)
+-    Select Case k
+-    Case "NUMBER", "INTEGER", "INT", "INT_LITERAL", "STRING", "STRING_LITERAL"
+-        Return 1
+-    Case "IDENT", "IDENTIFIER"
+-        Dim decl As Integer = StiFindDeclAny(ps, ps.ast.nodes(n).value, n)
+-        If UXBTaskIsSyncGlobal(ps.ast.nodes(n).value) <> 0 Then
+-            If decl < 0 OrElse UXBTaskEnclosingRoutine(ps, decl) = -1 Then hasShared = 1
+-        End If
+-        Return 1
+-    Case "UNARY"
+-        Select Case UCase(ps.ast.nodes(n).op)
+-        Case "+", "-", "NOT", "~"
+-        Case Else: Return 0
+-        End Select
+-        Dim operand As Integer = ps.ast.nodes(n).left
+-        If operand < 0 Then operand = ps.ast.nodes(n).right
+-        Return ExecPlanArgumentCalls(ps, es, operand, calls(), callCount, hasShared, depth + 1)
+-    Case "BINARY", "BINARY_EXPR", "BINOP"
+-        Select Case UCase(ps.ast.nodes(n).op)
+-        Case "+", "-", "*", "AND", "OR", "XOR", "=", "<>", "<", ">", "<=", ">="
+-        Case Else: Return 0
+-        End Select
+-        If ExecPlanArgumentCalls(ps, es, ps.ast.nodes(n).left, calls(), callCount, hasShared, depth + 1) = 0 Then Return 0
+-        Return ExecPlanArgumentCalls(ps, es, ps.ast.nodes(n).right, calls(), callCount, hasShared, depth + 1)
+-    Case "CALL_EXPR"
+-        Dim valueType As String, typeErr As String
+-        If UXBStep3InferExprType(ps, n, valueType, typeErr) = 0 Then Return 0
+-        If UXBTaskSyncValueType(valueType) = 0 Then Return 0
+-        Dim varIdx As Integer = ExecFindVar(es, ps.ast.nodes(n).value)
+-        If varIdx >= 0 AndAlso es.vars(varIdx).isArray <> 0 Then
+-            ' Index values are calls too, but reading an element is not a call.
+-            Dim decl As Integer = StiFindDeclAny(ps, ps.ast.nodes(n).value, n)
+-            If UXBTaskIsSyncGlobal(ps.ast.nodes(n).value) <> 0 Then
+-                If decl < 0 OrElse UXBTaskEnclosingRoutine(ps, decl) = -1 Then hasShared = 1
+-            End If
+-        ElseIf UXBTaskBuiltinCanStayInSync(ps.ast.nodes(n).value) = 0 Then
+-            If ps.ast.nodes(n).left >= 0 Then Return 0 ' receiver/property lifetime is the next plan gate
+-            Dim routine As Integer = ExecRoutineIndexOf(es, ps.ast.nodes(n).value)
+-            If routine < 0 Then Return 0
+-            For i As Integer = 0 To callCount - 1
+-                If calls(i) = n Then Return 1
+-            Next
+-            If (callCount Mod 32) = 0 Then
+-                If callCount = 0 Then ReDim calls(31) Else ReDim Preserve calls(callCount + 31)
+-            End If
+-            calls(callCount) = n: callCount += 1
+-            Return 1
+-        End If
+-        Dim arg As Integer = ps.ast.nodes(n).firstChild
+-        Do While arg <> -1
+-            If ExecPlanArgumentCalls(ps, es, arg, calls(), callCount, hasShared, depth + 1) = 0 Then Return 0
+-            arg = ps.ast.nodes(arg).nextSibling
+-        Loop
+-        Return 1
+-    End Select
+-    Return 0
+-End Function
+-
++' Model D: collect calls without executing or resolving a receiver/index.
++' Conditional/faulting/write-barrier expressions stay on their existing path.
++' A call is one unit: its own argument plan executes when that call is invoked.
++Private Function ExecPlanArgumentCalls(ByRef ps As ParseState, ByRef es As ExecState, ByVal n As Integer, calls() As Integer, ByRef callCount As Integer, ByRef hasShared As Integer, ByVal depth As Integer = 0) As Integer
++    If n < 0 Or n >= ps.ast.count Or depth > 256 Then Return 0
++    Dim k As String = UCase(ps.ast.nodes(n).kind)
++    Select Case k
++    Case "NUMBER", "INTEGER", "INT", "INT_LITERAL", "STRING", "STRING_LITERAL"
++        Return 1
++    Case "IDENT", "IDENTIFIER"
++        Dim decl As Integer = StiFindDeclAny(ps, ps.ast.nodes(n).value, n)
++        If UXBTaskIsSyncGlobal(ps.ast.nodes(n).value) <> 0 Then
++            If decl < 0 OrElse UXBTaskEnclosingRoutine(ps, decl) = -1 Then hasShared = 1
++        End If
++        Return 1
++    Case "UNARY"
++        Select Case UCase(ps.ast.nodes(n).op)
++        Case "+", "-", "NOT", "~"
++        Case Else: Return 0
++        End Select
++        Dim operand As Integer = ps.ast.nodes(n).left
++        If operand < 0 Then operand = ps.ast.nodes(n).right
++        Return ExecPlanArgumentCalls(ps, es, operand, calls(), callCount, hasShared, depth + 1)
++    Case "BINARY", "BINARY_EXPR", "BINOP"
++        Select Case UCase(ps.ast.nodes(n).op)
++        Case "+", "-", "*", "AND", "OR", "XOR", "=", "<>", "<", ">", "<=", ">="
++        Case Else: Return 0
++        End Select
++        If ExecPlanArgumentCalls(ps, es, ps.ast.nodes(n).left, calls(), callCount, hasShared, depth + 1) = 0 Then Return 0
++        Return ExecPlanArgumentCalls(ps, es, ps.ast.nodes(n).right, calls(), callCount, hasShared, depth + 1)
++    Case "CALL_EXPR"
++        Dim valueType As String, typeErr As String
++        If UXBStep3InferExprType(ps, n, valueType, typeErr) = 0 Then Return 0
++        If UXBTaskSyncValueType(valueType) = 0 Then Return 0
++        Dim varIdx As Integer = ExecFindVar(es, ps.ast.nodes(n).value)
++        If varIdx >= 0 AndAlso es.vars(varIdx).isArray <> 0 Then
++            ' Index values are calls too, but reading an element is not a call.
++            Dim decl As Integer = StiFindDeclAny(ps, ps.ast.nodes(n).value, n)
++            If UXBTaskIsSyncGlobal(ps.ast.nodes(n).value) <> 0 Then
++                If decl < 0 OrElse UXBTaskEnclosingRoutine(ps, decl) = -1 Then hasShared = 1
++            End If
++        ElseIf UXBTaskBuiltinCanStayInSync(ps.ast.nodes(n).value) = 0 Then
++            If ps.ast.nodes(n).left >= 0 Then Return 0 ' receiver/property lifetime is the next plan gate
++            Dim routine As Integer = ExecRoutineIndexOf(es, ps.ast.nodes(n).value)
++            If routine < 0 Then Return 0
++            For i As Integer = 0 To callCount - 1
++                If calls(i) = n Then Return 1
++            Next
++            If (callCount Mod 32) = 0 Then
++                If callCount = 0 Then ReDim calls(31) Else ReDim Preserve calls(callCount + 31)
++            End If
++            calls(callCount) = n: callCount += 1
++            Return 1
++        End If
++        Dim arg As Integer = ps.ast.nodes(n).firstChild
++        Do While arg <> -1
++            If ExecPlanArgumentCalls(ps, es, arg, calls(), callCount, hasShared, depth + 1) = 0 Then Return 0
++            arg = ps.ast.nodes(arg).nextSibling
++        Loop
++        Return 1
++    End Select
++    Return 0
++End Function
++
+ Private Function ExecCapturePlannedCalls(ByRef ps As ParseState, ByRef es As ExecState, calls() As Integer, ByVal callCount As Integer, ByVal firstSnapshot As Integer, ByRef errText As String) As Integer
+-    For i As Integer = 0 To callCount - 1
+-        Dim v As ExecValue
+-        If ExecFindArgumentSnapshot(es, calls(i), v) <> 0 Then Continue For
+-        If ExecEvalExpression(ps, calls(i), es, v, errText) = 0 Then
+-            ExecReleaseArgumentSnapshots es, firstSnapshot
+-            Return 0
+-        End If
+-        Dim slot As Integer = es.runtime.argumentSnapshotCount
+-        If slot >= es.runtime.argumentSnapshotCap Then
+-            Dim newCap As Integer = es.runtime.argumentSnapshotCap * 2
+-            If newCap < 32 Then newCap = 32
+-            ReDim Preserve es.runtime.argumentSnapshots(newCap - 1)
+-            es.runtime.argumentSnapshotCap = newCap
+-        End If
+-        es.runtime.argumentSnapshots(slot).nodeIdx = calls(i)
+-        es.runtime.argumentSnapshots(slot).callDepth = es.runtime.callContextDepth
+-        es.runtime.argumentSnapshots(slot).value = v
+-        es.runtime.argumentSnapshotCount += 1
+-    Next
+-    Return 1
+-End Function
+-
++    For i As Integer = 0 To callCount - 1
++        Dim v As ExecValue
++        If ExecFindArgumentSnapshot(es, calls(i), v) <> 0 Then Continue For
++        If ExecEvalExpression(ps, calls(i), es, v, errText) = 0 Then
++            ExecReleaseArgumentSnapshots es, firstSnapshot
++            Return 0
++        End If
++        Dim slot As Integer = es.runtime.argumentSnapshotCount
++        If slot >= es.runtime.argumentSnapshotCap Then
++            Dim newCap As Integer = es.runtime.argumentSnapshotCap * 2
++            If newCap < 32 Then newCap = 32
++            ReDim Preserve es.runtime.argumentSnapshots(newCap - 1)
++            es.runtime.argumentSnapshotCap = newCap
++        End If
++        es.runtime.argumentSnapshots(slot).nodeIdx = calls(i)
++        es.runtime.argumentSnapshots(slot).callDepth = es.runtime.callContextDepth
++        es.runtime.argumentSnapshots(slot).value = v
++        es.runtime.argumentSnapshotCount += 1
++    Next
++    Return 1
++End Function
++
+ ' Reuse the typed argument cache at ordinary expression consumers. A rejected
+ ' plan executes normally; recursive evaluation visits only the selected branch.
+ Private Function ExecPrepareExpressionCalls(ByRef ps As ParseState, ByRef es As ExecState, ByVal nodeIdx As Integer, ByRef firstSnapshot As Integer, ByRef errText As String) As Integer
+@@ -919,20 +919,33 @@ Private Function ExecInvokeRoutineByIndexOffset(ByRef ps As ParseState, ByRef es
+     ' Degisken olmayan arguman (sabit, ifade, alan...) icin baglanacak depo yoktur: parametre o
+     ' cagri icin kendi yerel kopyasini alir (BYVAL gibi) -- tek anlamli yedek.
+     Dim aliasSlotPlus1(Any) As Integer
+-    If paramCount > 0 Then ReDim aliasSlotPlus1(paramCount - 1) Else ReDim aliasSlotPlus1(0)
+-
+-    Dim firstSnapshot As Integer = es.runtime.argumentSnapshotCount
+-    If prependReceiver = 0 Then
+-        If ExecPrepareArgumentCalls(ps, es, callNodeIdx, firstExplicitArg, explicitArgCount, writePos, paramByRef(), paramTypes(), paramCount, firstSnapshot, errText) = 0 Then Return 0
+-    End If
+-    Dim ai As Integer
++    If paramCount > 0 Then ReDim aliasSlotPlus1(paramCount - 1) Else ReDim aliasSlotPlus1(0)
++
++    ' B1: BYREF bilesik sol-deger (dizi elemani, alan). Konum cagridan once BIR KEZ cozulur, deger kopyalanir,
++    ' cagri basariyla donunce parametrenin son degeri o konuma yazilir (deger-sonuc; MIR esi
++    ' semantic/mir_lower_byref_lvalue.fbs). 0 yok, 1 dizi elemani, 2 cozulmus alan, 3 cozulemeyen alan (ozellik).
++    Dim wbKind(Any) As Integer, wbArrVar(Any) As Integer, wbElem(Any) As Integer
++    Dim wbField(Any) As ExecResolvedField, wbNode(Any) As Integer
++    If paramCount > 0 Then
++        ReDim wbKind(paramCount - 1): ReDim wbArrVar(paramCount - 1): ReDim wbElem(paramCount - 1)
++        ReDim wbField(paramCount - 1): ReDim wbNode(paramCount - 1)
++    Else
++        ReDim wbKind(0): ReDim wbArrVar(0): ReDim wbElem(0): ReDim wbField(0): ReDim wbNode(0)
++    End If
++    Dim wbAny As Integer = 0
++
++    Dim firstSnapshot As Integer = es.runtime.argumentSnapshotCount
++    If prependReceiver = 0 Then
++        If ExecPrepareArgumentCalls(ps, es, callNodeIdx, firstExplicitArg, explicitArgCount, writePos, paramByRef(), paramTypes(), paramCount, firstSnapshot, errText) = 0 Then Return 0
++    End If
++    Dim ai As Integer
+     For ai = 0 To explicitArgCount - 1
+         Dim argNode As Integer
+         argNode = ExecChildAt(ps, callNodeIdx, ai + firstExplicitArg)
+-        If argNode = -1 Then
+-            errText = "exec: call argument missing"
+-            ExecReleaseArgumentSnapshots es, firstSnapshot
+-            Return 0
++        If argNode = -1 Then
++            errText = "exec: call argument missing"
++            ExecReleaseArgumentSnapshots es, firstSnapshot
++            Return 0
+         End If
+ 
+         If writePos < paramCount AndAlso paramByRef(writePos) <> 0 AndAlso UCase(Trim(ps.ast.nodes(argNode).kind)) = "IDENT" Then
+@@ -949,21 +962,71 @@ Private Function ExecInvokeRoutineByIndexOffset(ByRef ps As ParseState, ByRef es
+             End If
+         End If
+ 
++        If writePos < paramCount AndAlso paramByRef(writePos) <> 0 Then
++            Dim wbArgKind As String = UCase(Trim(ps.ast.nodes(argNode).kind))
++            Dim wbParamType As String = UCase(Trim(paramTypes(writePos)))
++            If (wbArgKind = "CALL_EXPR" Or wbArgKind = "FIELD_EXPR") AndAlso Not (Len(wbParamType) > 2 AndAlso Right(wbParamType, 2) = "[]") Then
++                Dim wbHandled As Integer = 0
++                If wbArgKind = "CALL_EXPR" Then
++                    Dim wbVarIdx As Integer, wbElemIdx As Integer
++                    Dim wbRv As Integer = ExecTryResolveArrayAccess(ps, es, argNode, wbVarIdx, wbElemIdx, errText)
++                    If wbRv < 0 Or (wbRv <> 0 And wbVarIdx < 0) Then
++                        If errText = "" Then errText = "exec: BYREF array element resolve failed"
++                        ExecReleaseArgumentSnapshots es, firstSnapshot
++                        Return 0
++                    End If
++                    If wbRv > 0 Then
++                        If ExecGetArrayElement(es, wbVarIdx, wbElemIdx, argValues(writePos)) = 0 Then
++                            errText = "exec: BYREF array element read failed"
++                            ExecReleaseArgumentSnapshots es, firstSnapshot
++                            Return 0
++                        End If
++                        wbKind(writePos) = 1: wbArrVar(writePos) = wbVarIdx: wbElem(writePos) = wbElemIdx
++                        wbHandled = 1
++                    End If
++                Else
++                    Dim wbResolveErr As String
++                    Dim wbF As ExecResolvedField
++                    If ExecResolveFieldAccess(ps, es, argNode, wbF.address, wbF.typeText, wbF.byteSize, wbF.rootType, wbF.rootAddress, wbF.pathText, wbResolveErr) <> 0 Then
++                        If ExecReadResolvedFieldValue(ps, es, wbF, argValues(writePos), errText) = 0 Then
++                            ExecReleaseArgumentSnapshots es, firstSnapshot
++                            Return 0
++                        End If
++                        wbField(writePos) = wbF
++                        wbKind(writePos) = 2
++                    Else
++                        If ExecReadFieldValue(ps, es, argNode, argValues(writePos), errText) = 0 Then
++                            ExecReleaseArgumentSnapshots es, firstSnapshot
++                            Return 0
++                        End If
++                        wbKind(writePos) = 3
++                    End If
++                    wbHandled = 1
++                End If
++                If wbHandled <> 0 Then
++                    wbNode(writePos) = argNode
++                    wbAny = 1
++                    writePos += 1
++                    Continue For
++                End If
++            End If
++        End If
++
+         If writePos < paramCount Then
+             Dim paramTypeForArg As String
+             paramTypeForArg = UCase(Trim(paramTypes(writePos)))
+             If Len(paramTypeForArg) > 2 And Right(paramTypeForArg, 2) = "[]" Then
+                 If UCase(Trim(ps.ast.nodes(argNode).kind)) <> "IDENT" Then
+-                    errText = "exec: array parameter " & UCase(Trim(paramNames(writePos))) & " requires an array variable argument"
+-                    ExecReleaseArgumentSnapshots es, firstSnapshot
+-                    Return 0
++                    errText = "exec: array parameter " & UCase(Trim(paramNames(writePos))) & " requires an array variable argument"
++                    ExecReleaseArgumentSnapshots es, firstSnapshot
++                    Return 0
+                 End If
+                 Dim callerArrayIdx As Integer
+                 callerArrayIdx = ExecFindVar(es, ps.ast.nodes(argNode).value)
+                 If callerArrayIdx < 0 Or callerArrayIdx >= es.count Or ExecVarAt(es, callerArrayIdx).isArray = 0 Then
+-                    errText = "exec: array parameter " & UCase(Trim(paramNames(writePos))) & " requires an array variable argument"
+-                    ExecReleaseArgumentSnapshots es, firstSnapshot
+-                    Return 0
++                    errText = "exec: array parameter " & UCase(Trim(paramNames(writePos))) & " requires an array variable argument"
++                    ExecReleaseArgumentSnapshots es, firstSnapshot
++                    Return 0
+                 End If
+                 arrayArgVarIdx(writePos) = callerArrayIdx
+                 ExecValueInit argValues(writePos)
+@@ -972,13 +1035,13 @@ Private Function ExecInvokeRoutineByIndexOffset(ByRef ps As ParseState, ByRef es
+             End If
+         End If
+ 
+-        If ExecEvalExpression(ps, argNode, es, argValues(writePos), errText) = 0 Then
+-            ExecReleaseArgumentSnapshots es, firstSnapshot
+-            Return 0
+-        End If
+-        writePos += 1
+-    Next ai
+-    ExecReleaseArgumentSnapshots es, firstSnapshot
++        If ExecEvalExpression(ps, argNode, es, argValues(writePos), errText) = 0 Then
++            ExecReleaseArgumentSnapshots es, firstSnapshot
++            Return 0
++        End If
++        writePos += 1
++    Next ai
++    ExecReleaseArgumentSnapshots es, firstSnapshot
+ 
+     ' Convert every argument before mutating the callee frame.  This keeps
+     ' parameter binding atomic when a declared conversion fails.
+@@ -1140,7 +1203,7 @@ Private Function ExecInvokeRoutineByIndexOffset(ByRef ps As ParseState, ByRef es
+             es.runtime.callReturnHasValue = savedReturnHasValue
+             es.runtime.currentRoutineName = savedRoutineName
+             es.runtime.currentRoutineNodeIdx = savedRoutineNodeIdx
+-            ExecRestoreRoutineVars es, snapshotVars(), snapshotCount, snapshotNextAddr
++            ExecRestoreRoutineVars es, snapshotVars(), snapshotCount, snapshotNextAddr
+             Return 0
+         End If
+ 
+@@ -1189,7 +1252,7 @@ Private Function ExecInvokeRoutineByIndexOffset(ByRef ps As ParseState, ByRef es
+         es.runtime.callReturnHasValue = savedReturnHasValue
+         es.runtime.currentRoutineName = savedRoutineName
+         es.runtime.currentRoutineNodeIdx = savedRoutineNodeIdx
+-        ExecRestoreRoutineVars es, snapshotVars(), snapshotCount, snapshotNextAddr
++        ExecRestoreRoutineVars es, snapshotVars(), snapshotCount, snapshotNextAddr
+         errText = UXB_EXEC_END_SIGNAL_TEXT
+         Return 0
+     End If
+@@ -1223,7 +1286,7 @@ Private Function ExecInvokeRoutineByIndexOffset(ByRef ps As ParseState, ByRef es
+                 es.runtime.callReturnHasValue = savedReturnHasValue
+                 es.runtime.currentRoutineName = savedRoutineName
+                 es.runtime.currentRoutineNodeIdx = savedRoutineNodeIdx
+-                ExecRestoreRoutineVars es, snapshotVars(), snapshotCount, snapshotNextAddr
++                ExecRestoreRoutineVars es, snapshotVars(), snapshotCount, snapshotNextAddr
+                 Return 0
+             End If
+             routineResultEx = convertedReturn
+@@ -1237,13 +1300,40 @@ Private Function ExecInvokeRoutineByIndexOffset(ByRef ps As ParseState, ByRef es
+         valueOut = 0
+     End If
+ 
++    ' B1: cerceve kapanmadan once BYREF bilesik parametrelerin son degerleri alinir.
++    Dim wbFinal(Any) As ExecValue
++    If wbAny <> 0 Then
++        ReDim wbFinal(paramCount - 1)
++        For ai = 0 To paramCount - 1
++            If wbKind(ai) <> 0 Then
++                If ExecGetVarValue(es, paramNames(ai), wbFinal(ai)) = 0 Then ExecValueInit wbFinal(ai)
++            End If
++        Next ai
++    End If
++
+     es.runtime.callContextDepth -= 1
+     es.runtime.callReturnValue = savedReturnValue
+     es.runtime.callReturnValueEx = savedReturnValueEx
+     es.runtime.callReturnHasValue = savedReturnHasValue
+     es.runtime.currentRoutineName = savedRoutineName
+     es.runtime.currentRoutineNodeIdx = savedRoutineNodeIdx
+-    ExecRestoreRoutineVars es, snapshotVars(), snapshotCount, snapshotNextAddr
++    ExecRestoreRoutineVars es, snapshotVars(), snapshotCount, snapshotNextAddr
++
++    If wbAny <> 0 Then
++        For ai = 0 To paramCount - 1
++            Select Case wbKind(ai)
++            Case 1
++                If ExecSetArrayElement(es, wbArrVar(ai), wbElem(ai), wbFinal(ai)) = 0 Then
++                    errText = "exec: BYREF array element write-back failed"
++                    Return 0
++                End If
++            Case 2
++                If ExecWriteResolvedFieldValue(ps, es, wbField(ai), wbFinal(ai), errText) = 0 Then Return 0
++            Case 3
++                If ExecWriteFieldValue(ps, es, wbNode(ai), wbFinal(ai), errText) = 0 Then Return 0
++            End Select
++        Next ai
++    End If
+     Return 1
+ End Function
+ 
+@@ -1449,7 +1539,7 @@ Private Function ExecInvokeRoutineByPreparedArgs(ByRef ps As ParseState, ByRef e
+             es.runtime.callReturnHasValue = savedReturnHasValue
+             es.runtime.currentRoutineName = savedRoutineName
+             es.runtime.currentRoutineNodeIdx = savedRoutineNodeIdx
+-            ExecRestoreRoutineVars es, snapshotVars(), snapshotCount, snapshotNextAddr
++            ExecRestoreRoutineVars es, snapshotVars(), snapshotCount, snapshotNextAddr
+             Return 0
+         End If
+ 
+@@ -1497,7 +1587,7 @@ Private Function ExecInvokeRoutineByPreparedArgs(ByRef ps As ParseState, ByRef e
+         es.runtime.callReturnHasValue = savedReturnHasValue
+         es.runtime.currentRoutineName = savedRoutineName
+         es.runtime.currentRoutineNodeIdx = savedRoutineNodeIdx
+-        ExecRestoreRoutineVars es, snapshotVars(), snapshotCount, snapshotNextAddr
++        ExecRestoreRoutineVars es, snapshotVars(), snapshotCount, snapshotNextAddr
+         errText = UXB_EXEC_END_SIGNAL_TEXT
+         Return 0
+     End If
+@@ -1522,7 +1612,7 @@ Private Function ExecInvokeRoutineByPreparedArgs(ByRef ps As ParseState, ByRef e
+     es.runtime.callReturnHasValue = savedReturnHasValue
+     es.runtime.currentRoutineName = savedRoutineName
+     es.runtime.currentRoutineNodeIdx = savedRoutineNodeIdx
+-    ExecRestoreRoutineVars es, snapshotVars(), snapshotCount, snapshotNextAddr
++    ExecRestoreRoutineVars es, snapshotVars(), snapshotCount, snapshotNextAddr
+     Return 1
+ End Function
+ 
+diff --git a/src/semantic/mir_lower_byref_lvalue.fbs b/src/semantic/mir_lower_byref_lvalue.fbs
+new file mode 100644
+index 0000000..5635b4d
+--- /dev/null
++++ b/src/semantic/mir_lower_byref_lvalue.fbs
+@@ -0,0 +1,149 @@
++#ifndef UXB_MIR_LOWER_BYREF_LVALUE_FBS
++#define UXB_MIR_LOWER_BYREF_LVALUE_FBS
++
++' B1 (2026-11-19): BYREF bilesik sol-deger argumani -- dizi elemani a(i), dizi-TYPE/CLASS alani pts(i).x,
++' TYPE/CLASS alan yolu p.q.x. Kok neden: argumanlar CALL'dan once gecici degiskene degerlendiriliyor, BYREF
++' o geciciye baglaniyor, cagiranin konumu hic yazilmiyordu (AST/MIR/x64/JS sessiz yanlis sonuc).
++' Anlam (tum motorlarda ayni, AST esi exec_call_dispatch_helpers.fbs): konum CAGRIDAN ONCE bir kez cozulur
++' (indeks ifadeleri bir kez, soldan saga diger argumanlarla birlikte degerlendirilir), deger geciciye kopyalanir,
++' gecici BYREF ile gecer, cagri BASARIYLA donunce gecicinin son degeri o konuma yazilir (deger-sonuc). Cagri
++' sirasinda gecici ile konum ayri depodur; bu bilincli ve belgelenmis farktir. Duz degisken BYREF degismez
++' (gercek takma ad). Ek yigin/bellek tahsisi yok: yalniz MIR gecicileri.
++
++Const MIR_BYREF_WB_NONE As Integer = 0
++Const MIR_BYREF_WB_INDEXED As Integer = 1
++Const MIR_BYREF_WB_ARRAY_FIELD As Integer = 2
++Const MIR_BYREF_WB_ARRAY_CLASS_FIELD As Integer = 3
++Const MIR_BYREF_WB_FIELD_PATH As Integer = 4
++
++Type MIRByRefWriteback
++    kind As Integer
++    argNode As Integer
++    arrayName As String
++    indexName As String
++    memberName As String
++    elemType As String
++    receiver As String
++    fieldOffset As Integer
++    fieldSize As Integer
++    storedType As String
++    target As String
++    valueName As String
++End Type
++
++Private Sub MIRByRefWritebackClear(ByRef wb As MIRByRefWriteback)
++    wb.kind = MIR_BYREF_WB_NONE: wb.argNode = -1
++    wb.arrayName = "": wb.indexName = "": wb.memberName = "": wb.elemType = "": wb.receiver = ""
++    wb.fieldOffset = 0: wb.fieldSize = 0: wb.storedType = "": wb.target = "": wb.valueName = ""
++End Sub
++
++Private Function MIRByRefIsIndexedArrayNode(ByRef ps As ParseState, ByRef module As MIRModule, ByVal nodeIdx As Integer) As Integer
++    If nodeIdx < 0 Then Return 0
++    If UCase(Trim(ps.ast.nodes(nodeIdx).kind)) <> "CALL_EXPR" Then Return 0
++    Dim nm As String = ps.ast.nodes(nodeIdx).value
++    If InStr(nm, ".") <> 0 AndAlso MIRIsNamespaceVarName(nm) = 0 Then Return 0
++    If MIRIsKnownArray(module, nm) = 0 Then Return 0
++    If MIRChildCount(ps, nodeIdx) < 1 Then Return 0
++    Return 1
++End Function
++
++' Argumanin cagri oncesi bolumu. wb.kind = NONE ise arguman bilesik sol-deger degildir; cagiran olagan yolu izler.
++Function MIRLowerByRefLValueArg(ByRef ps As ParseState, ByVal argNode As Integer, ByRef module As MIRModule, ByVal fnIdx As Integer, ByRef blkIdx As Integer, ByRef tempSeed As Integer, ByRef wb As MIRByRefWriteback, ByRef argNameOut As String, ByRef errText As String) As Integer
++    MIRByRefWritebackClear wb
++    If argNode < 0 Or argNode >= ps.ast.count Then Return 1
++    Dim k As String = UCase(Trim(ps.ast.nodes(argNode).kind))
++    If k <> "CALL_EXPR" And k <> "FIELD_EXPR" Then Return 1
++    If k = "CALL_EXPR" AndAlso MIRByRefIsIndexedArrayNode(ps, module, argNode) = 0 Then Return 1
++
++    Dim storedType As String
++    If UXBStep3InferExprType(ps, argNode, storedType, errText) = 0 Then Return 0
++    wb.storedType = storedType
++    wb.argNode = argNode
++
++    If k = "CALL_EXPR" Then
++        wb.arrayName = ps.ast.nodes(argNode).value
++        If MIRLowerFlatArrayIndex(ps, argNode, wb.arrayName, module, fnIdx, blkIdx, tempSeed, wb.indexName, errText) = 0 Then Return 0
++        wb.valueName = MIRNextTemp(tempSeed)
++        MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_LOAD_INDEXED, wb.valueName, 2, wb.arrayName, wb.indexName
++        wb.elemType = MIRArrayElementTypeOf(module, wb.arrayName)
++        If UCase(Trim(wb.elemType)) <> "" Then MIRSetLastInstructionMetadata module, fnIdx, blkIdx, wb.elemType
++        wb.kind = MIR_BYREF_WB_INDEXED
++        argNameOut = wb.valueName
++        Return 1
++    End If
++
++    ' FIELD_EXPR: kok bir dizi elemani mi (pts(i).x)?
++    Dim recv As Integer = ps.ast.nodes(argNode).left
++    If MIRByRefIsIndexedArrayNode(ps, module, recv) <> 0 Then
++        wb.arrayName = ps.ast.nodes(recv).value
++        If MIRLowerFlatArrayIndex(ps, recv, wb.arrayName, module, fnIdx, blkIdx, tempSeed, wb.indexName, errText) = 0 Then Return 0
++        wb.memberName = UCase(Trim(ps.ast.nodes(argNode).value))
++        wb.elemType = MIRArrayElementTypeOf(module, wb.arrayName)
++        Dim layoutType As String, layoutErr As String
++        If TypeLayoutResolvePath(ps, wb.elemType, wb.memberName, wb.fieldOffset, layoutType, wb.fieldSize, layoutErr) = 0 Then
++            errText = "mir: BYREF array field layout: " & layoutErr
++            Return 0
++        End If
++        wb.valueName = MIRNextTemp(tempSeed)
++        If MIRFindClassDeclNode(ps, wb.elemType) <> -1 Then
++            wb.receiver = MIRNextTemp(tempSeed)
++            MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_LOAD_INDEXED, wb.receiver, 2, wb.arrayName, wb.indexName
++            MIRSetLastInstructionMetadata module, fnIdx, blkIdx, wb.elemType
++            MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_FIELD_LOAD, wb.valueName, 3, wb.receiver, wb.memberName, LTrim(Str(wb.fieldOffset))
++            wb.kind = MIR_BYREF_WB_ARRAY_CLASS_FIELD
++        Else
++            MIRAppendInstruction module, fnIdx, blkIdx, "MIR_ARRAY_FIELD_LOAD", wb.valueName, 6, wb.arrayName, wb.indexName, wb.memberName, wb.elemType, LTrim(Str(wb.fieldOffset)), LTrim(Str(wb.fieldSize))
++            wb.kind = MIR_BYREF_WB_ARRAY_FIELD
++        End If
++        MIRSetLastInstructionMetadata module, fnIdx, blkIdx, storedType
++        argNameOut = wb.valueName
++        Return 1
++    End If
++
++    ' Alan yolu: yol yazma icin cozulur (salt-okunur/ozellik denetimi isWrite=1 ile burada yapilir).
++    If MIRBuildFieldPath(ps, argNode, wb.target, errText) = 0 Then Return 0
++    If MIRNormalizeFieldPathForAccess(ps, argNode, wb.target, 1, errText) = 0 Then Return 0
++    If MIRLowerExprNode(ps, argNode, module, fnIdx, blkIdx, tempSeed, wb.valueName, errText) = 0 Then Return 0
++    wb.kind = MIR_BYREF_WB_FIELD_PATH
++    argNameOut = wb.valueName
++    Return 1
++End Function
++
++' Cagri sonrasi bolum: gecicinin son degeri konumun saklama tipine donusturulup yazilir.
++Function MIREmitByRefWriteback(ByRef ps As ParseState, ByRef module As MIRModule, ByVal fnIdx As Integer, ByRef blkIdx As Integer, ByRef tempSeed As Integer, ByRef wb As MIRByRefWriteback, ByRef errText As String) As Integer
++    If wb.kind = MIR_BYREF_WB_NONE Then Return 1
++    Dim v As String = wb.valueName
++    If MIRCanonicalTypeName(wb.storedType) <> "STRING" AndAlso Trim(wb.storedType) <> "" Then
++        Dim castName As String = MIRNextTemp(tempSeed)
++        MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CAST, castName, 1, v
++        MIRSetLastInstructionMetadata module, fnIdx, blkIdx, wb.storedType
++        v = castName
++    End If
++    Select Case wb.kind
++    Case MIR_BYREF_WB_INDEXED
++        MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_STORE_INDEXED, "", 3, wb.arrayName, wb.indexName, v
++        If UCase(Trim(wb.elemType)) <> "" Then MIRSetLastInstructionMetadata module, fnIdx, blkIdx, wb.elemType
++    Case MIR_BYREF_WB_ARRAY_FIELD
++        MIRAppendInstruction module, fnIdx, blkIdx, "MIR_ARRAY_FIELD_STORE", "", 7, wb.arrayName, wb.indexName, wb.memberName, v, wb.elemType, LTrim(Str(wb.fieldOffset)), LTrim(Str(wb.fieldSize))
++        MIRSetLastInstructionMetadata module, fnIdx, blkIdx, wb.storedType
++    Case MIR_BYREF_WB_ARRAY_CLASS_FIELD
++        MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_FIELD_STORE, "", 4, wb.receiver, wb.memberName, v, LTrim(Str(wb.fieldOffset))
++        MIRSetLastInstructionMetadata module, fnIdx, blkIdx, wb.storedType
++    Case MIR_BYREF_WB_FIELD_PATH
++        Dim prop As Integer = MIRTryEmitPropertySetterCall(ps, wb.argNode, v, module, fnIdx, blkIdx, tempSeed, errText)
++        If prop = 0 Then Return 0
++        If prop > 0 Then Return 1
++        Dim uni As Integer = MIRTryEmitUnionFieldStore(ps, wb.argNode, wb.target, v, "=", module, fnIdx, blkIdx, tempSeed, errText)
++        If uni = 0 Then Return 0
++        If uni > 0 Then Return 1
++        Dim cls As Integer = MIRTryEmitClassFieldStore(ps, wb.argNode, wb.target, v, module, fnIdx, blkIdx, errText)
++        If cls = 0 Then Return 0
++        If cls < 0 Then
++            MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_STORE_VAR, wb.target, 1, v
++            If Trim(wb.storedType) <> "" Then MIRSetLastInstructionMetadata module, fnIdx, blkIdx, wb.storedType
++        End If
++    End Select
++    Return 1
++End Function
++
++#endif
+diff --git a/src/semantic/mir_lower_expr.fbs b/src/semantic/mir_lower_expr.fbs
+index d4d2d76..84b777d 100644
+--- a/src/semantic/mir_lower_expr.fbs
++++ b/src/semantic/mir_lower_expr.fbs
+@@ -11,6 +11,7 @@ Declare Function MIRLowerExprNode(ByRef ps As ParseState, ByVal nodeIdx As Integ
+ ' S-030 Faz 1B: TASK alici tipi ve TASK OF sonuc tipi, AST yorumlayicisi ve semantik
+ ' kapiyla AYNI kuraldan gelir (type_binding/type_infer_expr.fbs, daha sonra derlenir).
+ #include once "../type_binding/type_infer_expr_decl.fbs"
++#include once "mir_lower_byref_lvalue.fbs"
+ Private Function MIRMemoryModeFromArgs(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef modeOut As String, ByRef argOffsetOut As Integer) As Integer
+     modeOut = "AUTO"
+     argOffsetOut = 0
+@@ -2018,6 +2019,9 @@ Private Function MIRLowerExprNode(ByRef ps As ParseState, ByVal nodeIdx As Integ
+             a1 = callName
+             Dim idx As Integer
+             idx = 2
++            ' B1: BYREF bilesik sol-deger argumanlari (mir_lower_byref_lvalue.fbs); en fazla 15 arguman.
++            Dim exprByRefWb(0 To 15) As MIRByRefWriteback
++            Dim exprByRefWbCount As Integer = 0
+ 
+             If injectReceiver <> 0 Then
+                 a2 = receiverVar
+@@ -2034,8 +2038,19 @@ Private Function MIRLowerExprNode(ByRef ps As ParseState, ByVal nodeIdx As Integ
+                 Dim argName As String
+                 Dim argKind As String
+                 argKind = UCase(Trim(ps.ast.nodes(ch).kind))
++                Dim exprArgIsByRef As Integer = 0
++                If callFunctionIndex >= 0 AndAlso callParamIndex < module.functions(callFunctionIndex).paramVarCount AndAlso callParamIndex <= UBound(module.functions(callFunctionIndex).paramByRef) Then
++                    If module.functions(callFunctionIndex).paramByRef(callParamIndex) <> 0 Then exprArgIsByRef = 1
++                End If
+                 If (callName = "LEN" Or callName = "ASC" Or callName = "VAL") And argKind = "STRING" Then
+                     argName = Chr(34) & ps.ast.nodes(ch).value & Chr(34)
++                ElseIf exprArgIsByRef <> 0 AndAlso exprByRefWbCount <= 15 Then
++                    If MIRLowerByRefLValueArg(ps, ch, module, fnIdx, blkIdx, tempSeed, exprByRefWb(exprByRefWbCount), argName, errText) = 0 Then Return 0
++                    If exprByRefWb(exprByRefWbCount).kind <> MIR_BYREF_WB_NONE Then
++                        exprByRefWbCount += 1
++                    ElseIf MIRLowerExprNode(ps, ch, module, fnIdx, blkIdx, tempSeed, argName, errText) = 0 Then
++                        Return 0
++                    End If
+                 Else
+                     If MIRLowerExprNode(ps, ch, module, fnIdx, blkIdx, tempSeed, argName, errText) = 0 Then Return 0
+                 End If
+@@ -2071,6 +2086,12 @@ Private Function MIRLowerExprNode(ByRef ps As ParseState, ByVal nodeIdx As Integ
+ 
+             MIRSetCurrentSourceFromAstNode ps, nodeIdx
+             MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, t, childCount + 1, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16
++            MIRSetLastInstructionMetadata module, fnIdx, blkIdx, callResultType, ffiStubId, ffiArgStart
++            For wbI As Integer = 0 To exprByRefWbCount - 1
++                If MIREmitByRefWriteback(ps, module, fnIdx, blkIdx, tempSeed, exprByRefWb(wbI), errText) = 0 Then Return 0
++            Next wbI
++            valueNameOut = t
++            Return 1
+         End If
+         MIRSetLastInstructionMetadata module, fnIdx, blkIdx, callResultType, ffiStubId, ffiArgStart
+ 
+diff --git a/src/semantic/mir_lower_stmt.fbs b/src/semantic/mir_lower_stmt.fbs
+index b03c8f4..a265630 100644
+--- a/src/semantic/mir_lower_stmt.fbs
++++ b/src/semantic/mir_lower_stmt.fbs
+@@ -999,6 +999,10 @@ Private Function MIRLowerTopLevelStmtCallDispatch(ByRef ps As ParseState, ByVal
+         stmtParamIndex = 1
+     End If
+ 
++    ' B1: BYREF bilesik sol-deger argumanlari (mir_lower_byref_lvalue.fbs).
++    Dim stmtByRefWb(0 To 15) As MIRByRefWriteback
++    Dim stmtByRefWbCount As Integer = 0
++
+     Dim rawArgCount As Integer
+     rawArgCount = MIRChildCount(ps, stmtIdx)
+     For cPos = 0 To rawArgCount - 1
+@@ -1008,7 +1012,20 @@ Private Function MIRLowerTopLevelStmtCallDispatch(ByRef ps As ParseState, ByVal
+         If cArgNode = -1 Then errText = "mir: CALL argument missing": Return 0
+ 
+         Dim cArgName As String
+-        If MIRLowerExprNode(ps, cArgNode, module, fnIdx, blkIdx, tempSeed, cArgName, errText) = 0 Then Return 0
++        Dim stmtArgIsByRef As Integer = 0
++        If stmtCallFunctionIndex >= 0 AndAlso stmtParamIndex < module.functions(stmtCallFunctionIndex).paramVarCount AndAlso stmtParamIndex <= UBound(module.functions(stmtCallFunctionIndex).paramByRef) Then
++            If module.functions(stmtCallFunctionIndex).paramByRef(stmtParamIndex) <> 0 Then stmtArgIsByRef = 1
++        End If
++        If stmtArgIsByRef <> 0 AndAlso stmtByRefWbCount <= 15 Then
++            If MIRLowerByRefLValueArg(ps, cArgNode, module, fnIdx, blkIdx, tempSeed, stmtByRefWb(stmtByRefWbCount), cArgName, errText) = 0 Then Return 0
++            If stmtByRefWb(stmtByRefWbCount).kind <> MIR_BYREF_WB_NONE Then
++                stmtByRefWbCount += 1
++            ElseIf MIRLowerExprNode(ps, cArgNode, module, fnIdx, blkIdx, tempSeed, cArgName, errText) = 0 Then
++                Return 0
++            End If
++        ElseIf MIRLowerExprNode(ps, cArgNode, module, fnIdx, blkIdx, tempSeed, cArgName, errText) = 0 Then
++            Return 0
++        End If
+ 
+         If stmtCallFunctionIndex >= 0 AndAlso stmtParamIndex < module.functions(stmtCallFunctionIndex).paramVarCount Then
+             If stmtParamIndex > UBound(module.functions(stmtCallFunctionIndex).paramByRef) OrElse module.functions(stmtCallFunctionIndex).paramByRef(stmtParamIndex) = 0 Then
+@@ -1044,6 +1061,9 @@ Private Function MIRLowerTopLevelStmtCallDispatch(ByRef ps As ParseState, ByVal
+     MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, "", argCount + 1, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15, c16
+     MIRSetLastInstructionMetadata module, fnIdx, blkIdx, stmtFfiReturnType, stmtFfiStubId, stmtFfiArgStart
+     MIREmitTryEscalationCheck module, fnIdx, blkIdx, tempSeed
++    For stmtWbI As Integer = 0 To stmtByRefWbCount - 1
++        If MIREmitByRefWriteback(ps, module, fnIdx, blkIdx, tempSeed, stmtByRefWb(stmtWbI), errText) = 0 Then Return 0
++    Next stmtWbI
+     Return 1
+ End Function
+ 
+diff --git a/src/semantic/semantic_parse_family.fbs b/src/semantic/semantic_parse_family.fbs
+index 9e583c6..1519023 100644
+--- a/src/semantic/semantic_parse_family.fbs
++++ b/src/semantic/semantic_parse_family.fbs
+@@ -94,14 +94,32 @@ Private Function SemParseFamilyHelperCode(ByVal kind As Long, ByVal form As Long
+     Return code
+ End Function
+ 
+-' Cikis argumani: yalniz yalin degisken. Dizi elemani ve UDT alani REDDEDILIR: BYREF bilesik sol-deger
+-' AST/MIR/JS/x64'te kopya olarak geciyor (cagiran degismiyor; olculen bulgu 2026-11-19, kok neden genel BYREF
+-' sol-deger eksigi). Sessiz yanlis sonuc yerine acik derleme hatasi; genel duzeltme gelince buraya alan eklenir.
++' Bildirilmis (DIM/REDIM sinirli) dizi adi mi? Ayni adli CALL_EXPR'in yazilabilir dizi elemani mi yoksa
++' fonksiyon cagrisi mi oldugunu ayirir (fonksiyon sonucu cikis argumani olamaz).
++Private Function SemParseFamilyIsArrayName(ByRef ps As ParseState, ByRef nameRaw As String) As Integer
++    Dim target As String = UCase(Trim(nameRaw))
++    For i As Integer = 0 To ps.ast.count - 1
++        Dim k As String = UCase(Trim(ps.ast.nodes(i).kind))
++        If k <> "DIM_DECL" And k <> "REDIM_DECL" Then Continue For
++        If UCase(Trim(ps.ast.nodes(i).value)) <> target Then Continue For
++        Dim ch As Integer = ps.ast.nodes(i).firstChild
++        Do While ch <> -1
++            If UCase(Trim(ps.ast.nodes(ch).kind)) = "DIM_BOUNDS" Then Return 1
++            ch = ps.ast.nodes(ch).nextSibling
++        Loop
++    Next i
++    Return 0
++End Function
++
++' Cikis argumani: degisken, alan (p.x, pts(i).x) veya dizi elemani a(i). Bilesik sol-deger BYREF'i B1
++' (deger-sonuc; mir_lower_byref_lvalue.fbs + exec_call_dispatch_helpers.fbs) ile tum motorlarda yazilir.
+ Private Function SemParseFamilyIsWritable(ByRef ps As ParseState, ByVal nodeIdx As Integer) As Integer
+     If nodeIdx < 0 Then Return 0
+     Select Case UCase(Trim(ps.ast.nodes(nodeIdx).kind))
+-    Case "IDENT", "IDENTIFIER"
++    Case "IDENT", "IDENTIFIER", "FIELD_EXPR"
+         Return 1
++    Case "CALL_EXPR"
++        Return SemParseFamilyIsArrayName(ps, ps.ast.nodes(nodeIdx).value)
+     End Select
+     Return 0
+ End Function
+@@ -134,11 +152,11 @@ Private Function SemNormalizeParseFamilyCalls(ByRef ps As ParseState, ByRef errT
+         Loop
+         If argCount < 1 Then errText = "semantic: " & userName & " needs the text to parse": Return 0
+         If argCount >= 2 AndAlso SemParseFamilyIsWritable(ps, args(1)) = 0 Then
+-            errText = "semantic: " & userName & ": argument 2 (result) must be a plain variable of type " & UXBParseFamilyTypeName(kind)
++            errText = "semantic: " & userName & ": argument 2 (result) must be a variable, field or array element of type " & UXBParseFamilyTypeName(kind)
+             Return 0
+         End If
+         If argCount = 3 AndAlso SemParseFamilyIsWritable(ps, args(2)) = 0 Then
+-            errText = "semantic: " & userName & ": argument 3 (error code) must be a plain I32 variable"
++            errText = "semantic: " & userName & ": argument 3 (error code) must be an I32 variable, field or array element"
+             Return 0
+         End If
+         ps.ast.nodes(i).value = UXBParseFamilyHelperName(kind, argCount)

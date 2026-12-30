@@ -1,0 +1,86 @@
+--- a/runtime/js/common/ux_runtime_core.js
++++ b/runtime/js/common/ux_runtime_core.js
+@@ -267,6 +267,22 @@
+     },
+   };
+ 
++  // S-097/S-101: check the original JS integer index *before* it can be
++  // truncated by bitwise conversion.  A 2^32 index must never alias element 0.
++  const arrayIndex = (array, index) => {
++    if (!Array.isArray(array)) return fail("UXB_ARRAY_TARGET_MISSING", "array target is not an array");
++    const ix = Number(index);
++    const lo = Number(array.__uxbLower ?? 0);
++    if (!Number.isSafeInteger(ix) || !Number.isSafeInteger(lo)) {
++      return fail("UXB_ARRAY_INDEX", "array index out of bounds");
++    }
++    const offset = ix - lo;
++    if (!Number.isSafeInteger(offset) || offset < 0 || offset >= array.length) {
++      return fail("UXB_ARRAY_INDEX", "array index out of bounds");
++    }
++    return offset;
++  };
++
+   uxb.data = {
+     arrayNew(length = 0, fill = 0, lower = 0) {
+       const arr = Array(Number(length) || 0).fill(fill);
+@@ -289,15 +305,11 @@
+       return array;
+     },
+     arrayLoad(array, index) {
+-      if (!array) return 0;
+-      const i = (Number(index) | 0) - (Number(array.__uxbLower) || 0);
+-      if (i < 0 || i >= array.length) return fail("UXB_ARRAY_INDEX", "array index out of bounds");
++      const i = arrayIndex(array, index);
+       return array[i] ?? 0;
+     },
+     arrayStore(array, index, value) {
+-      if (!array) return fail("UXB_ARRAY_TARGET_MISSING", "arrayStore target is missing");
+-      const i = (Number(index) | 0) - (Number(array.__uxbLower) || 0);
+-      if (i < 0 || i >= array.length) return fail("UXB_ARRAY_INDEX", "array index out of bounds");
++      const i = arrayIndex(array, index);
+       array[i] = value;
+       return value;
+     },
+--- a/src/codegen/js/runtime/js_runtime_embedded_generated.fbs
++++ b/src/codegen/js/runtime/js_runtime_embedded_generated.fbs
+@@ -275,6 +275,22 @@
+     s &= "    }," & Chr(10)
+     s &= "  };" & Chr(10)
+     s &= "" & Chr(10)
++    s &= "  // S-097/S-101: check the original JS integer index *before* it can be" & Chr(10)
++    s &= "  // truncated by bitwise conversion.  A 2^32 index must never alias element 0." & Chr(10)
++    s &= "  const arrayIndex = (array, index) => {" & Chr(10)
++    s &= "    if (!Array.isArray(array)) return fail(""UXB_ARRAY_TARGET_MISSING"", ""array target is not an array"");" & Chr(10)
++    s &= "    const ix = Number(index);" & Chr(10)
++    s &= "    const lo = Number(array.__uxbLower ?? 0);" & Chr(10)
++    s &= "    if (!Number.isSafeInteger(ix) || !Number.isSafeInteger(lo)) {" & Chr(10)
++    s &= "      return fail(""UXB_ARRAY_INDEX"", ""array index out of bounds"");" & Chr(10)
++    s &= "    }" & Chr(10)
++    s &= "    const offset = ix - lo;" & Chr(10)
++    s &= "    if (!Number.isSafeInteger(offset) || offset < 0 || offset >= array.length) {" & Chr(10)
++    s &= "      return fail(""UXB_ARRAY_INDEX"", ""array index out of bounds"");" & Chr(10)
++    s &= "    }" & Chr(10)
++    s &= "    return offset;" & Chr(10)
++    s &= "  };" & Chr(10)
++    s &= "" & Chr(10)
+     s &= "  uxb.data = {" & Chr(10)
+     s &= "    arrayNew(length = 0, fill = 0, lower = 0) {" & Chr(10)
+     s &= "      const arr = Array(Number(length) || 0).fill(fill);" & Chr(10)
+@@ -297,15 +313,11 @@
+     s &= "      return array;" & Chr(10)
+     s &= "    }," & Chr(10)
+     s &= "    arrayLoad(array, index) {" & Chr(10)
+-    s &= "      if (!array) return 0;" & Chr(10)
+-    s &= "      const i = (Number(index) | 0) - (Number(array.__uxbLower) || 0);" & Chr(10)
+-    s &= "      if (i < 0 || i >= array.length) return fail(""UXB_ARRAY_INDEX"", ""array index out of bounds"");" & Chr(10)
++    s &= "      const i = arrayIndex(array, index);" & Chr(10)
+     s &= "      return array[i] ?? 0;" & Chr(10)
+     s &= "    }," & Chr(10)
+     s &= "    arrayStore(array, index, value) {" & Chr(10)
+-    s &= "      if (!array) return fail(""UXB_ARRAY_TARGET_MISSING"", ""arrayStore target is missing"");" & Chr(10)
+-    s &= "      const i = (Number(index) | 0) - (Number(array.__uxbLower) || 0);" & Chr(10)
+-    s &= "      if (i < 0 || i >= array.length) return fail(""UXB_ARRAY_INDEX"", ""array index out of bounds"");" & Chr(10)
++    s &= "      const i = arrayIndex(array, index);" & Chr(10)
+     s &= "      array[i] = value;" & Chr(10)
+     s &= "      return value;" & Chr(10)
+     s &= "    }," & Chr(10)

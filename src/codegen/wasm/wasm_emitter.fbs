@@ -1631,6 +1631,61 @@ Private Function UXBWasmPruneUnusedHostImports(ByRef watText As String) As Strin
     Return resultText
 End Function
 
+' S-347: the string runtime is embedded as a complete helper set. A helper
+' that is never called must not keep its host import alive through its own dead body.
+' Keep exported helpers and user functions; remove only unexported string
+' helpers, iteratively so removing a caller can make another helper dead.
+Private Function UXBWasmFunctionBlockEnd(ByRef watText As String, ByVal startPos As Integer) As Integer
+    Dim depth As Integer = 0
+    Dim i As Integer = startPos
+    Dim n As Integer = Len(watText)
+    Do While i <= n
+        Dim ch As String = Mid(watText, i, 1)
+        If ch = "(" Then
+            depth += 1
+        ElseIf ch = ")" Then
+            depth -= 1
+            If depth = 0 Then Return i
+        End If
+        i += 1
+    Loop
+    Return n
+End Function
+
+Private Function UXBWasmPruneUnusedStringRuntimeFunctions(ByRef watText As String) As String
+    Dim changed As Integer = 1
+    Do While changed <> 0
+        changed = 0
+        Dim scan As Integer = InStr(1, watText, "  (func $")
+        Do While scan > 0
+            Dim lineEnd As Integer = InStr(scan, watText, Chr(10))
+            If lineEnd = 0 Then lineEnd = Len(watText)
+            Dim lineText As String = Mid(watText, scan, lineEnd - scan + 1)
+            Dim funcAt As Integer = InStr(lineText, "(func $")
+            Dim nameStart As Integer = scan + funcAt + 6
+            Dim nameEnd As Integer = nameStart
+            Do While nameEnd <= Len(watText)
+                Dim c As String = Mid(watText, nameEnd, 1)
+                If c = " " Or c = ")" Or c = Chr(10) Or c = Chr(13) Then Exit Do
+                nameEnd += 1
+            Loop
+            Dim fnName As String = Mid(watText, nameStart, nameEnd - nameStart)
+            If Left(fnName, 10) = "__uxb_str_" AndAlso InStr(lineText, "(export") = 0 Then
+                Dim blockEnd As Integer = UXBWasmFunctionBlockEnd(watText, scan)
+                If UXBWasmNameReferenced(watText, fnName, scan, blockEnd) = 0 Then
+                    watText = Left(watText, scan - 1) & Mid(watText, blockEnd + 1)
+                    changed = 1
+                    Exit Do
+                End If
+                scan = InStr(blockEnd + 1, watText, "  (func $")
+            Else
+                scan = InStr(lineEnd + 1, watText, "  (func $")
+            End If
+        Loop
+    Loop
+    Return watText
+End Function
+
 Public Function UXBWasmEmitWatFromMIR(ByRef module As MIRModule, ByRef watPath As String, ByRef manifestPath As String, ByRef errText As String) As Integer
     Dim outText As String
     Dim i As Integer
@@ -1748,6 +1803,7 @@ Public Function UXBWasmEmitWatFromMIR(ByRef module As MIRModule, ByRef watPath A
     If gUxbWasmNeedIpow64 <> 0 Then outText &= UXBWasmIpow64Wat()
     If gUxbWasmNeedShift <> 0 Then outText &= UXBWasmShiftWat("i32", 31) & UXBWasmShiftWat("i64", 63)
     outText &= gWasmStringData & ")" & Chr(10)
+    outText = UXBWasmPruneUnusedStringRuntimeFunctions(outText)
     outText = UXBWasmPruneUnusedHostImports(outText)
     ' Literal pages precede memory.grow (GOSUB); never overlap VIRTUAL or UNION.
     Dim memoryPages As Integer = (gWasmStringCursor + 65535) \ 65536

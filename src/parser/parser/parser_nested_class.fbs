@@ -1,0 +1,200 @@
+#ifndef UXB_PARSER_NESTED_CLASS_FBS
+#define UXB_PARSER_NESTED_CLASS_FBS
+
+' S-557 A (Codex+Claude ortak karar 2026-12-30): ic ice sinif.
+'   CLASS Dis
+'       CLASS Ic ... END CLASS        <- dis sinifta kisa adiyla (Ic) gorunur
+'   END CLASS
+'   DIM x AS Dis.Ic = NEW Dis.Ic()    <- disaridan kanonik ad Dis.Ic
+' Ic statik ic sinif: dis nesnenin THIS/alanlarini gormez. Ayristirmadan once belirtec duzeyinde:
+'   1) ic sinifin belirtecleri dis sinifin ONUNE tasinir, adi gizli `Dis__Ic` olur (public sozdizimi degil);
+'   2) her `Dis . Ic` uclusu tek `Dis__Ic` belirteci olur; dis ve ic sinif icindeki kisa `Ic` adi da (onunde nokta yoksa).
+' `PRIVATE CLASS Ic`: dis sinifin disindan `Dis.Ic` -> UXB_ACCESS_DENIED. Derinlik sinirsiz (Dis.Ic.Alt).
+
+Private Function UxbNcIsStmtStart(ByRef t As TokenList, ByVal i As Integer) As Integer
+    If i <= 0 Then Return 1
+    Dim p As Token = TokenListAt(t, i - 1)
+    If p.kind = "EOL" Then Return 1
+    If p.kind = "OP" AndAlso p.lexeme = ":" Then Return 1
+    Return 0
+End Function
+
+Private Function UxbNcIsWord(ByRef tk As Token, ByRef w As String) As Integer
+    If tk.kind <> "KEYWORD" AndAlso tk.kind <> "IDENT" Then Return 0
+    If UCase(tk.lexeme) = w Then Return 1
+    Return 0
+End Function
+
+' i bir sinif basliginin ilk belirteci mi? classAt = CLASS belirteci, nameAt = ad, privOut = PRIVATE oneki
+Private Function UxbNcClassHeader(ByRef t As TokenList, ByVal i As Integer, ByRef classAt As Integer, ByRef privOut As Integer) As Integer
+    privOut = 0
+    If UxbNcIsStmtStart(t, i) = 0 Then Return 0
+    Dim a As Token = TokenListAt(t, i)
+    Dim j As Integer = i
+    Dim au As String = UCase(a.lexeme)
+    If a.kind = "KEYWORD" Or a.kind = "IDENT" Then
+        If au = "PRIVATE" Or au = "PUBLIC" Then
+            If au = "PRIVATE" Then privOut = 1
+            j += 1
+            a = TokenListAt(t, j)
+            au = UCase(a.lexeme)
+        End If
+        If au = "ABSTRACT" Or au = "FINAL" Or au = "SEALED" Or au = "IMMUTABLE" Then
+            j += 1
+            a = TokenListAt(t, j)
+        End If
+    End If
+    If a.kind <> "KEYWORD" OrElse UCase(a.lexeme) <> "CLASS" Then Return 0
+    If TokenListAt(t, j + 1).kind <> "IDENT" Then Return 0
+    classAt = j
+    Return 1
+End Function
+
+Private Function UxbNcIsEndClass(ByRef t As TokenList, ByVal i As Integer) As Integer
+    If UxbNcIsStmtStart(t, i) = 0 Then Return 0
+    Dim a As Token = TokenListAt(t, i)
+    If a.kind <> "KEYWORD" OrElse UCase(a.lexeme) <> "END" Then Return 0
+    Dim b As Token = TokenListAt(t, i + 1)
+    If b.kind <> "KEYWORD" OrElse UCase(b.lexeme) <> "CLASS" Then Return 0
+    Return 1
+End Function
+
+' baslik i'den baslayan sinifin END CLASS satirinin son belirteci (EOL dahil); bulunamazsa -1
+Private Function UxbNcClassEnd(ByRef t As TokenList, ByVal i As Integer) As Integer
+    Dim depth As Integer = 0
+    Dim k As Integer = i
+    Do While k < t.count
+        Dim ca As Integer, pv As Integer
+        If UxbNcClassHeader(t, k, ca, pv) <> 0 Then
+            depth += 1
+            k = ca + 2
+            Continue Do
+        End If
+        If UxbNcIsEndClass(t, k) <> 0 Then
+            depth -= 1
+            If depth = 0 Then
+                Dim e As Integer = k + 1
+                If TokenListAt(t, e + 1).kind = "EOL" Then e += 1
+                Return e
+            End If
+            k += 2
+            Continue Do
+        End If
+        k += 1
+    Loop
+    Return -1
+End Function
+
+Private Sub UxbNcSetName(ByRef tk As Token, ByRef nm As String)
+    tk.lexeme = nm
+    tk.rawLexeme = nm
+    tk.canonicalLexeme = nm
+    tk.length = Len(nm)
+    tk.lexemeLength = Len(nm)
+End Sub
+
+Function ParserHoistNestedClasses(ByRef ps As ParseState) As Integer
+    Dim guard As Integer = 0
+    Do
+        guard += 1
+        If guard > 4096 Then Return 1
+        ' ilk ic ice sinifi bul: o = dis baslik, s = ic baslik
+        Dim o As Integer = -1, s As Integer = -1, oName As String, sPriv As Integer = 0, sClassAt As Integer = -1, oEnd As Integer = -1
+        Dim i As Integer = 0
+        Do While i < ps.lx.tokens.count
+            Dim ca As Integer, pv As Integer
+            If UxbNcClassHeader(ps.lx.tokens, i, ca, pv) <> 0 Then
+                Dim ce As Integer = UxbNcClassEnd(ps.lx.tokens, i)
+                If ce < 0 Then Return 1
+                Dim k As Integer = ca + 2
+                Do While k < ce
+                    Dim ca2 As Integer, pv2 As Integer
+                    If UxbNcClassHeader(ps.lx.tokens, k, ca2, pv2) <> 0 Then
+                        o = i: oEnd = ce: oName = TokenListAt(ps.lx.tokens, ca + 1).lexeme
+                        s = k: sClassAt = ca2: sPriv = pv2
+                        Exit Do
+                    End If
+                    k += 1
+                Loop
+                If s >= 0 Then Exit Do
+                i = ce + 1
+                Continue Do
+            End If
+            i += 1
+        Loop
+        If s < 0 Then Return 1
+
+        Dim sEnd As Integer = UxbNcClassEnd(ps.lx.tokens, s)
+        If sEnd < 0 Then Return 1
+        Dim iName As String = TokenListAt(ps.lx.tokens, sClassAt + 1).lexeme
+        Dim nName As String = oName & "__" & iName
+        Dim oU As String = UCase(oName), iU As String = UCase(iName)
+
+        ' yeni dizi: [0,o) + ic [s,sEnd] (PRIVATE oneki atilir) + dis [o,s) + (sEnd,son]
+        Dim nt As TokenList
+        TokenListInit nt
+        Dim newInnerStart As Integer, newInnerEnd As Integer, newOuterEnd As Integer
+        Dim q As Integer
+        For q = 0 To o - 1
+            TokenListEnsureCapacity nt, nt.count + 1: nt.items(nt.count) = TokenListAt(ps.lx.tokens, q): nt.count += 1
+        Next q
+        newInnerStart = nt.count
+        For q = s To sEnd
+            If q < sClassAt AndAlso UxbNcIsWord(TokenListAt(ps.lx.tokens, q), "PRIVATE") <> 0 Then Continue For
+            If q < sClassAt AndAlso UxbNcIsWord(TokenListAt(ps.lx.tokens, q), "PUBLIC") <> 0 Then Continue For
+            TokenListEnsureCapacity nt, nt.count + 1: nt.items(nt.count) = TokenListAt(ps.lx.tokens, q): nt.count += 1
+        Next q
+        If nt.count > 0 AndAlso nt.items(nt.count - 1).kind <> "EOL" Then
+            Dim eolTok As Token = TokenListAt(ps.lx.tokens, sEnd)
+            eolTok.kind = "EOL": eolTok.tokKind = TokKindFromString("EOL"): UxbNcSetName eolTok, ""
+            TokenListEnsureCapacity nt, nt.count + 1: nt.items(nt.count) = eolTok: nt.count += 1
+        End If
+        newInnerEnd = nt.count - 1
+        For q = o To s - 1
+            TokenListEnsureCapacity nt, nt.count + 1: nt.items(nt.count) = TokenListAt(ps.lx.tokens, q): nt.count += 1
+        Next q
+        For q = sEnd + 1 To oEnd
+            TokenListEnsureCapacity nt, nt.count + 1: nt.items(nt.count) = TokenListAt(ps.lx.tokens, q): nt.count += 1
+        Next q
+        newOuterEnd = nt.count - 1
+        For q = oEnd + 1 To ps.lx.tokens.count - 1
+            TokenListEnsureCapacity nt, nt.count + 1: nt.items(nt.count) = TokenListAt(ps.lx.tokens, q): nt.count += 1
+        Next q
+
+        ' adlar: Dis . Ic uclusu -> Dis__Ic (her yerde); kisa Ic -> Dis__Ic (yalniz ic ve dis sinif araliginda, onunde nokta yoksa)
+        Dim rt As TokenList
+        TokenListInit rt
+        Dim w As Integer = 0
+        Do While w < nt.count
+            Dim tk As Token = nt.items(w)
+            If tk.kind = "IDENT" AndAlso UCase(tk.lexeme) = oU AndAlso w + 2 < nt.count _
+               AndAlso nt.items(w + 1).kind = "OP" AndAlso nt.items(w + 1).lexeme = "." _
+               AndAlso nt.items(w + 2).kind = "IDENT" AndAlso UCase(nt.items(w + 2).lexeme) = iU _
+               AndAlso (w = 0 OrElse nt.items(w - 1).kind <> "OP" OrElse nt.items(w - 1).lexeme <> ".") Then
+                If sPriv <> 0 AndAlso (w < newInnerStart OrElse w > newOuterEnd) Then
+                    ps.lastError = "UXB_ACCESS_DENIED: nested class " & oName & "." & iName & " is PRIVATE to class " & oName & " [" & LTrim(Str(tk.lineNo)) & ":" & LTrim(Str(tk.colNo)) & "]"
+                    Return 0
+                End If
+                UxbNcSetName tk, nName
+                TokenListEnsureCapacity rt, rt.count + 1: rt.items(rt.count) = tk: rt.count += 1
+                w += 3
+                Continue Do
+            End If
+            If tk.kind = "IDENT" AndAlso UCase(tk.lexeme) = iU AndAlso w >= newInnerStart AndAlso w <= newOuterEnd _
+               AndAlso (w = 0 OrElse nt.items(w - 1).kind <> "OP" OrElse nt.items(w - 1).lexeme <> ".") Then
+                UxbNcSetName tk, nName
+            End If
+            TokenListEnsureCapacity rt, rt.count + 1: rt.items(rt.count) = tk: rt.count += 1
+            w += 1
+        Loop
+        TokenListClear ps.lx.tokens
+        For q = 0 To rt.count - 1
+            TokenListEnsureCapacity ps.lx.tokens, ps.lx.tokens.count + 1
+            ps.lx.tokens.items(ps.lx.tokens.count) = rt.items(q)
+            ps.lx.tokens.count += 1
+        Next q
+    Loop
+    Return 1
+End Function
+
+#endif

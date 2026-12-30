@@ -262,7 +262,16 @@ Private Function UXBWasmTypedInstruction(ByRef m As MIRModule, ByRef ins As MIRI
             s &= UXBWasmTypedValue(ins.operands(0), extTarget)
             If bigOpIndex = 13 Then s &= "      i32.const 0" & Chr(10) Else s &= UXBWasmTypedValue(ins.operands(1), extTarget)
             Dim bigWantsNumber As Integer = IIf(UXBWasmIsExternalBig(extTarget) <> 0 And bigOpIndex < 7, 2, IIf(bigOpIndex >= 7 And bigOpIndex <= 12, 1, IIf(UXBWasmIsBigInteger(resultType) = 0 And UXBWasmIsExternalBig(resultType) = 0, 1, 0)))
-            s &= "      i32.const " & LTrim(Str(bigWantsNumber)) & Chr(10) & "      call $uxb_host_call4" & Chr(10)
+            Dim bigKindCode As Integer = 0
+            If UXBWasmIsExternalBig(extTarget) <> 0 Then
+                Select Case UCase(Trim(extTarget))
+                Case "BIGF": bigKindCode = 3
+                Case "BIGD": bigKindCode = 4
+                Case "BALL": bigKindCode = 5
+                End Select
+            End If
+            Dim bigMode As Integer = IIf(bigKindCode <> 0, bigKindCode * 10 + bigWantsNumber, bigWantsNumber)
+            s &= "      i32.const " & LTrim(Str(bigMode)) & Chr(10) & "      call $uxb_host_call4" & Chr(10)
             If bigWantsNumber <> 0 Then s &= UXBWasmConvert("I32", resultType)
             Return s & UXBWasmEmitVarSet(ins.result)
         End If
@@ -279,7 +288,7 @@ Private Function UXBWasmTypedInstruction(ByRef m As MIRModule, ByRef ins As MIRI
             End If
             Dim bigInitValueType As String = UXBWasmValueType(ins.operands(2))
             Dim bigInitTarget As String = IIf(UXBWasmIsText(bigInitValueType) <> 0, "STRING", IIf(UXBWasmIsExternalBig(bigKind), bigKind, "BIGINT"))
-            s = UXBWasmBigService(0, UXBWasmTypedValue(ins.operands(2), bigInitTarget))
+            s = UXBWasmBigService(0, UXBWasmTypedValue(ins.operands(2), bigInitTarget), bigInitTarget)
             If ins.result <> "" Then
                 ' The lowering stamps BIGINIT's temp with a generic big type; on this target it holds BIGINT text, and
                 ' the instructions that read it must see that (a store would otherwise convert the handle as a number).
@@ -291,7 +300,7 @@ Private Function UXBWasmTypedInstruction(ByRef m As MIRModule, ByRef ins As MIRI
         End If
         If (bigCallName = "PRINT" Or bigCallName = "STR" Or bigCallName = "STR$") AndAlso ins.operandCount >= 2 Then
             If UXBWasmIsBigInteger(UXBWasmValueType(ins.operands(1))) <> 0 Or UXBWasmIsExternalBig(UXBWasmValueType(ins.operands(1))) <> 0 Then
-                s = UXBWasmBigService(14, UXBWasmEmitValue(ins.operands(1)))
+                s = UXBWasmBigService(14, UXBWasmEmitValue(ins.operands(1)), UXBWasmValueType(ins.operands(1)))
                 If bigCallName = "PRINT" Then Return s & "      call $uxb_print_string" & Chr(10)
                 If ins.result <> "" Then Return s & UXBWasmEmitVarSet(ins.result)
                 Return s & "      drop" & Chr(10)

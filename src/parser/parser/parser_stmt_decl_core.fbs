@@ -463,11 +463,8 @@ Private Function ParseClassConstructorDecl(ByRef ps As ParseState, ByVal classNo
         Return 0
     End If
 
-    If HasClassConstructorDecl(ps, classNode) Then
-        ps.lastError = "CLASS: duplicate CONSTRUCTOR declaration"
-        Return -1
-    End If
-
+    ' S-560: a class may declare several constructors that differ in parameter count
+    ' (semantic_ctor_overload.fbs lowers them); the same count twice stays an error (checked below).
     Dim ctorTok As Token
     ctorTok = CurToken(ps)
     AdvanceTok ps
@@ -481,6 +478,31 @@ Private Function ParseClassConstructorDecl(ByRef ps As ParseState, ByVal classNo
     ctorNode = MakeNodeFromToken(ps, "CLASS_CONSTRUCTOR_DECL", "", currentAccess, ctorTok)
 
     If ParseClassMemberParamList(ps, ctorNode, "CONSTRUCTOR") = 0 Then Return -1
+
+    If HasClassConstructorDecl(ps, classNode) Then
+        Dim newArity As Integer = 0
+        Dim pc As Integer = ps.ast.nodes(ctorNode).firstChild
+        Do While pc <> -1
+            If UCase(ps.ast.nodes(pc).kind) = "PARAM_DECL" Then newArity += 1
+            pc = ps.ast.nodes(pc).nextSibling
+        Loop
+        Dim oc As Integer = ps.ast.nodes(classNode).firstChild
+        Do While oc <> -1
+            If UCase(ps.ast.nodes(oc).kind) = "CLASS_CONSTRUCTOR_DECL" Then
+                Dim oldArity As Integer = 0
+                Dim opc As Integer = ps.ast.nodes(oc).firstChild
+                Do While opc <> -1
+                    If UCase(ps.ast.nodes(opc).kind) = "PARAM_DECL" Then oldArity += 1
+                    opc = ps.ast.nodes(opc).nextSibling
+                Loop
+                If oldArity = newArity Then
+                    ps.lastError = "CLASS: duplicate CONSTRUCTOR declaration (UXB_CTOR_DUPLICATE_ARITY: two constructors with " & LTrim(Str(newArity)) & " parameters; constructors overload by parameter count)"
+                    Return -1
+                End If
+            End If
+            oc = ps.ast.nodes(oc).nextSibling
+        Loop
+    End If
 
     If UXBClassDeclMatchKeywordLike(ps, "AS") Then
         ps.lastError = "CONSTRUCTOR: return type is not allowed"
@@ -962,6 +984,27 @@ Private Function ParseClassPropertyDecl(ByRef ps As ParseState, ByVal classNode 
         ASTAddChild ps.ast, propertyNode, finalSetFlag
     End If
 
+    ' S-411: a body-less read/write PROPERTY (`PROPERTY deger AS I32`) is an automatic property: its value
+    ' needs real per-object storage. Without it `o.deger` and `THIS.deger` were two unrelated flat
+    ' pseudo-variables (outside 5, inside 0). It becomes a CLASS_FIELD with the same name, type and access
+    ' level, so every engine stores it in the object like any field. GET-only / SET-only / STATIC
+    ' properties and those with bodies stay properties.
+    If hasGetBody = 0 And hasSetBody = 0 And hasStaticFlag = 0 And hasGetFlag <> 0 And hasSetFlag <> 0 Then
+        ps.ast.nodes(propertyNode).kind = "CLASS_FIELD"
+        ps.ast.nodes(propertyNode).op = ""
+        Dim apPrev As Integer = -1
+        Dim apCh As Integer = ps.ast.nodes(propertyNode).firstChild
+        Do While apCh <> -1
+            Dim apNext As Integer = ps.ast.nodes(apCh).nextSibling
+            If UCase(ps.ast.nodes(apCh).kind) = "CLASS_PROPERTY_FLAG" Then
+                If apPrev = -1 Then ps.ast.nodes(propertyNode).firstChild = apNext Else ps.ast.nodes(apPrev).nextSibling = apNext
+                ps.ast.nodes(apCh).parent = -1
+            Else
+                apPrev = apCh
+            End If
+            apCh = apNext
+        Loop
+    End If
     ASTAddChild ps.ast, classNode, propertyNode
     SkipSeparators ps
     Return 1
@@ -1478,6 +1521,24 @@ Function ParseClassStmt(ByRef ps As ParseState, ByRef firstTok As Token) As Inte
         If parseResult = -1 Then Return -1
         If parseResult = 1 Then Continue Do
 
+        ' S-558: class constant `CONST SINIR = 10` (semantic_class_const.fbs hoists it to a hidden
+        ' global constant and binds `SINIR` in the class's members and `K.SINIR` everywhere).
+        If IsKw(ps, "CONST") Or (CurToken(ps).kind = "IDENT" AndAlso UCase(CurToken(ps).lexeme) = "CONST") Then
+            Dim classConstTok As Token
+            classConstTok = CurToken(ps)
+            AdvanceTok ps
+            Dim classConstNode As Integer
+            classConstNode = ParseConstStmt(ps, classConstTok)
+            If classConstNode = -1 Then Return -1
+            If IsClassMemberTerminator(CurToken(ps)) = 0 Then
+                ps.lastError = "CLASS CONST: unexpected trailing tokens"
+                Return -1
+            End If
+            ASTAddChild ps.ast, classNode, classConstNode
+            SkipSeparators ps
+            Continue Do
+        End If
+
         parseResult = ParseClassMethodDecl(ps, classNode, currentAccess)
         If parseResult = -1 Then Return -1
         If parseResult = 1 Then Continue Do
@@ -1525,6 +1586,27 @@ Function ParseInterfaceStmt(ByRef ps As ParseState, ByRef firstTok As Token) As 
     Dim interfaceNode As Integer
     interfaceNode = MakeNodeFromToken(ps, "INTERFACE_STMT", nameTok.lexeme, "", firstTok)
 
+    ' S-556: interface inheritance `INTERFACE IB EXTENDS IA[, IC]`. The bases are kept as
+    ' INTERFACE_BASE_REF children; semantic_interface_extends.fbs flattens their METHOD signatures into
+    ' this interface and adds the ancestors to every class that implements it.
+    If IsKw(ps, "EXTENDS") Or (CurToken(ps).kind = "IDENT" AndAlso UCase(CurToken(ps).lexeme) = "EXTENDS") Then
+        AdvanceTok ps
+        Do
+            Dim baseTok As Token
+            baseTok = CurToken(ps)
+            If baseTok.kind <> "IDENT" Then
+                ps.lastError = "INTERFACE EXTENDS: base interface name expected"
+                Return -1
+            End If
+            Dim baseRef As Integer
+            baseRef = MakeNodeFromToken(ps, "INTERFACE_BASE_REF", baseTok.lexeme, "", baseTok)
+            If baseRef = -1 Then Return -1
+            ASTAddChild ps.ast, interfaceNode, baseRef
+            AdvanceTok ps
+            If MatchOp(ps, ",") = 0 Then Exit Do
+        Loop
+    End If
+
     SkipSeparators ps
     Do While CurToken(ps).kind <> "EOF"
         If IsEndInterfaceStart(ps) Then Exit Do
@@ -1570,6 +1652,37 @@ Function ParseInterfaceStmt(ByRef ps As ParseState, ByRef firstTok As Token) As 
         If IsDeclStmtTerminator(CurToken(ps)) = 0 Then
             ps.lastError = "INTERFACE METHOD: unexpected trailing tokens"
             Return -1
+        End If
+        SkipSeparators ps
+
+        ' S-559: default method body. A signature followed by statements (not by another METHOD or
+        ' END INTERFACE) is a default implementation closed by END METHOD; op = "DEFAULT". Classes that
+        ' implement the interface without the method receive a copy (semantic_interface_extends.fbs).
+        If IsEndInterfaceStart(ps) = 0 AndAlso IsKw(ps, "METHOD") = 0 AndAlso Not (CurToken(ps).kind = "IDENT" AndAlso UCase(CurToken(ps).lexeme) = "METHOD") Then
+            If IsKw(ps, "END") And UCase(LookToken(ps, 1).lexeme) = "METHOD" Then
+                AdvanceTok ps
+                AdvanceTok ps
+            Else
+                Do While CurToken(ps).kind <> "EOF"
+                    If IsKw(ps, "END") And UCase(LookToken(ps, 1).lexeme) = "METHOD" Then Exit Do
+                    If IsEndInterfaceStart(ps) Then
+                        ps.lastError = "INTERFACE METHOD " & UCase(methodNameTok.lexeme) & ": missing END METHOD"
+                        Return -1
+                    End If
+                    Dim defStmt As Integer
+                    defStmt = ParseSimpleStatement(ps)
+                    If defStmt = -1 Then Return -1
+                    ASTAddChild ps.ast, methodNode, defStmt
+                    SkipSeparators ps
+                Loop
+                If CurToken(ps).kind = "EOF" Then
+                    ps.lastError = "INTERFACE METHOD " & UCase(methodNameTok.lexeme) & ": missing END METHOD"
+                    Return -1
+                End If
+                AdvanceTok ps
+                AdvanceTok ps
+            End If
+            ps.ast.nodes(methodNode).op = "DEFAULT"
         End If
 
         ASTAddChild ps.ast, interfaceNode, methodNode

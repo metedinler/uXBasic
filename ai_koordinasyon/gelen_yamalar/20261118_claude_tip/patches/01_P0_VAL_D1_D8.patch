@@ -1,0 +1,586 @@
+diff --git a/native/uxb_runtime/uxb_runtime_mir.cpp b/native/uxb_runtime/uxb_runtime_mir.cpp
+index 5b651d8..37d6f79 100644
+--- a/native/uxb_runtime/uxb_runtime_mir.cpp
++++ b/native/uxb_runtime/uxb_runtime_mir.cpp
+@@ -548,8 +548,33 @@ struct UxbValResult {
+     double number = 0.0;
+ };
+ 
++// TIP-P0 (Mete 2026-11-06/07, D1 + D8): S-737 korunur; iki fark:
++//  D1: hic rakam okunamazsa sonuc 0 degil NaN ("sayi degil" yoklugu). K9: "inf"/"nan" metni rakam
++//      tasimadigi icin NaN olur (metin anahtar sozcuk sayilmaz).
++//  D8: 0x/0o/0b onekleri de okunur (yalniz isaretsiz, &H/&O/&B ailesi gibi). "0x"/"0xZ" -> ondalik "0".
++// Rakam okunan her girdinin sonucu S-737 ile bit-bit aynidir (tests/claude_val_ref_20261117 esligi).
++// Heap yok: anlamli 800 basamaktan sonrasi sticky basamakla kisaltilir (dogru yuvarlama korunur).
++static int uxb_val_hex(int c) {
++    if (c >= '0' && c <= '9') return c - '0';
++    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
++    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
++    return -1;
++}
++static int uxb_val_radix(const char* q, int base, int64_t* bits) {
++    uint64_t acc = 0;
++    int nd = 0;
++    for (; *q; ++q) {
++        const int d = uxb_val_hex(static_cast<unsigned char>(*q));
++        if (d < 0 || d >= base) break;
++        acc = acc * static_cast<uint64_t>(base) + static_cast<uint64_t>(d);
++        ++nd;
++    }
++    *bits = static_cast<int64_t>(acc);
++    return nd;
++}
+ UxbValResult uxb_val_parse(const char* value) {
+     UxbValResult r;
++    r.number = std::numeric_limits<double>::quiet_NaN();
+     if (!value) return r;
+     const char* p = value;
+     while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == '\v' || *p == '\f') ++p;
+@@ -562,39 +587,74 @@ UxbValResult uxb_val_parse(const char* value) {
+             default: break;
+         }
+         if (base == 0) return r;
+-        uint64_t acc = 0;
+-        for (const char* q = p + 2; *q; ++q) {
+-            int digit = -1;
+-            if (*q >= '0' && *q <= '9') digit = *q - '0';
+-            else if (*q >= 'a' && *q <= 'f') digit = *q - 'a' + 10;
+-            else if (*q >= 'A' && *q <= 'F') digit = *q - 'A' + 10;
+-            if (digit < 0 || digit >= base) break;
+-            acc = acc * static_cast<uint64_t>(base) + static_cast<uint64_t>(digit);
+-        }
++        int64_t bits = 0;
++        if (uxb_val_radix(p + 2, base, &bits) == 0) return r;
+         r.radix = true;
+-        r.bits = static_cast<int64_t>(acc);
+-        r.number = static_cast<double>(r.bits);
++        r.bits = bits;
++        r.number = static_cast<double>(bits);
+         return r;
+     }
+-    std::string clean;
++    if (p[0] == '0') {
++        int base = 0;
++        switch (p[1]) {
++            case 'x': case 'X': base = 16; break;
++            case 'o': case 'O': base = 8; break;
++            case 'b': case 'B': base = 2; break;
++            default: break;
++        }
++        int64_t bits = 0;
++        if (base != 0 && uxb_val_radix(p + 2, base, &bits) > 0) {
++            r.radix = true;
++            r.bits = bits;
++            r.number = static_cast<double>(bits);
++            return r;
++        }
++    }
++    enum { kSigMax = 800 };
++    char buf[kSigMax + 64];
++    std::size_t k = 0;
+     const char* q = p;
+-    if (*q == '+' || *q == '-') clean.push_back(*q++);
+-    std::size_t digits = 0;
+-    while (*q >= '0' && *q <= '9') { clean.push_back(*q++); ++digits; }
++    bool neg = false;
++    if (*q == '+' || *q == '-') { neg = (*q == '-'); ++q; }
++    long long dexp = 0;
++    int nsig = 0, nd = 0;
++    bool sticky = false, leading = true;
++    while (*q >= '0' && *q <= '9') {
++        ++nd;
++        if (leading && *q == '0') { ++q; continue; }
++        leading = false;
++        if (nsig < kSigMax) { buf[k++] = *q; ++nsig; }
++        else { ++dexp; if (*q != '0') sticky = true; }
++        ++q;
++    }
+     if (*q == '.') {
+-        clean.push_back(*q++);
+-        while (*q >= '0' && *q <= '9') { clean.push_back(*q++); ++digits; }
++        ++q;
++        while (*q >= '0' && *q <= '9') {
++            ++nd;
++            if (leading && *q == '0') { --dexp; ++q; continue; }
++            leading = false;
++            if (nsig < kSigMax) { buf[k++] = *q; ++nsig; --dexp; }
++            else if (*q != '0') sticky = true;
++            ++q;
++        }
+     }
+-    if (digits == 0) return r;
++    if (nd == 0) return r;
+     if (*q == 'e' || *q == 'E' || *q == 'd' || *q == 'D') {
+         const char* x = q + 1;
+-        std::string exponent = "e";
+-        if (*x == '+' || *x == '-') exponent.push_back(*x++);
+-        std::size_t expDigits = 0;
+-        while (*x >= '0' && *x <= '9') { exponent.push_back(*x++); ++expDigits; }
+-        if (expDigits > 0) clean += exponent;
++        bool eneg = false;
++        long long ev = 0;
++        int ed = 0;
++        if (*x == '+' || *x == '-') { eneg = (*x == '-'); ++x; }
++        while (*x >= '0' && *x <= '9') { if (ev < 100000000LL) ev = ev * 10 + (*x - '0'); ++x; ++ed; }
++        if (ed > 0) dexp += eneg ? -ev : ev;
+     }
+-    r.number = std::strtod(clean.c_str(), nullptr);
++    if (nsig == 0) { r.number = neg ? -0.0 : 0.0; return r; }
++    if (sticky) { buf[k++] = '1'; --dexp; }
++    if (dexp > 100000000LL) dexp = 100000000LL;
++    if (dexp < -100000000LL) dexp = -100000000LL;
++    std::snprintf(buf + k, sizeof(buf) - k, "e%lld", dexp);
++    const double v = std::strtod(buf, nullptr);
++    r.number = neg ? -v : v;
+     return r;
+ }
+ }  // namespace
+@@ -602,6 +662,9 @@ UxbValResult uxb_val_parse(const char* value) {
+ UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_val_i64(const char* value) {
+     const UxbValResult r = uxb_val_parse(value);
+     if (r.radix) return r.bits;
++    // TIP-P0: NaN -> int64 donusumu C++'ta tanimsiz davranistir (static_cast). Sessiz deger uretilmez;
++    // KARAR GEREKLI: cagiran yol (kim kullaniyor?) NaN'i ERROR/6104 olarak mi tasiyacak. Gecici: INT64_MIN.
++    if (r.number != r.number) return INT64_MIN;
+     if (r.number >= 9223372036854775807.0) return INT64_MAX;
+     if (r.number <= -9223372036854775808.0) return INT64_MIN;
+     return static_cast<int64_t>(r.number);
+diff --git a/runtime/js/common/ux_runtime_core.js b/runtime/js/common/ux_runtime_core.js
+index 32a2b4d..217336e 100644
+--- a/runtime/js/common/ux_runtime_core.js
++++ b/runtime/js/common/ux_runtime_core.js
+@@ -55,6 +55,37 @@
+     return fixed.indexOf(".") >= 0 ? fixed.replace(/\.?0+$/, "") : fixed;
+   };
+ 
++  // TIP-P0 (D1+D8): VAL hic rakam yoksa NaN; &H/&O/&B 64 bit isaretli; 0x/0o/0b (rakam yoksa ondalik yola duser).
++  // native uxb_val_parse ve C referansi (tests/claude_val_ref_20261117) ile 220041 girdide bit esit.
++  // TIP-P0: VAL (S-737 + D1 rakam yoksa NaN + D8 0x/0o/0b). native uxb_val_parse ile ayni kural.
++  const uxbVal = (value) => {
++    const s = String(value ?? '');
++    let p = 0;
++    while (p < s.length && ' \t\n\r\v\f'.indexOf(s[p]) >= 0) p++;
++    const radix = (start, base) => {
++      let acc = 0n, nd = 0;
++      for (let i = start; i < s.length; i++) {
++        const d = '0123456789abcdef'.indexOf(s[i].toLowerCase());
++        if (d < 0 || d >= base) break;
++        acc = (acc * BigInt(base) + BigInt(d)) & 0xFFFFFFFFFFFFFFFFn;
++        nd++;
++      }
++      return nd > 0 ? Number(BigInt.asIntN(64, acc)) : null;
++    };
++    if (s[p] === '&') {
++      const base = { h: 16, o: 8, b: 2 }[(s[p + 1] || '').toLowerCase()];
++      if (!base) return NaN;
++      const v = radix(p + 2, base);
++      return v === null ? NaN : v;
++    }
++    if (s[p] === '0') {
++      const base = { x: 16, o: 8, b: 2 }[(s[p + 1] || '').toLowerCase()];
++      if (base) { const v = radix(p + 2, base); if (v !== null) return v; }
++    }
++    const found = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eEdD][+-]?\d+)?/.exec(s.slice(p));
++    return found ? Number(found[0].replace(/[dD]/, 'e')) : NaN;
++  };
++
+   const formatNumber = (value) => formatSignificantNumber(value, 16);
+   const formatF32 = (value) => formatSignificantNumber(Math.fround(Number(value)), 7);
+ 
+@@ -206,9 +237,9 @@
+           const fraction = value - lower;
+           return fraction < 0.5 ? lower : fraction > 0.5 ? lower + 1 : lower % 2 === 0 ? lower : lower + 1;
+         }
+-        case "CSNG":
+-        case "CDBL":
+-        case "VAL": return Number(a[0] || 0);
++        case "CSNG": return Math.fround(Number(a[0] || 0));
++        case "CDBL": return Number(a[0] || 0);
++        case "VAL": return uxbVal(a[0]);
+         case "SGN": return Math.sign(Number(a[0] || 0));
+         case "RND": return uxb.random.next();
+         case "TIMER": return uxb.time.timer();
+diff --git a/runtime/wasm/ux_value_runtime.js b/runtime/wasm/ux_value_runtime.js
+index 5432e85..2003403 100644
+--- a/runtime/wasm/ux_value_runtime.js
++++ b/runtime/wasm/ux_value_runtime.js
+@@ -26,6 +26,37 @@ const formatWasmNumber = (value, digits) => {
+     return fixed.indexOf(".") >= 0 ? fixed.replace(/\.?0+$/, "") : fixed;
+   };
+ 
++// TIP-P0 (D1+D8): VAL hic rakam yoksa NaN; &H/&O/&B 64 bit isaretli; 0x/0o/0b (rakam yoksa ondalik yola duser).
++// native uxb_val_parse ve C referansi (tests/claude_val_ref_20261117) ile 220041 girdide bit esit.
++// TIP-P0: VAL (S-737 + D1 rakam yoksa NaN + D8 0x/0o/0b). native uxb_val_parse ile ayni kural.
++const uxbVal = (value) => {
++  const s = String(value ?? '');
++  let p = 0;
++  while (p < s.length && ' \t\n\r\v\f'.indexOf(s[p]) >= 0) p++;
++  const radix = (start, base) => {
++    let acc = 0n, nd = 0;
++    for (let i = start; i < s.length; i++) {
++      const d = '0123456789abcdef'.indexOf(s[i].toLowerCase());
++      if (d < 0 || d >= base) break;
++      acc = (acc * BigInt(base) + BigInt(d)) & 0xFFFFFFFFFFFFFFFFn;
++      nd++;
++    }
++    return nd > 0 ? Number(BigInt.asIntN(64, acc)) : null;
++  };
++  if (s[p] === '&') {
++    const base = { h: 16, o: 8, b: 2 }[(s[p + 1] || '').toLowerCase()];
++    if (!base) return NaN;
++    const v = radix(p + 2, base);
++    return v === null ? NaN : v;
++  }
++  if (s[p] === '0') {
++    const base = { x: 16, o: 8, b: 2 }[(s[p + 1] || '').toLowerCase()];
++    if (base) { const v = radix(p + 2, base); if (v !== null) return v; }
++  }
++  const found = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eEdD][+-]?\d+)?/.exec(s.slice(p));
++  return found ? Number(found[0].replace(/[dD]/, 'e')) : NaN;
++};
++
+ // Included inside the generated WASM host closure. Values crossing the numeric
+ // ABI are JavaScript Numbers; i32 handles and keys are converted only at lookup.
+ const wasmMemory = () => {
+@@ -261,7 +292,7 @@ const hostNumber4 = (id, a, b, c, d) => {
+     case 23: return Math.sign(a);
+     case 24: return a;
+     case 25: return Math.fround(a);
+-    case 33: { const value = Number.parseFloat(text(a)); return Number.isNaN(value) ? 0 : value; }
++    case 33: return uxbVal(text(a));
+     case 34: return internText(fmtNum(a));
+     case 35: return internText(formatWasmNumber(Math.fround(a), 7));
+     case 86: case 87: {
+diff --git a/src/codegen/js/runtime/js_runtime_embedded_generated.fbs b/src/codegen/js/runtime/js_runtime_embedded_generated.fbs
+index 3c571ed..674eb38 100644
+--- a/src/codegen/js/runtime/js_runtime_embedded_generated.fbs
++++ b/src/codegen/js/runtime/js_runtime_embedded_generated.fbs
+@@ -63,6 +63,37 @@ Function UXBJsEmbeddedRuntimeText() As String
+     s &= "    return fixed.indexOf(""."") >= 0 ? fixed.replace(/\.?0+$/, """") : fixed;" & Chr(10)
+     s &= "  };" & Chr(10)
+     s &= "" & Chr(10)
++    s &= "  // TIP-P0 (D1+D8): VAL hic rakam yoksa NaN; &H/&O/&B 64 bit isaretli; 0x/0o/0b (rakam yoksa ondalik yola duser)." & Chr(10)
++    s &= "  // native uxb_val_parse ve C referansi (tests/claude_val_ref_20261117) ile 220041 girdide bit esit." & Chr(10)
++    s &= "  // TIP-P0: VAL (S-737 + D1 rakam yoksa NaN + D8 0x/0o/0b). native uxb_val_parse ile ayni kural." & Chr(10)
++    s &= "  const uxbVal = (value) => {" & Chr(10)
++    s &= "    const s = String(value ?? '');" & Chr(10)
++    s &= "    let p = 0;" & Chr(10)
++    s &= "    while (p < s.length && ' \t\n\r\v\f'.indexOf(s[p]) >= 0) p++;" & Chr(10)
++    s &= "    const radix = (start, base) => {" & Chr(10)
++    s &= "      let acc = 0n, nd = 0;" & Chr(10)
++    s &= "      for (let i = start; i < s.length; i++) {" & Chr(10)
++    s &= "        const d = '0123456789abcdef'.indexOf(s[i].toLowerCase());" & Chr(10)
++    s &= "        if (d < 0 || d >= base) break;" & Chr(10)
++    s &= "        acc = (acc * BigInt(base) + BigInt(d)) & 0xFFFFFFFFFFFFFFFFn;" & Chr(10)
++    s &= "        nd++;" & Chr(10)
++    s &= "      }" & Chr(10)
++    s &= "      return nd > 0 ? Number(BigInt.asIntN(64, acc)) : null;" & Chr(10)
++    s &= "    };" & Chr(10)
++    s &= "    if (s[p] === '&') {" & Chr(10)
++    s &= "      const base = { h: 16, o: 8, b: 2 }[(s[p + 1] || '').toLowerCase()];" & Chr(10)
++    s &= "      if (!base) return NaN;" & Chr(10)
++    s &= "      const v = radix(p + 2, base);" & Chr(10)
++    s &= "      return v === null ? NaN : v;" & Chr(10)
++    s &= "    }" & Chr(10)
++    s &= "    if (s[p] === '0') {" & Chr(10)
++    s &= "      const base = { x: 16, o: 8, b: 2 }[(s[p + 1] || '').toLowerCase()];" & Chr(10)
++    s &= "      if (base) { const v = radix(p + 2, base); if (v !== null) return v; }" & Chr(10)
++    s &= "    }" & Chr(10)
++    s &= "    const found = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eEdD][+-]?\d+)?/.exec(s.slice(p));" & Chr(10)
++    s &= "    return found ? Number(found[0].replace(/[dD]/, 'e')) : NaN;" & Chr(10)
++    s &= "  };" & Chr(10)
++    s &= "" & Chr(10)
+     s &= "  const formatNumber = (value) => formatSignificantNumber(value, 16);" & Chr(10)
+     s &= "  const formatF32 = (value) => formatSignificantNumber(Math.fround(Number(value)), 7);" & Chr(10)
+     s &= "" & Chr(10)
+@@ -216,24 +247,7 @@ Function UXBJsEmbeddedRuntimeText() As String
+     s &= "        }" & Chr(10)
+     s &= "        case ""CSNG"": return Math.fround(Number(a[0] || 0));" & Chr(10)
+     s &= "        case ""CDBL"": return Number(a[0] || 0);" & Chr(10)
+-    ' S-736: VAL metnin sayisal onekini okur ("12abc" -> 12, "ic" -> 0), AST/MIR/WASM ile ayni; Number() NaN verirdi.
+-    ' S-737: &H/&O/&B oneki (64 bit isaretli), d ussu, "0x"/"inf" sayi degil -- native uxb_val_parse ve WASM host 33 ile ayni kural.
+-    s &= "        case ""VAL"": {" & Chr(10)
+-    s &= "          const text = String(a[0] ?? '').replace(/^[ \t\n\r\v\f]+/, '');" & Chr(10)
+-    s &= "          if (text[0] === '&') {" & Chr(10)
+-    s &= "            const base = { h: 16, o: 8, b: 2 }[(text[1] || '').toLowerCase()];" & Chr(10)
+-    s &= "            if (!base) return 0;" & Chr(10)
+-    s &= "            let acc = 0n;" & Chr(10)
+-    s &= "            for (let i = 2; i < text.length; i++) {" & Chr(10)
+-    s &= "              const digit = '0123456789abcdef'.indexOf(text[i].toLowerCase());" & Chr(10)
+-    s &= "              if (digit < 0 || digit >= base) break;" & Chr(10)
+-    s &= "              acc = (acc * BigInt(base) + BigInt(digit)) & 0xFFFFFFFFFFFFFFFFn;" & Chr(10)
+-    s &= "            }" & Chr(10)
+-    s &= "            return Number(BigInt.asIntN(64, acc));" & Chr(10)
+-    s &= "          }" & Chr(10)
+-    s &= "          const found = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eEdD][+-]?\d+)?/.exec(text);" & Chr(10)
+-    s &= "          return found ? Number(found[0].replace(/[dD]/, 'e')) : 0;" & Chr(10)
+-    s &= "        }" & Chr(10)
++    s &= "        case ""VAL"": return uxbVal(a[0]);" & Chr(10)
+     s &= "        case ""SGN"": return Math.sign(Number(a[0] || 0));" & Chr(10)
+     s &= "        case ""RND"": return uxb.random.next();" & Chr(10)
+     s &= "        case ""TIMER"": return uxb.time.timer();" & Chr(10)
+diff --git a/src/codegen/wasm/runtime/wasm_value_runtime_generated.fbs b/src/codegen/wasm/runtime/wasm_value_runtime_generated.fbs
+index 9d47904..4bf44d7 100644
+--- a/src/codegen/wasm/runtime/wasm_value_runtime_generated.fbs
++++ b/src/codegen/wasm/runtime/wasm_value_runtime_generated.fbs
+@@ -29,6 +29,37 @@ Private Function UXBWasmValueRuntimeJs() As String
+     s &= "    return fixed.indexOf(""."") >= 0 ? fixed.replace(/\.?0+$/, """") : fixed;" & Chr(10)
+     s &= "  };" & Chr(10)
+     s &= "" & Chr(10)
++    s &= "// TIP-P0 (D1+D8): VAL hic rakam yoksa NaN; &H/&O/&B 64 bit isaretli; 0x/0o/0b (rakam yoksa ondalik yola duser)." & Chr(10)
++    s &= "// native uxb_val_parse ve C referansi (tests/claude_val_ref_20261117) ile 220041 girdide bit esit." & Chr(10)
++    s &= "// TIP-P0: VAL (S-737 + D1 rakam yoksa NaN + D8 0x/0o/0b). native uxb_val_parse ile ayni kural." & Chr(10)
++    s &= "const uxbVal = (value) => {" & Chr(10)
++    s &= "  const s = String(value ?? '');" & Chr(10)
++    s &= "  let p = 0;" & Chr(10)
++    s &= "  while (p < s.length && ' \t\n\r\v\f'.indexOf(s[p]) >= 0) p++;" & Chr(10)
++    s &= "  const radix = (start, base) => {" & Chr(10)
++    s &= "    let acc = 0n, nd = 0;" & Chr(10)
++    s &= "    for (let i = start; i < s.length; i++) {" & Chr(10)
++    s &= "      const d = '0123456789abcdef'.indexOf(s[i].toLowerCase());" & Chr(10)
++    s &= "      if (d < 0 || d >= base) break;" & Chr(10)
++    s &= "      acc = (acc * BigInt(base) + BigInt(d)) & 0xFFFFFFFFFFFFFFFFn;" & Chr(10)
++    s &= "      nd++;" & Chr(10)
++    s &= "    }" & Chr(10)
++    s &= "    return nd > 0 ? Number(BigInt.asIntN(64, acc)) : null;" & Chr(10)
++    s &= "  };" & Chr(10)
++    s &= "  if (s[p] === '&') {" & Chr(10)
++    s &= "    const base = { h: 16, o: 8, b: 2 }[(s[p + 1] || '').toLowerCase()];" & Chr(10)
++    s &= "    if (!base) return NaN;" & Chr(10)
++    s &= "    const v = radix(p + 2, base);" & Chr(10)
++    s &= "    return v === null ? NaN : v;" & Chr(10)
++    s &= "  }" & Chr(10)
++    s &= "  if (s[p] === '0') {" & Chr(10)
++    s &= "    const base = { x: 16, o: 8, b: 2 }[(s[p + 1] || '').toLowerCase()];" & Chr(10)
++    s &= "    if (base) { const v = radix(p + 2, base); if (v !== null) return v; }" & Chr(10)
++    s &= "  }" & Chr(10)
++    s &= "  const found = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eEdD][+-]?\d+)?/.exec(s.slice(p));" & Chr(10)
++    s &= "  return found ? Number(found[0].replace(/[dD]/, 'e')) : NaN;" & Chr(10)
++    s &= "};" & Chr(10)
++    s &= "" & Chr(10)
+     s &= "// Included inside the generated WASM host closure. Values crossing the numeric" & Chr(10)
+     s &= "// ABI are JavaScript Numbers; i32 handles and keys are converted only at lookup." & Chr(10)
+     s &= "const wasmMemory = () => {" & Chr(10)
+@@ -264,23 +295,7 @@ Private Function UXBWasmValueRuntimeJs() As String
+     s &= "    case 23: return Math.sign(a);" & Chr(10)
+     s &= "    case 24: return a;" & Chr(10)
+     s &= "    case 25: return Math.fround(a);" & Chr(10)
+-    ' S-737: VAL = JS motoruyla ayni kural (&H/&O/&B, d ussu, "0x"/"inf" sayi degil); native uxb_val_parse ile ayni.
+-    s &= "    case 33: {" & Chr(10)
+-    s &= "      const source = String(text(a)).replace(/^[ \t\n\r\v\f]+/, '');" & Chr(10)
+-    s &= "      if (source[0] === '&') {" & Chr(10)
+-    s &= "        const base = { h: 16, o: 8, b: 2 }[(source[1] || '').toLowerCase()];" & Chr(10)
+-    s &= "        if (!base) return 0;" & Chr(10)
+-    s &= "        let acc = 0n;" & Chr(10)
+-    s &= "        for (let i = 2; i < source.length; i++) {" & Chr(10)
+-    s &= "          const digit = '0123456789abcdef'.indexOf(source[i].toLowerCase());" & Chr(10)
+-    s &= "          if (digit < 0 || digit >= base) break;" & Chr(10)
+-    s &= "          acc = (acc * BigInt(base) + BigInt(digit)) & 0xFFFFFFFFFFFFFFFFn;" & Chr(10)
+-    s &= "        }" & Chr(10)
+-    s &= "        return Number(BigInt.asIntN(64, acc));" & Chr(10)
+-    s &= "      }" & Chr(10)
+-    s &= "      const found = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eEdD][+-]?\d+)?/.exec(source);" & Chr(10)
+-    s &= "      return found ? Number(found[0].replace(/[dD]/, 'e')) : 0;" & Chr(10)
+-    s &= "    }" & Chr(10)
++    s &= "    case 33: return uxbVal(text(a));" & Chr(10)
+     s &= "    case 34: return internText(fmtNum(a));" & Chr(10)
+     s &= "    case 35: return internText(formatWasmNumber(Math.fround(a), 7));" & Chr(10)
+     s &= "    case 86: case 87: {" & Chr(10)
+diff --git a/src/common/uxb_val_text.fbs b/src/common/uxb_val_text.fbs
+index 3143e61..7a0022e 100644
+--- a/src/common/uxb_val_text.fbs
++++ b/src/common/uxb_val_text.fbs
+@@ -1,32 +1,173 @@
+ #ifndef UXB_VAL_TEXT_FBS
+ #define UXB_VAL_TEXT_FBS
+ 
++#include once "crt/stdlib.bi"   ' strtod
++
+ ' ===========================================================================
+-' S-737 / K9 (Mete, 2026-11-06): VAL() metin -> sayi kurali, yorumlayici tarafi.
+-' FreeBASIC Val() strtod gibi davranir: "inf", "infinity", "nan", "nan(...)" yazisini sayi sayar.
+-' uXBasic dilinde bunlar SAYI DEGILDIR: VAL("inf") = VAL("nan") = 0 (alti motorda ayni).
+-' Native (uxb_val_parse, native/uxb_runtime/uxb_runtime_mir.cpp), JS ve WASM calisma zamanlari
+-' kendi ayristiricisini kullandigindan zaten 0 verir; yalniz Val() kullanan AST ve MIR
+-' yorumlayicilari bu sarmalayiciyi kullanir. Digerleri (&H/&O/&B, 1d2, "1.5e2x", ...) Val()'e kalir.
+-' Kural: bastaki bosluklar ve isaretler atlanir; ardindan "inf" veya "nan" (buyuk/kucuk harf fark
+-' etmez) geliyorsa sonuc 0'dir. Basamakla baslayan metinlerde ("1.#INF" -> 1) degisiklik yoktur.
++' TIP-P0 ONERISI (Claude, 2026-11-17) — DERLENMEDI: Windows fbc ile Codex dogrulamali.
++' Native uxb_val_parse (uxb_runtime_mir.cpp TIP-P0 yamasi) ile ayni algoritma, satir satir.
++'
++' S-737 korunur; iki fark (Mete kararlari):
++'   D1 (2026-11-06/07): hic rakam okunamazsa sonuc 0 degil NaN ("sayi degil" yoklugu).
++'       K9 korunur: "inf"/"nan" metni sayi degildir -> rakam yok -> NaN.
++'   D8 (2026-11-07): 0x/0o/0b onekleri de okunur (yalniz isaretsiz). "0x"/"0xZ" -> ondalik "0".
++' Rakam okunan her girdi S-737 ile bit-bit aynidir (oracle: tests/claude_val_ref_20261117).
++' Eski surum FreeBASIC Val()'e devrediyordu; Val() strtod gibi "inf/nan" okudugu icin ayri
++' on-kontrol gerekiyordu ve AST/MIR ile native arasinda ikinci bir kural kaynagi vardi. Bu surum
++' Val()'i hic kullanmaz: alti motor tek dilbilgisini izler.
++' Heap yok: sabit yigin tamponu; 800 anlamli basamaktan sonrasi sticky basamakla kisaltilir.
++' Ondalik nokta strtod'a hic verilmez (tamsayi mantis + us), bu yuzden locale'den bagimsizdir.
+ ' ===========================================================================
+-Function UXBValText(ByRef textValue As String) As Double
+-    Dim p As Integer = 1
++
++Private Function UXBValHexDigit(ByVal c As Long) As Long
++    If c >= 48 AndAlso c <= 57 Then Return c - 48
++    If c >= 97 AndAlso c <= 102 Then Return c - 87
++    If c >= 65 AndAlso c <= 70 Then Return c - 55
++    Return -1
++End Function
++
++Private Function UXBValCanonNaN() As Double
++    Dim b As ULongInt = &h7FF8000000000000ull
++    Return *CPtr(Double Ptr, @b)
++End Function
++
++' s[i..n) radix govdesi; legacy gibi 64 bit sarar, ilk gecersiz rakamda durur. Okunan rakam sayisini doner.
++Private Function UXBValRadix(ByVal s As Const UByte Ptr, ByVal i As Integer, ByVal n As Integer, _
++                             ByVal base_ As Long, ByRef bits As LongInt) As Long
++    Dim acc As ULongInt = 0
++    Dim nd As Long = 0
++    While i < n
++        Dim d As Long = UXBValHexDigit(s[i])
++        If d < 0 OrElse d >= base_ Then Exit While
++        acc = acc * CULngInt(base_) + CULngInt(d)
++        nd += 1
++        i += 1
++    Wend
++    bits = CLngInt(acc)
++    Return nd
++End Function
++
++' isRadix <> 0 ise bitsOut I64 bit desenidir (I64/U64 hedefi F64'e ugramadan kullanabilir).
++Function UXBValTextEx(ByRef textValue As String, ByRef isRadix As Long, ByRef bitsOut As LongInt) As Double
++    isRadix = 0 : bitsOut = 0
++    Dim s As Const UByte Ptr = CPtr(Const UByte Ptr, StrPtr(textValue))
+     Dim n As Integer = Len(textValue)
+-    Do While p <= n
+-        Dim ch As Integer = Asc(Mid(textValue, p, 1))
+-        If ch = 32 Or (ch >= 9 And ch <= 13) Or ch = 43 Or ch = 45 Then
+-            p += 1
++    If n = 0 Then Return UXBValCanonNaN()
++    Dim p As Integer = 0
++    While p < n AndAlso (s[p] = 32 OrElse (s[p] >= 9 AndAlso s[p] <= 13))
++        p += 1
++    Wend
++    If p >= n Then Return UXBValCanonNaN()
++
++    If s[p] = 38 Then                                   ' &H &O &B
++        Dim b1 As Long = 0
++        If p + 1 < n Then
++            Select Case s[p + 1]
++            Case 72, 104 : b1 = 16
++            Case 79, 111 : b1 = 8
++            Case 66, 98  : b1 = 2
++            End Select
++        End If
++        If b1 = 0 Then Return UXBValCanonNaN()
++        Dim bits1 As LongInt
++        If UXBValRadix(s, p + 2, n, b1, bits1) = 0 Then Return UXBValCanonNaN()
++        isRadix = 1 : bitsOut = bits1
++        Return CDbl(bits1)
++    End If
++    If s[p] = 48 AndAlso p + 1 < n Then                 ' D8: 0x 0o 0b
++        Dim b2 As Long = 0
++        Select Case s[p + 1]
++        Case 120, 88 : b2 = 16
++        Case 111, 79 : b2 = 8
++        Case 98, 66  : b2 = 2
++        End Select
++        If b2 <> 0 Then
++            Dim bits2 As LongInt
++            If UXBValRadix(s, p + 2, n, b2, bits2) > 0 Then
++                isRadix = 1 : bitsOut = bits2
++                Return CDbl(bits2)
++            End If
++        End If
++    End If
++
++    Const SIGMAX = 800
++    Dim buf(0 To SIGMAX + 63) As UByte
++    Dim k As Integer = 0
++    Dim q As Integer = p
++    Dim neg As Long = 0
++    If q < n AndAlso (s[q] = 43 OrElse s[q] = 45) Then
++        neg = (s[q] = 45) : q += 1
++    End If
++    Dim dexp As LongInt = 0
++    Dim nsig As Long = 0, nd As Long = 0, sticky As Long = 0, leading As Long = 1
++    While q < n AndAlso s[q] >= 48 AndAlso s[q] <= 57
++        nd += 1
++        If leading AndAlso s[q] = 48 Then
++            q += 1 : Continue While
++        End If
++        leading = 0
++        If nsig < SIGMAX Then
++            buf(k) = s[q] : k += 1 : nsig += 1
+         Else
+-            Exit Do
++            dexp += 1
++            If s[q] <> 48 Then sticky = 1
++        End If
++        q += 1
++    Wend
++    If q < n AndAlso s[q] = 46 Then
++        q += 1
++        While q < n AndAlso s[q] >= 48 AndAlso s[q] <= 57
++            nd += 1
++            If leading AndAlso s[q] = 48 Then
++                dexp -= 1 : q += 1 : Continue While
++            End If
++            leading = 0
++            If nsig < SIGMAX Then
++                buf(k) = s[q] : k += 1 : nsig += 1 : dexp -= 1
++            ElseIf s[q] <> 48 Then
++                sticky = 1
++            End If
++            q += 1
++        Wend
++    End If
++    If nd = 0 Then Return UXBValCanonNaN()
++    If q < n AndAlso (s[q] = 101 OrElse s[q] = 69 OrElse s[q] = 100 OrElse s[q] = 68) Then
++        Dim x As Integer = q + 1
++        Dim eneg As Long = 0, ed As Long = 0
++        Dim ev As LongInt = 0
++        If x < n AndAlso (s[x] = 43 OrElse s[x] = 45) Then
++            eneg = (s[x] = 45) : x += 1
+         End If
+-    Loop
+-    If p + 2 <= n Then
+-        Dim head As String = LCase(Mid(textValue, p, 3))
+-        If head = "inf" Or head = "nan" Then Return 0.0
++        While x < n AndAlso s[x] >= 48 AndAlso s[x] <= 57
++            If ev < 100000000 Then ev = ev * 10 + (s[x] - 48)
++            x += 1 : ed += 1
++        Wend
++        If ed > 0 Then dexp += IIf(eneg, -ev, ev)       ' rakamsiz us legacy gibi yok sayilir
++    End If
++    If nsig = 0 Then
++        Dim z As Double = 0
++        If neg Then z = -z
++        Return z
++    End If
++    If sticky Then
++        buf(k) = 49 : k += 1 : dexp -= 1
+     End If
+-    Return Val(textValue)
++    If dexp > 100000000 Then dexp = 100000000
++    If dexp < -100000000 Then dexp = -100000000
++    Dim tail As String = "e" & Str(dexp)
++    For t As Integer = 0 To Len(tail) - 1
++        buf(k) = tail[t] : k += 1
++    Next
++    buf(k) = 0
++    Dim v As Double = strtod(CPtr(ZString Ptr, @buf(0)), 0)
++    If neg Then v = -v
++    Return v
++End Function
++
++Function UXBValText(ByRef textValue As String) As Double
++    Dim r As Long
++    Dim b As LongInt
++    Return UXBValTextEx(textValue, r, b)
+ End Function
+ 
+ #endif

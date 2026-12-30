@@ -1,0 +1,413 @@
+diff --git a/runtime/js/common/ux_runtime_core.js b/runtime/js/common/ux_runtime_core.js
+index 3907fa0..46af097 100644
+--- a/runtime/js/common/ux_runtime_core.js
++++ b/runtime/js/common/ux_runtime_core.js
+@@ -241,6 +241,10 @@
+         case "CDBL": return Number(a[0] || 0);
+         case "VAL": return uxbVal(a[0]);
+         case "SGN": return Math.sign(Number(a[0] || 0));
++        // TIP-P1b: BOOLEAN -1/0; BigInt and integer Numbers are never NaN/Inf.
++        case "ISNAN": return typeof a[0] === "number" && Number.isNaN(a[0]) ? -1 : 0;
++        case "ISINF": return a[0] === Infinity || a[0] === -Infinity ? -1 : 0;
++        case "ISFINITE": return typeof a[0] === "bigint" || Number.isFinite(Number(a[0])) ? -1 : 0;
+         case "RND": return uxb.random.next();
+         case "TIMER": return uxb.time.timer();
+         case "CSRLIN": return state.cursor.row;
+diff --git a/runtime/wasm/ux_value_runtime.js b/runtime/wasm/ux_value_runtime.js
+index a72587c..e79929d 100644
+--- a/runtime/wasm/ux_value_runtime.js
++++ b/runtime/wasm/ux_value_runtime.js
+@@ -290,6 +290,10 @@ const hostNumber4 = (id, a, b, c, d) => {
+       return fraction < 0.5 ? lower : fraction > 0.5 ? lower + 1 : lower % 2 === 0 ? lower : lower + 1;
+     }
+     case 23: return Math.sign(a);
++    // TIP-P1b: BOOLEAN -1/0 over the f64 ABI (UXBWasmConvert F64->BOOLEAN keeps -1/0).
++    case 36: return Number.isNaN(a) ? -1 : 0;
++    case 37: return a === Infinity || a === -Infinity ? -1 : 0;
++    case 38: return Number.isFinite(a) ? -1 : 0;
+     case 24: return a;
+     case 25: return Math.fround(a);
+     case 33: return uxbVal(text(a));
+diff --git a/src/codegen/js/js_stmt_emit.fbs b/src/codegen/js/js_stmt_emit.fbs
+index 70e9d45..0d56780 100644
+--- a/src/codegen/js/js_stmt_emit.fbs
++++ b/src/codegen/js/js_stmt_emit.fbs
+@@ -367,7 +367,7 @@ Private Function UXBJsIsRuntimeBuiltinName(ByRef callName As String) As Integer
+     Select Case callName
+     Case "CSRLIN", "POS"
+         Return 1
+-    Case "ABS", "SQR", "SQRT", "SIN", "COS", "TAN", "ATN", "LOG", "EXP", "FIX", "INT", "SGN", "RND", "TIMER"
++    Case "ABS", "SQR", "SQRT", "SIN", "COS", "TAN", "ATN", "LOG", "EXP", "FIX", "INT", "SGN", "RND", "TIMER", "ISNAN", "ISINF", "ISFINITE"
+         Return 1
+     Case "ASC", "CHR", "VAL", "STR", "CINT", "CLNG", "CSNG", "CDBL", "LEN", "CPLEN", "LEFT", "RIGHT", "MID", "INSTR", "LCASE", "UCASE", "LTRIM", "RTRIM", "TRIM", "SPACE", "STRING", "HEX", "OCT", "BIN", "BIGINIT"
+         Return 1
+@@ -379,7 +379,7 @@ Private Function UXBJsEmitRuntimeBuiltin(ByRef ins As MIRIRInstruction, ByRef ou
+     Select Case callName
+     Case "CSRLIN", "POS"
+         If Trim(ins.result) <> "" Then outText &= "      " & UXBJsAssignTarget(ins.result) & " = ux.builtin(" & UXBJsQuote(callName) & ", []);" & Chr(10)
+-    Case "ABS", "SQR", "SQRT", "SIN", "COS", "TAN", "ATN", "LOG", "EXP", "FIX", "INT", "SGN", "RND", "TIMER"
++    Case "ABS", "SQR", "SQRT", "SIN", "COS", "TAN", "ATN", "LOG", "EXP", "FIX", "INT", "SGN", "RND", "TIMER", "ISNAN", "ISINF", "ISFINITE"
+         If Trim(ins.result) <> "" Then outText &= "      " & UXBJsAssignTarget(ins.result) & " = ux.builtin(" & UXBJsQuote(callName) & ", [" & args & "]);" & Chr(10)
+     Case "ASC", "CHR", "VAL", "STR", "CINT", "CLNG", "CSNG", "CDBL", "LEN", "CPLEN", "LEFT", "RIGHT", "MID", "INSTR", "LCASE", "UCASE", "LTRIM", "RTRIM", "TRIM", "SPACE", "STRING", "HEX", "OCT", "BIN", "BIGINIT"
+         If Trim(ins.result) <> "" Then
+diff --git a/src/codegen/js/runtime/js_runtime_embedded_generated.fbs b/src/codegen/js/runtime/js_runtime_embedded_generated.fbs
+index 7479139..e34ad40 100644
+--- a/src/codegen/js/runtime/js_runtime_embedded_generated.fbs
++++ b/src/codegen/js/runtime/js_runtime_embedded_generated.fbs
+@@ -249,6 +249,10 @@ Function UXBJsEmbeddedRuntimeText() As String
+     s &= "        case ""CDBL"": return Number(a[0] || 0);" & Chr(10)
+     s &= "        case ""VAL"": return uxbVal(a[0]);" & Chr(10)
+     s &= "        case ""SGN"": return Math.sign(Number(a[0] || 0));" & Chr(10)
++    s &= "        // TIP-P1b: BOOLEAN -1/0; BigInt and integer Numbers are never NaN/Inf." & Chr(10)
++    s &= "        case ""ISNAN"": return typeof a[0] === ""number"" && Number.isNaN(a[0]) ? -1 : 0;" & Chr(10)
++    s &= "        case ""ISINF"": return a[0] === Infinity || a[0] === -Infinity ? -1 : 0;" & Chr(10)
++    s &= "        case ""ISFINITE"": return typeof a[0] === ""bigint"" || Number.isFinite(Number(a[0])) ? -1 : 0;" & Chr(10)
+     s &= "        case ""RND"": return uxb.random.next();" & Chr(10)
+     s &= "        case ""TIMER"": return uxb.time.timer();" & Chr(10)
+     s &= "        case ""CSRLIN"": return state.cursor.row;" & Chr(10)
+diff --git a/src/codegen/wasm/runtime/wasm_runtime_bridge.fbs b/src/codegen/wasm/runtime/wasm_runtime_bridge.fbs
+index d3b540d..639112d 100644
+--- a/src/codegen/wasm/runtime/wasm_runtime_bridge.fbs
++++ b/src/codegen/wasm/runtime/wasm_runtime_bridge.fbs
+@@ -11,7 +11,7 @@ Function UXBWasmRuntimeBridgeJs(ByRef moduleValue As MIRModule) As String
+     s &= "const fields = new Map();" & Chr(10)
+     ' S-142b: the language's floating text rule (16 significant digits, no padding zeros, exponent >= 2 digits);
+     ' identical to formatNumber in runtime/js/common/ux_runtime_core.js.
+-    s &= "const fmtNum = (v) => { if(typeof v!=='number') return String(v); if(v===0) return '0'; if(Number.isNaN(v)) return 'nan'; if(!Number.isFinite(v)) return v<0?'-inf':'inf'; if(Number.isSafeInteger(v)) return String(v); const d=16; const p=v.toExponential(d-1).split('e'); const x=Number(p[1]); if(x<-4||x>=d){ const m=p[0].indexOf('.')>=0?p[0].replace(/\.?0+$/,''):p[0]; const e=String(Math.abs(x)); return m+'e'+(x<0?'-':'+')+(e.length<2?'0'+e:e); } const f=v.toFixed(Math.max(0,d-1-x)); return f.indexOf('.')>=0?f.replace(/\.?0+$/,''):f; };" & Chr(10)
++    s &= "const fmtNum = (v) => { if(typeof v!=='number') return String(v); if(v===0) return '0'; if(Number.isNaN(v)) return 'NAN'; if(!Number.isFinite(v)) return v<0?'-INF':'INF'; if(Number.isSafeInteger(v)) return String(v); const d=16; const p=v.toExponential(d-1).split('e'); const x=Number(p[1]); if(x<-4||x>=d){ const m=p[0].indexOf('.')>=0?p[0].replace(/\.?0+$/,''):p[0]; const e=String(Math.abs(x)); return m+'e'+(x<0?'-':'+')+(e.length<2?'0'+e:e); } const f=v.toFixed(Math.max(0,d-1-x)); return f.indexOf('.')>=0?f.replace(/\.?0+$/,''):f; };" & Chr(10)
+     s &= "let printColumn=0, printRow=1;" & Chr(10)
+     s &= "const write = (v) => { const t=fmtNum(v); advanceWasmCursor(t); if(typeof process!=='undefined'&&process.stdout) process.stdout.write(t); else if(globalThis.ux) globalThis.ux.print(t); else console.log(t); };" & Chr(10)
+     s &= "const hashField = (v) => { let h=0x811c9dc5; for(const c of String(v).toUpperCase()){ h ^= c.charCodeAt(0); h = Math.imul(h,0x01000193); } return h|0; };" & Chr(10)
+diff --git a/src/codegen/wasm/runtime/wasm_value_runtime_generated.fbs b/src/codegen/wasm/runtime/wasm_value_runtime_generated.fbs
+index b6a5dcf..18abcbb 100644
+--- a/src/codegen/wasm/runtime/wasm_value_runtime_generated.fbs
++++ b/src/codegen/wasm/runtime/wasm_value_runtime_generated.fbs
+@@ -293,6 +293,10 @@ Private Function UXBWasmValueRuntimeJs() As String
+     s &= "      return fraction < 0.5 ? lower : fraction > 0.5 ? lower + 1 : lower % 2 === 0 ? lower : lower + 1;" & Chr(10)
+     s &= "    }" & Chr(10)
+     s &= "    case 23: return Math.sign(a);" & Chr(10)
++    s &= "    // TIP-P1b: BOOLEAN -1/0 over the f64 ABI (UXBWasmConvert F64->BOOLEAN keeps -1/0)." & Chr(10)
++    s &= "    case 36: return Number.isNaN(a) ? -1 : 0;" & Chr(10)
++    s &= "    case 37: return a === Infinity || a === -Infinity ? -1 : 0;" & Chr(10)
++    s &= "    case 38: return Number.isFinite(a) ? -1 : 0;" & Chr(10)
+     s &= "    case 24: return a;" & Chr(10)
+     s &= "    case 25: return Math.fround(a);" & Chr(10)
+     s &= "    case 33: return uxbVal(text(a));" & Chr(10)
+diff --git a/src/codegen/wasm/wasm_instr_emit.fbs b/src/codegen/wasm/wasm_instr_emit.fbs
+index a7b0ff1..db21716 100644
+--- a/src/codegen/wasm/wasm_instr_emit.fbs
++++ b/src/codegen/wasm/wasm_instr_emit.fbs
+@@ -341,6 +341,10 @@ Public Function UXBWasmHostCallId(ByRef callName As String) As Integer
+     Case "CHR": Return 32
+     Case "VAL": Return 33
+     Case "STR": Return 34
++    ' TIP-P1b: IEEE class tests (35 = F32 STR is taken).
++    Case "ISNAN": Return 36
++    Case "ISINF": Return 37
++    Case "ISFINITE": Return 38
+     Case "OPEN": Return 50
+     Case "CLOSE": Return 51
+     Case "GET": Return 52
+diff --git a/src/codegen/wasm/wasm_typed_instructions.fbs b/src/codegen/wasm/wasm_typed_instructions.fbs
+index 41f2260..5d3bcdf 100644
+--- a/src/codegen/wasm/wasm_typed_instructions.fbs
++++ b/src/codegen/wasm/wasm_typed_instructions.fbs
+@@ -229,7 +229,7 @@ Private Function UXBWasmTypedInstruction(ByRef m As MIRModule, ByRef ins As MIRI
+         End If
+         Dim numberCall As Integer = IIf(UXBWasmCarrier(resultType) <> "i32", 1, 0)
+         Select Case callName
+-        Case "STR", "VAL", "CLNG", "CINT", "FIX", "INT", "SGN", "CSNG", "CDBL", "ABS", "SQR", "SQRT", "SIN", "COS", "TAN", "ATN", "LOG", "EXP"
++        Case "STR", "VAL", "CLNG", "CINT", "FIX", "INT", "SGN", "ISNAN", "ISINF", "ISFINITE", "CSNG", "CDBL", "ABS", "SQR", "SQRT", "SIN", "COS", "TAN", "ATN", "LOG", "EXP"
+             numberCall = 1
+         End Select
+         For i = 1 To ins.operandCount - 1
+diff --git a/src/codegen/x64/mir_x64_builtins.fbs b/src/codegen/x64/mir_x64_builtins.fbs
+index d1178b1..cceb645 100644
+--- a/src/codegen/x64/mir_x64_builtins.fbs
++++ b/src/codegen/x64/mir_x64_builtins.fbs
+@@ -54,6 +54,28 @@ Function MIRX64EmitBuiltinOneArgResult(ByRef ins As MIRIRInstruction, ByRef cg A
+     target = UCase(Trim(ins.operands(0)))
+ 
+     Select Case target
++    Case "ISNAN", "ISINF", "ISFINITE"
++        ' TIP-P1b: inline IEEE class test, BOOLEAN -1/0 in RAX. NaN: ucomisd x,x sets PF. Inf/finite: drop the
++        ' sign (shl 1) and compare with the shifted all-ones exponent 0xFFE0000000000000 (= Inf, below = finite).
++        ' An integer operand is never NaN/Inf, so the answer is a constant.
++        If MIRX64OperandIsFloat(cg, ins.operands(1)) = 0 Then
++            MIRX64Emit cg, "    mov rax, " & IIf(target = "ISFINITE", "-1", "0")
++            Return MIRX64StoreRegToVar(cg, "rax", ins.result, errText)
++        End If
++        If MIRX64LoadFloatOperandToXmm(cg, ins.operands(1), "xmm0", errText) = 0 Then Return 0
++        If target = "ISNAN" Then
++            MIRX64Emit cg, "    ucomisd xmm0, xmm0"
++            MIRX64Emit cg, "    setp al"
++        Else
++            MIRX64Emit cg, "    movq rax, xmm0"
++            MIRX64Emit cg, "    shl rax, 1"
++            MIRX64Emit cg, "    mov r10, 0xFFE0000000000000"
++            MIRX64Emit cg, "    cmp rax, r10"
++            MIRX64Emit cg, IIf(target = "ISINF", "    sete al", "    setb al")
++        End If
++        MIRX64Emit cg, "    movzx rax, al"
++        MIRX64Emit cg, "    neg rax"
++        Return MIRX64StoreRegToVar(cg, "rax", ins.result, errText)
+     Case "ABS"
+         If MIRX64OperandIsFloat(cg, ins.operands(1)) <> 0 Or MIRX64TypeIsFloat(ins.resultType) <> 0 Then
+             If MIRX64LoadFloatOperandToXmm(cg, ins.operands(1), "xmm0", errText) = 0 Then Return 0
+@@ -374,7 +396,7 @@ Function MIRX64TryEmitBuiltinCall(ByRef ins As MIRIRInstruction, ByRef cg As MIR
+         End If
+         If MIRX64LoadOperandToReg(cg, ins.operands(1), "rax", errText) = 0 Then Return 0
+         Return MIRX64StoreRegToVar(cg, "rax", ins.result, errText)
+-    Case "ABS", "SGN", "INT", "FIX", "CINT", "CLNG", "CSNG", "CDBL", "LEN", "ASC", "VAL", "CHR", "CHR$", "STR", "STR$", "LCASE", "LCASE$", "UCASE", "UCASE$", "LTRIM", "LTRIM$", "RTRIM", "RTRIM$", "TRIM", "TRIM$", "SPACE", "SPACE$", "HEX", "HEX$", "OCT", "OCT$", "BIN", "BIN$", "SQR", "SQRT", "SIN", "COS", "TAN", "ATN", "LOG", "EXP", "BIGINIT"
++    Case "ABS", "SGN", "ISNAN", "ISINF", "ISFINITE", "INT", "FIX", "CINT", "CLNG", "CSNG", "CDBL", "LEN", "ASC", "VAL", "CHR", "CHR$", "STR", "STR$", "LCASE", "LCASE$", "UCASE", "UCASE$", "LTRIM", "LTRIM$", "RTRIM", "RTRIM$", "TRIM", "TRIM$", "SPACE", "SPACE$", "HEX", "HEX$", "OCT", "OCT$", "BIN", "BIN$", "SQR", "SQRT", "SIN", "COS", "TAN", "ATN", "LOG", "EXP", "BIGINIT"
+         handledOut = 1
+         Return MIRX64EmitBuiltinOneArgResult(ins, cg, errText)
+     Case "STRING", "LEFT", "LEFT$", "RIGHT", "RIGHT$", "POW", "STR_CONCAT", "STR_COMPARE", "CPLEN"
+diff --git a/src/interpreter/mir/mir_interp_builtin.fbs b/src/interpreter/mir/mir_interp_builtin.fbs
+index b4b9218..34aba64 100644
+--- a/src/interpreter/mir/mir_interp_builtin.fbs
++++ b/src/interpreter/mir/mir_interp_builtin.fbs
+@@ -58,6 +58,9 @@ Function UXBMIRInterpBuiltinOpcodeFromCall(ByRef ins As UXBMIRInstructionRecord)
+     Case "RTRIM", "RTRIM$": Return "MIR_RTRIM"
+     Case "TRIM", "TRIM$": Return "MIR_TRIM"
+     Case "SGN": Return "MIR_SGN"
++    Case "ISNAN": Return "MIR_ISNAN"
++    Case "ISINF": Return "MIR_ISINF"
++    Case "ISFINITE": Return "MIR_ISFINITE"
+     Case "SIN": Return "MIR_SIN"
+     Case "SPACE", "SPACE$": Return "MIR_SPACE"
+     Case "STRING": Return "MIR_STRING_REPEAT"
+@@ -129,6 +132,16 @@ Function UXBMIRInterpExecBuiltin(ByRef ins As UXBMIRInstructionRecord, ByRef ctx
+         If x < 0 Then Return UXBInterpValueInt(-1)
+         If x > 0 Then Return UXBInterpValueInt(1)
+         Return UXBInterpValueInt(0)
++    Case "MIR_ISNAN", "MIR_ISINF", "MIR_ISFINITE"
++        ' TIP-P1b: integer kinds are never NaN/Inf; floats are classified by IEEE bits (sign dropped by Shl 1).
++        If a.kind = UXB_VAL_I32 Or a.kind = UXB_VAL_I64 Or a.kind = UXB_VAL_U32 Or a.kind = UXB_VAL_U64 Or a.kind = UXB_VAL_BOOL Then
++            Return UXBInterpValueBool(IIf(op = "MIR_ISFINITE", 1, 0))
++        End If
++        Dim ieeeX As Double = UXBMIRBuiltinAsDouble(a)
++        Dim ieeeBits As ULongInt = (*CPtr(ULongInt Ptr, @ieeeX)) Shl 1
++        If op = "MIR_ISNAN" Then Return UXBInterpValueBool(IIf(ieeeBits > &hFFE0000000000000ull, 1, 0))
++        If op = "MIR_ISINF" Then Return UXBInterpValueBool(IIf(ieeeBits = &hFFE0000000000000ull, 1, 0))
++        Return UXBInterpValueBool(IIf(ieeeBits < &hFFE0000000000000ull, 1, 0))
+     Case "MIR_ABS"
+         Dim x As Double = UXBMIRBuiltinAsDouble(a)
+         If x < 0 Then x = -x
+diff --git a/src/parser/lexer/lexer_keyword_table.fbs b/src/parser/lexer/lexer_keyword_table.fbs
+index b97d63a..9a7af07 100644
+--- a/src/parser/lexer/lexer_keyword_table.fbs
++++ b/src/parser/lexer/lexer_keyword_table.fbs
+@@ -192,7 +192,7 @@ Private Function IsKeyword(ByVal word As String) As Integer
+         Return 1
+     Case "inline", "shell", "timeout", "outvar", "errvar", "codevar", "runpath", "outpath", "errpath"
+         Return 1
+-    Case "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64", "f80", "f128", "bigf", "bigd", "ball", "boolean", "string", "object", "ptr", "strptr", "byref", "byval", "cdecl", "stdcall", "true", "false", "zero", "one"
++    Case "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64", "f80", "f128", "bigf", "bigd", "ball", "boolean", "string", "object", "ptr", "strptr", "byref", "byval", "cdecl", "stdcall", "true", "false", "zero", "one", "nan", "inf"
+         Return 1
+     Case "task", "taskgroup"
+         Return 1
+diff --git a/src/parser/parser/parser_expr.fbs b/src/parser/parser/parser_expr.fbs
+index 7eeac8c..db59b9e 100644
+--- a/src/parser/parser/parser_expr.fbs
++++ b/src/parser/parser/parser_expr.fbs
+@@ -281,6 +281,20 @@ Private Function ParsePrimary(ByRef ps As ParseState) As Integer
+             AdvanceTok ps
+             Return MakeNodeFromToken(ps, "BOOLEAN", kw, "", tk)
+         End If
++        ' TIP-P1b (K-A): NAN / INF are unquoted F64 constants. They lower to the one VAL grammar every
++        ' engine already shares (D1: no digit -> NaN; overflow -> +Inf), so no engine needs a new opcode.
++        ' -INF is the ordinary unary minus. The name stays usable after a dot (x.nan) via the lexer rule.
++        If kw = "NAN" Or kw = "INF" Then
++            AdvanceTok ps
++            Dim constCall As Integer
++            constCall = MakeNodeFromToken(ps, "CALL_EXPR", "VAL", "", tk)
++            If constCall = -1 Then Return -1
++            Dim constText As Integer
++            constText = MakeNodeFromToken(ps, "STRING", IIf(kw = "NAN", "", "1e999"), "", tk)
++            If constText = -1 Then Return -1
++            ASTAddChild ps.ast, constCall, constText
++            Return constCall
++        End If
+     End If
+ 
+     If tk.kind = "IDENT" Or tk.kind = "KEYWORD" Then
+diff --git a/src/parser/parser/parser_shared.fbs b/src/parser/parser/parser_shared.fbs
+index 7f69b97..e5b9c8e 100644
+--- a/src/parser/parser/parser_shared.fbs
++++ b/src/parser/parser/parser_shared.fbs
+@@ -542,7 +542,7 @@ Private Function ValidateCoreIntrinsicCall(ByRef ps As ParseState, ByVal callNod
+         Return ValidateSizeOfCall(ps, callNode)
+     Case "OFFSETOF"
+         Return ValidateOffsetOfCall(ps, callNode)
+-    Case "LEN", "STR", "VAL", "ABS", "INT", "UCASE", "LCASE", "ASC", "CHR", "LTRIM", "RTRIM", "SPACE", "SGN", "SIN", "COS", "TAN", "ATN", "EXP", "LOG", "CINT", "CLNG", "CDBL", "CSNG", "FIX", "SQR"
++    Case "LEN", "STR", "VAL", "ABS", "INT", "UCASE", "LCASE", "ASC", "CHR", "LTRIM", "RTRIM", "SPACE", "SGN", "SIN", "COS", "TAN", "ATN", "EXP", "LOG", "CINT", "CLNG", "CDBL", "CSNG", "FIX", "SQR", "ISNAN", "ISINF", "ISFINITE"
+         Return ValidateArgCountInRange(ps, callNode, callName, 1, 1)
+     Case "SQRT"
+         ' SQRT is a canonical alias of SQR (kept for BASIC-tradition compatibility);
+diff --git a/src/parser/parser/parser_surface_coverage_gate.fbs b/src/parser/parser/parser_surface_coverage_gate.fbs
+index e18b799..e29bcfd 100644
+--- a/src/parser/parser/parser_surface_coverage_gate.fbs
++++ b/src/parser/parser/parser_surface_coverage_gate.fbs
+@@ -14,7 +14,8 @@ Function UXBParserSurfaceKeywordCount() As Integer
+     ' bug unrelated to the Q family being added here. Fixed while extending
+     ' this table with the new PEEKQ/POKEQ/MEMCOPYQ/MEMFILLQ entries (221-224).
+     ' S-196: Model D (LOCK/UNSAFE/TASK/TASKGROUP) and PEEK/MEMCOPY/MEMFILL added (227-233).
+-    Return 234
++    ' TIP-P1b: NAN/INF/ISNAN/ISINF/ISFINITE (234-238).
++    Return 239
+ End Function
+ 
+ Function UXBParserSurfaceKeywordAt(ByVal idx As Integer) As String
+@@ -253,6 +254,11 @@ Function UXBParserSurfaceKeywordAt(ByVal idx As Integer) As String
+     Case 231: Return "PEEK"
+     Case 232: Return "MEMCOPY"
+     Case 233: Return "MEMFILL"
++    Case 234: Return "NAN"
++    Case 235: Return "INF"
++    Case 236: Return "ISNAN"
++    Case 237: Return "ISINF"
++    Case 238: Return "ISFINITE"
+     End Select
+     Return ""
+ End Function
+diff --git a/src/parser/parser/uxb_parser_surface_contract.fbs b/src/parser/parser/uxb_parser_surface_contract.fbs
+index e38bc1e..33c2d91 100644
+--- a/src/parser/parser/uxb_parser_surface_contract.fbs
++++ b/src/parser/parser/uxb_parser_surface_contract.fbs
+@@ -43,6 +43,7 @@ Function UXBParserSurfaceContractStatus(ByRef surfaceText As String) As String
+     Case "RTRIM": Return UXBSurfaceLayerStatus(surfaceText, layerText)
+     Case "SETSTRINGSIZE": Return UXBSurfaceLayerStatus(surfaceText, layerText)
+     Case "SGN": Return UXBSurfaceLayerStatus(surfaceText, layerText)
++    Case "ISNAN", "ISINF", "ISFINITE", "NAN", "INF": Return UXBSurfaceLayerStatus(surfaceText, layerText)
+     Case "MAGIC": Return UXBSurfaceLayerStatus(surfaceText, layerText)
+     Case "SIN": Return UXBSurfaceLayerStatus(surfaceText, layerText)
+     Case "SLOT": Return UXBSurfaceLayerStatus(surfaceText, layerText)
+@@ -314,7 +315,7 @@ Function UXBParserSurfaceParseStatus(ByRef surfaceText As String) As String
+     Select Case s
+     Case "DIM", "REDIM", "CONST", "DECLARE", "SUB", "FUNCTION", "TYPE", "STRUCT", "UNION", "CLASS", "INTERFACE", "ENUM", "CONSTRUCTOR", "DESTRUCTOR", "PROPERTY", "METHOD", "OPERATOR", "ALIAS", "IMPORT", "INCLUDE", "NAMESPACE", "MODULE", "USING", "PUBLIC", "PRIVATE", "PROTECTED", "FRIEND", "STATIC", "ABSTRACT", "FINAL", "SEALED", "READONLY", "MUTABLE", "IMMUTABLE", "RESTRICTED"
+         Return "PARSE_DECL_ONLY"
+-    Case "ABS", "ASC", "ATN", "CDBL", "CHR", "CINT", "CLNG", "COS", "CSNG", "EOF", "EXP", "FIX", "GETKEY", "INKEY", "INT", "LCASE", "LEN", "LOF", "LOG", "LTRIM", "MID", "RND", "RTRIM", "SGN", "SIN", "SPACE", "SQR", "SQRT", "STR", "TAN", "TIMER", "UCASE", "VAL", "VARPTR", "SADD", "LPTR", "CODEPTR", "SIZEOF", "OFFSETOF", "LBOUND", "UBOUND", "TRUE", "FALSE", "ZERO", "ONE", "NAND", "NOR", "XNOR", "NXOR", "EQV", "EQA", "IFF", "IMP", "CIMP", "NIMP", "NCIMP", "IDA", "IDB", "NOTA", "NOTB"
++    Case "ABS", "ASC", "ATN", "CDBL", "CHR", "CINT", "CLNG", "COS", "CSNG", "EOF", "EXP", "FIX", "GETKEY", "INKEY", "INT", "LCASE", "LEN", "LOF", "LOG", "LTRIM", "MID", "RND", "RTRIM", "SGN", "SIN", "SPACE", "SQR", "SQRT", "STR", "TAN", "TIMER", "UCASE", "VAL", "VARPTR", "SADD", "LPTR", "CODEPTR", "SIZEOF", "OFFSETOF", "LBOUND", "UBOUND", "TRUE", "FALSE", "ZERO", "ONE", "NAN", "INF", "ISNAN", "ISINF", "ISFINITE", "NAND", "NOR", "XNOR", "NXOR", "EQV", "EQA", "IFF", "IMP", "CIMP", "NIMP", "NCIMP", "IDA", "IDB", "NOTA", "NOTB"
+         Return "PARSE_EXPR_ONLY"
+     Case "I8", "U8", "I16", "U16", "I32", "U32", "I64", "U64", "F32", "F64", "F80", "F128", "BIGF", "BIGD", "BALL", "BOOLEAN", "STRING", "OBJECT", "PTR", "ARRAY", "LIST", "DICT", "SET", "BYTE"
+         Return "PARSE_DECL_ONLY"
+diff --git a/src/runtime/memory_exec.fbs b/src/runtime/memory_exec.fbs
+index d71b467..bfaf40b 100644
+--- a/src/runtime/memory_exec.fbs
++++ b/src/runtime/memory_exec.fbs
+@@ -1858,6 +1858,21 @@ Private Function ExecApplyNumericBuiltin(ByVal builtinName As String, ByRef argV
+         Else
+             ExecValueSetInteger result, 0
+         End If
++    Case "ISNAN", "ISINF", "ISFINITE"
++        ' TIP-P1b: an integer-class value is never NaN/Inf; a float is classified by IEEE bits. BOOLEAN = -1/0.
++        ' Shl 1 drops the sign: > 0xFFE0... NaN, = Inf, < finite (bit test, no NaN-compare reliance).
++        Dim ieeeHit As Integer
++        If isIntArg <> 0 Then
++            ieeeHit = IIf(builtinName = "ISFINITE", 1, 0)
++        Else
++            Dim ieeeBits As ULongInt = (*CPtr(ULongInt Ptr, @argFloat)) Shl 1
++            Select Case builtinName
++            Case "ISNAN": ieeeHit = IIf(ieeeBits > &hFFE0000000000000ull, 1, 0)
++            Case "ISINF": ieeeHit = IIf(ieeeBits = &hFFE0000000000000ull, 1, 0)
++            Case Else: ieeeHit = IIf(ieeeBits < &hFFE0000000000000ull, 1, 0)
++            End Select
++        End If
++        ExecValueSetInteger result, IIf(ieeeHit <> 0, -1, 0)
+     Case "SQR"
+         If argFloat < 0 Then
+             errText = "exec: SQR domain error"
+@@ -2451,7 +2466,7 @@ Private Function ExecEvalExpressionRaw(ByRef ps As ParseState, ByVal nodeIdx As
+                 ExecValueSetFloat result, UXBClockTimerSeconds()
+                 Return 1
+             End If
+-        Case "INT", "CINT", "SGN", "SQR", "SIN", "COS", "TAN", "ATN", "EXP", "LOG"
++        Case "INT", "CINT", "SGN", "SQR", "SIN", "COS", "TAN", "ATN", "EXP", "LOG", "ISNAN", "ISINF", "ISFINITE"
+             ' S-137: see ExecApplyNumericBuiltin (these used to fall into the integer-only path below).
+             Dim numArgNode As Integer
+             numArgNode = ExecChildAt(ps, nodeIdx, 0)
+@@ -2628,7 +2643,7 @@ Private Function ExecIsBuiltinCallName(ByRef callName As String) As Integer
+     If UXBStep3EnumBaseType(callName) <> "" Then Return 1
+     If UCase(callName) = "CSRLIN" Or UCase(callName) = "POS" Then Return 1
+     Select Case UCase(callName)
+-    Case "DLL", "API", "CALL", "SIZEOF", "OFFSETOF", "INSTANCEOF", "BOOLEAN", "BOOL", "I8", "U8", "I16", "U16", "I32", "U32", "I64", "U64", "F32", "F64", "PTR", "LEN", "ABS", "INT", "SGN", "VAL", "ASC", "CINT", "CLNG", "CDBL", "CSNG", "FIX", "SQR", "SIN", "COS", "TAN", "ATN", "EXP", "LOG", "UCASE", "LCASE", "LTRIM", "RTRIM", "TRIM", "LEFT", "RIGHT", "MID", "INSTR", "SPACE", "STRING", "CHR", "STR", "RND", "TIMER", "LOF", "EOF", "INKEY", "GETKEY", "PEEK", "PEEKB", "PEEKW", "PEEKD", "PEEKQ", "VARPTR", "SADD", "LPTR", "CODEPTR", "LBOUND", "UBOUND", _
++    Case "DLL", "API", "CALL", "SIZEOF", "OFFSETOF", "INSTANCEOF", "BOOLEAN", "BOOL", "I8", "U8", "I16", "U16", "I32", "U32", "I64", "U64", "F32", "F64", "PTR", "LEN", "ABS", "INT", "SGN", "ISNAN", "ISINF", "ISFINITE", "VAL", "ASC", "CINT", "CLNG", "CDBL", "CSNG", "FIX", "SQR", "SIN", "COS", "TAN", "ATN", "EXP", "LOG", "UCASE", "LCASE", "LTRIM", "RTRIM", "TRIM", "LEFT", "RIGHT", "MID", "INSTR", "SPACE", "STRING", "CHR", "STR", "RND", "TIMER", "LOF", "EOF", "INKEY", "GETKEY", "PEEK", "PEEKB", "PEEKW", "PEEKD", "PEEKQ", "VARPTR", "SADD", "LPTR", "CODEPTR", "LBOUND", "UBOUND", _
+          "HEX", "OCT", "BIN", "BIGINIT", "BIGF", "BIGD", "BALL", "BIGI", "BIGINT", "EXTFP", "FP80", "FP128", _
+          "LIST_NEW", "DICT_NEW", "SET_NEW", "LISTLEN", "LISTGET", "LISTSET", "LISTADD", "LISTREMOVE", "LISTCLEAR", "DICTLEN", "DICTHAS", "DICTGET", "DICTSET", "DICTCLEAR", "SETLEN", "SETHAS", "SETADD", "SETREMOVE", "SETCLEAR"
+         Return 1
+@@ -4099,7 +4114,7 @@ Private Function ExecEvalBuiltinCall(ByRef ps As ParseState, ByRef es As ExecSta
+     Case "SIZEOF", "OFFSETOF", "INSTANCEOF"
+         Return ExecEvalBuiltinLayoutCategory(ps, es, callName, callNodeIdx, errText)
+ 
+-    Case "ABS", "INT", "SGN", "VAL", "CINT", "CLNG", "CDBL", "CSNG", "FIX", "SQR", "SIN", "COS", "TAN", "ATN", "EXP", "LOG"
++    Case "ABS", "INT", "SGN", "VAL", "CINT", "CLNG", "CDBL", "CSNG", "FIX", "SQR", "SIN", "COS", "TAN", "ATN", "EXP", "LOG", "ISNAN", "ISINF", "ISFINITE"
+         ' S-137: the integer-only ExecEvalBuiltinScalarCategory path rounded the argument to an Integer
+         ' first (`IF SQR(x) > 1.5`, `a(INT(2.7))`, `FOR i = 1 TO SQR(n)`, `VAL("2.75")` all computed on
+         ' the rounded value). These builtins are evaluated by the value evaluator, which sees the whole
+diff --git a/src/semantic/mir_lower_expr.fbs b/src/semantic/mir_lower_expr.fbs
+index a456607..d4d2d76 100644
+--- a/src/semantic/mir_lower_expr.fbs
++++ b/src/semantic/mir_lower_expr.fbs
+@@ -1984,6 +1984,8 @@ Private Function MIRLowerExprNode(ByRef ps As ParseState, ByVal nodeIdx As Integ
+                     callResultType = "F64"
+                 Case "CSNG"
+                     callResultType = "F32"
++                Case "ISNAN", "ISINF", "ISFINITE"
++                    callResultType = "BOOLEAN"
+                 End Select
+             End If
+         End If
+diff --git a/src/surface/uxb_surface_registry.fbs b/src/surface/uxb_surface_registry.fbs
+index 044fb20..e56a803 100644
+--- a/src/surface/uxb_surface_registry.fbs
++++ b/src/surface/uxb_surface_registry.fbs
+@@ -472,6 +472,8 @@ Function UXBSurfaceKnown(ByRef surfaceText As String) As Integer
+         Return 1
+     Case "SGN"
+         Return 1
++    Case "ISNAN", "ISINF", "ISFINITE", "NAN", "INF"
++        Return 1
+     Case "SHL"
+         Return 1
+     Case "SHR"
+@@ -888,6 +890,7 @@ Function UXBSurfaceGroup(ByRef surfaceText As String) As String
+     Case "SETNEWOFFSET": Return "MEMORY"
+     Case "SETSTRINGSIZE": Return "BUILTIN"
+     Case "SGN": Return "BUILTIN"
++    Case "ISNAN", "ISINF", "ISFINITE", "NAN", "INF": Return "BUILTIN"
+     Case "SHL": Return "OPERATOR"
+     Case "SHR": Return "OPERATOR"
+     Case "MAGIC": Return "BUILTIN"
+@@ -1214,6 +1217,7 @@ Function UXBSurfaceKind(ByRef surfaceText As String) As String
+     Case "SETNEWOFFSET": Return "BUILTIN_FUNCTION"
+     Case "SETSTRINGSIZE": Return "BUILTIN_FUNCTION"
+     Case "SGN": Return "BUILTIN_FUNCTION"
++    Case "ISNAN", "ISINF", "ISFINITE": Return "BUILTIN_FUNCTION"
+     Case "SHL": Return "EXPRESSION_OPERATOR"
+     Case "SHR": Return "EXPRESSION_OPERATOR"
+     Case "MAGIC": Return "BUILTIN_FUNCTION"
+diff --git a/src/type_binding/type_builtin_registry.fbs b/src/type_binding/type_builtin_registry.fbs
+index 176ee14..784adc0 100644
+--- a/src/type_binding/type_builtin_registry.fbs
++++ b/src/type_binding/type_builtin_registry.fbs
+@@ -21,7 +21,7 @@ Private Function UXBBuiltinTypeRuleMake(ByVal nameText As String, ByVal returnTy
+ End Function
+ 
+ Function UXBBuiltinTypeRuleCount() As Integer
+-    Return 83
++    Return 86
+ End Function
+ 
+ Function UXBBuiltinTypeRuleAt(ByVal idx As Integer, ByRef r As UXBBuiltinTypeRule) As Integer
+@@ -128,6 +128,10 @@ Function UXBBuiltinTypeRuleAt(ByVal idx As Integer, ByRef r As UXBBuiltinTypeRul
+     ' Giving it its real result type prevents EACH assignment checking from
+     ' treating the returned string as the generic OBJECT fallback.
+     Case 82: r = UXBBuiltinTypeRuleMake("STRING", TYPE_STRING, "ANY,ANY", "ALL")
++    ' TIP-P1b: IEEE class tests. BOOLEAN (-1/0). An integer operand is never NaN/Inf: ISNAN/ISINF 0, ISFINITE -1.
++    Case 83: r = UXBBuiltinTypeRuleMake("ISNAN", TYPE_BOOL, "NUMONLY:1", "ALL")
++    Case 84: r = UXBBuiltinTypeRuleMake("ISINF", TYPE_BOOL, "NUMONLY:1", "ALL")
++    Case 85: r = UXBBuiltinTypeRuleMake("ISFINITE", TYPE_BOOL, "NUMONLY:1", "ALL")
+     Case Else
+         Return 0
+     End Select

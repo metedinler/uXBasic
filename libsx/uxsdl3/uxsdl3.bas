@@ -1521,7 +1521,7 @@ FUNCTION UnpackA(rgba AS U32) AS I32
 END FUNCTION
 ' 1 when the window currently has the given WINDOW_* flag (e.g. HasWindowFlag(win, WINDOW_MAXIMIZED)).
 FUNCTION HasWindowFlag(winHandle AS I64, flag AS I64) AS I32
-    IF (GetWindowFlags(winHandle) AND flag) <> 0 THEN RETURN 1
+    IF (GetWindowFlags(winHandle) & flag) <> 0 THEN RETURN 1
     RETURN 0
 END FUNCTION
 FUNCTION GetDisplayWidth(displayId AS I32) AS I32

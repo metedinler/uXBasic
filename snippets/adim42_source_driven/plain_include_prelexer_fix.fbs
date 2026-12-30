@@ -1,0 +1,38 @@
+'
+' ADIM42 plain INCLUDE pre-lexer expansion
+'
+' Hedef dosya: src/parser/lexer/lexer_preprocess.fbs
+'
+' Sorun:
+'   Normal BASIC INCLUDE "file.uxbh" parser node olarak kalıyor.
+'   Included semboller ana kaynak stream'e girmiyor.
+'
+' Çözüm:
+'   Main preprocessing loop içinde %% directive kontrolünden önce, trimmed satır
+'   INCLUDE "..." ile başlıyorsa LexerHandleInclude çağrılmalı ve satır outputText'e eklenmemeli.
+'
+' Eklenecek yardımcı:
+
+Private Function LexerIsPlainIncludeLine42(ByRef trimmed As String, ByRef restOut As String) As Integer
+    Dim t As String
+    t = LTrim(Trim(trimmed))
+    restOut = ""
+    If UCase(Left(t, 7)) <> "INCLUDE" Then Return 0
+    If Len(t) > 7 Then
+        Dim c As String
+        c = Mid(t, 8, 1)
+        If c <> " " And c <> Chr(9) Then Return 0
+    End If
+    restOut = Trim(Mid(t, 8))
+    If Left(restOut, 1) <> Chr(34) Then Return 0
+    Return 1
+End Function
+
+' Main loop içinde, If Left(trimmed, 2) = "%%" Then satırından hemen önce:
+
+Dim plainIncludeRest42 As String
+If active <> 0 And LexerIsPlainIncludeLine42(trimmed, plainIncludeRest42) <> 0 Then
+    If LexerHandleInclude(plainIncludeRest42, sourcePath, depth, lineNo, outputText, result) = 0 Then Exit Do
+    lineNo += 1
+    Continue Do
+End If

@@ -1,0 +1,139 @@
+diff --git a/src/codegen/wasm/runtime/wasm_runtime_bridge.fbs b/src/codegen/wasm/runtime/wasm_runtime_bridge.fbs
+index 4656d21..6aa0868 100644
+--- a/src/codegen/wasm/runtime/wasm_runtime_bridge.fbs
++++ b/src/codegen/wasm/runtime/wasm_runtime_bridge.fbs
+@@ -45,7 +45,7 @@ Function UXBWasmRuntimeBridgeJs(ByRef moduleValue As MIRModule) As String
+     s &= "    case 90: { const classId=x[0]; const spec=classes.get(classId); if(!spec) throw new Error('UXB_CLASS_NOT_REGISTERED:'+classId); const obj={__uxbClassId:classId,__uxbFields:new Map()}; const h=nextHandle++; objects.set(h,obj); const inst=globalThis.uxbWasmInstance; const construct=(id)=>{ const cur=classes.get(id); if(!cur) throw new Error('UXB_CLASS_NOT_REGISTERED:'+id); if(cur.ctor){ const fn=wasmExport(inst,cur.ctor); if(typeof fn!=='function') throw new Error('UXB_CONSTRUCTOR_NOT_FOUND:'+cur.ctor); fn(h,...Array.from({length:cur.ctorParamCount},(_,i)=>x[2+i])); } }; construct(classId); return h|0; }" & Chr(10)
+     s &= "    case 91: { const o=objects.get(x[0]); if(!o) throw new Error('UXB_OBJECT_TARGET_MISSING: field access on a null object reference'); return Number(o.__uxbFields.get(x[1])??0); }" & Chr(10)
+     s &= "    case 92: { const o=objects.get(x[0]); if(!o) throw new Error('UXB_OBJECT_TARGET_MISSING: field access on a null object reference'); o.__uxbFields.set(x[1],x[2]); return x[2]; }" & Chr(10)
+-    s &= "    case 94: { const o=objects.get(x[0]); if(!o) throw new Error('UXB_OBJECT_TARGET_MISSING: method call on a null object reference'); const slot=x[1]; const spec=classes.get(o.__uxbClassId); const fnName=spec&&spec.slots&&spec.slots[slot]; if(!fnName) throw new Error('UXB_VTABLE_SLOT_MISSING:'+slot); const inst=globalThis.uxbWasmInstance; const fn=wasmExport(inst,fnName); if(typeof fn!=='function') throw new Error('UXB_METHOD_NOT_FOUND:'+fnName); return Number(fn(x[0],x[2],x[3],x[4],x[5],x[6],x[7],x[8],x[9],x[10],x[11],x[12],x[13],x[14],x[15])??0); }" & Chr(10)
++    s &= "    case 94: { const o=objects.get(x[0]); if(!o) throw new Error('UXB_OBJECT_TARGET_MISSING: method call on a null object reference'); const slot=x[1]; const spec=classes.get(o.__uxbClassId); const fnName=spec&&spec.slots&&spec.slots[slot]; if(!fnName) throw new Error('UXB_VTABLE_SLOT_MISSING:'+slot); const inst=globalThis.uxbWasmInstance; const fn=wasmExport(inst,fnName); if(typeof fn!=='function') throw new Error('UXB_METHOD_NOT_FOUND:'+fnName); const rv=fn(x[0],x[2],x[3],x[4],x[5],x[6],x[7],x[8],x[9],x[10],x[11],x[12],x[13],x[14],x[15]); if(Array.isArray(rv)){ globalThis.uxbByRefTail=rv.slice(1); return Number(rv[0]??0); } globalThis.uxbByRefTail=null; return Number(rv??0); }" & Chr(10)
+     s &= "    case 95: { const o=objects.get(x[0]); if(!o||o.__uxbDestroying) return 0; o.__uxbDestroying=true; const inst=globalThis.uxbWasmInstance; const destroy=(id)=>{ const cur=classes.get(id); if(!cur) throw new Error('UXB_CLASS_NOT_REGISTERED:'+id); if(cur.dtor){ const fn=wasmExport(inst,cur.dtor); if(typeof fn!=='function') throw new Error('UXB_DESTRUCTOR_NOT_FOUND:'+cur.dtor); fn(x[0]); } if(cur.base>=0) destroy(cur.base); }; destroy(o.__uxbClassId); objects.delete(x[0]); return 0; }" & Chr(10)
+     s &= "  }" & Chr(10)
+     s &= "  if(typeof globalThis.uxbHostCall16==='function') return globalThis.uxbHostCall16(id,...x)|0;" & Chr(10)
+@@ -116,7 +116,7 @@ Function UXBWasmRuntimeBridgeJs(ByRef moduleValue As MIRModule) As String
+     s &= "const toI64 = (v) => typeof v==='bigint' ? BigInt.asIntN(64,v) : BigInt.asIntN(64,BigInt(Math.trunc(Number(v)||0)));" & Chr(10)
+     s &= "const wasmExport = (inst,name) => { const fn=inst&&inst.exports&&inst.exports[name]; const sig=i64Params[name]; if(typeof fn!=='function'||!sig) return fn; return (...a)=>{ const r=fn(...a.map((v,i)=>sig[i]?toI64(v):v)); return typeof r==='bigint'?Number(r):r; }; };" & Chr(10)
+     s &= "const arrayI64 = (op,h,i,v) => { const r=arrays.get(h|0); if(!r) throw new Error('UXB_WASM_ARRAY_MISSING:'+h); const k=(i|0)-(r.lower|0); if(k<0||k>=r.data.length) throw new Error('array index out of bounds'); if(op===1){ r.data[k]=v; return v; } return toI64(r.data[k]??0); };" & Chr(10)
+-    s &= "globalThis.uxbWasmImports = { ux: { host_call4: hostCall4, host_call16: hostCall16, host_number4: hostNumber4, host_number16: hostCall16, string_op: stringOp, print_string:(v)=>write(text(v)), print_i32: (v)=>write(v|0), print_f64:(v)=>write(Number(v)), print_f32:(v)=>write(formatWasmNumber(Math.fround(v),7)), print_i64:(v)=>write(String(v)), print_u64:(v)=>write(String(BigInt.asUintN(64,v))), str_i64:(v,u)=>internText(String(u?BigInt.asUintN(64,v):v)), array_i64:arrayI64, parse_i64:(t,k,f)=>{ const r=uxbParseNum(text(t),k|0,f|0); return r[0]?0n:BigInt.asIntN(64,BigInt(r[1])); }, timer:()=>{ const d=new Date(); return (d.getHours()*3600+d.getMinutes()*60+d.getSeconds())|0; }, rnd:()=>Math.floor(Math.random()*2147483647)|0 } };" & Chr(10)
++    s &= "globalThis.uxbWasmImports = { ux: { host_call4: hostCall4, host_call16: hostCall16, host_number4: hostNumber4, host_number16: hostCall16, string_op: stringOp, print_string:(v)=>write(text(v)), print_i32: (v)=>write(v|0), print_f64:(v)=>write(Number(v)), print_f32:(v)=>write(formatWasmNumber(Math.fround(v),7)), print_i64:(v)=>write(String(v)), print_u64:(v)=>write(String(BigInt.asUintN(64,v))), str_i64:(v,u)=>internText(String(u?BigInt.asUintN(64,v):v)), array_i64:arrayI64, byref_i32:(i)=>{ const q=globalThis.uxbByRefTail; const v=q?q[i]:0; return Number(typeof v==='bigint'?BigInt.asIntN(32,v):v??0)|0; }, byref_i64:(i)=>{ const q=globalThis.uxbByRefTail; const v=q?q[i]:0n; return typeof v==='bigint'?v:BigInt(Math.trunc(Number(v??0))); }, byref_f64:(i)=>{ const q=globalThis.uxbByRefTail; const v=q?q[i]:0; return Number(v??0); }, parse_i64:(t,k,f)=>{ const r=uxbParseNum(text(t),k|0,f|0); return r[0]?0n:BigInt.asIntN(64,BigInt(r[1])); }, timer:()=>{ const d=new Date(); return (d.getHours()*3600+d.getMinutes()*60+d.getSeconds())|0; }, rnd:()=>Math.floor(Math.random()*2147483647)|0 } };" & Chr(10)
+     s &= "})();" & Chr(10)
+     Return s
+ End Function
+diff --git a/src/codegen/wasm/wasm_emitter.fbs b/src/codegen/wasm/wasm_emitter.fbs
+index 2f46074..73455a3 100644
+--- a/src/codegen/wasm/wasm_emitter.fbs
++++ b/src/codegen/wasm/wasm_emitter.fbs
+@@ -593,7 +593,10 @@ Private Function UXBWasmEmitOneInstruction(ByRef module As MIRModule, ByRef ins
+             ' S-575: METHOD_CALL operands are (target, receiver, method, receiver type, args...); the host (id 94) passes x[2...]
+             ' to the callee, and position 2 reads operands(startIndex + 2) -- so the base that makes the first argument operands(4)
+             ' is 2. With 4 the first two arguments were skipped (`c.Scale(7)` ran with 0).
+-            Return UXBWasmEmitHostCall16(94, ins, 2, ins.result, ins.operands(1), LTrim(Str(slotId)))
++            Dim vtMethodFn As Integer = UXBWasmFindVirtualTargetFn(module, ins)
++            outText = UXBWasmEmitHostCall16(94, ins, 2, ins.result, ins.operands(1), LTrim(Str(slotId)))
++            If vtMethodFn >= 0 Then outText &= UXBWasmEmitHostByRefTail(module.functions(vtMethodFn), ins, 3)
++            Return outText
+         End If
+         If Left(targetName, 15) = "__METHOD_CALL__:" Or targetName = "" Then
+             errText = "WASM METHOD_CALL unresolved target: " & targetName
+@@ -650,7 +653,10 @@ Private Function UXBWasmEmitOneInstruction(ByRef module As MIRModule, ByRef ins
+             errText = "WASM VIRTUAL_CALL slot is invalid: " & virtualTargetName
+             Return ""
+         End If
+-        Return UXBWasmEmitHostCall16(94, ins, 2, ins.result, ins.operands(1), LTrim(Str(virtualSlotId)))
++        Dim vtCallFn As Integer = UXBWasmFindVirtualTargetFn(module, ins)
++        outText = UXBWasmEmitHostCall16(94, ins, 2, ins.result, ins.operands(1), LTrim(Str(virtualSlotId)))
++        If vtCallFn >= 0 Then outText &= UXBWasmEmitHostByRefTail(module.functions(vtCallFn), ins, 3)
++        Return outText
+ 
+     ' S-129: UXBWasmCanonicalOpcode strips the MIR_ prefix and files ARRAY_SIZEOF under "DIRECT"; this
+     ' case used to be spelled "MIR_ARRAY_SIZEOF", could never match, and SIZEOF(array) fell into the
+@@ -863,12 +869,8 @@ Private Function UXBWasmEmitFunction(ByRef module As MIRModule, ByRef originalFn
+     outText &= "  (func $" & fnName
+ 
+     For p = 0 To fn.paramVarCount - 1
+-        ' B4: BYREF skaler parametre deger-sonuc ile tasinir (UXBWasmByRefParamCount). Sinif/ad alani metodu
+-        ' (adinda ".") ana bilgisayar uzerinden (id 94, tek donus degeri) de cagrilabildigi icin kapali kalir.
+-        If UXBWasmParamIsScalarByRef(fn, p) <> 0 AndAlso InStr(fn.name, ".") > 0 Then
+-            errText = "WASM backend does not support BYREF parameter " & UXBWasmSafeName(fn.paramVars(p)) & " of method " & fnName & " (host-dispatched methods return one value)"
+-            Return ""
+-        End If
++        ' B4: BYREF skaler parametre deger-sonuc ile tasinir (UXBWasmByRefParamCount); dogrudan cagri yigindan,
++        ' sanal (host 94) cagri BYREF kuyrugundan (UXBWasmEmitHostByRefTail) geri yazar.
+         safeName = UXBWasmSafeName(fn.paramVars(p))
+         UXBWasmNameSetAdd knownNames, safeName
+         outText &= " (param $" & safeName & " " & UXBWasmCarrier(fn.paramVarTypes(p)) & ")"
+diff --git a/src/codegen/wasm/wasm_host_imports.fbs b/src/codegen/wasm/wasm_host_imports.fbs
+index 62ceb86..eea9423 100644
+--- a/src/codegen/wasm/wasm_host_imports.fbs
++++ b/src/codegen/wasm/wasm_host_imports.fbs
+@@ -20,6 +20,10 @@ Public Function UXBWasmEmitHostImports() As String
+     outText &= "  (import " & Chr(34) & "ux" & Chr(34) & " " & Chr(34) & "array_i64" & Chr(34) & " (func $ux_array_i64 (param i32 i32 i32 i64) (result i64)))" & Chr(10)
+     ' TIP-P2b/B5: tipli tamsayi parse (metin, kind 1..8, bayraklar) -> kesin i64 deseni (F64'e ugramaz).
+     outText &= "  (import " & Chr(34) & "ux" & Chr(34) & " " & Chr(34) & "parse_i64" & Chr(34) & " (func $ux_parse_i64 (param i32 i32 i32) (result i64)))" & Chr(10)
++    ' B4b: sanal metot BYREF kuyrugu (host 94 cok degerli donusu); j. BYREF degeri tasiyici tipinde
++    outText &= "  (import " & Chr(34) & "ux" & Chr(34) & " " & Chr(34) & "byref_i32" & Chr(34) & " (func $ux_byref_i32 (param i32) (result i32)))" & Chr(10)
++    outText &= "  (import " & Chr(34) & "ux" & Chr(34) & " " & Chr(34) & "byref_i64" & Chr(34) & " (func $ux_byref_i64 (param i32) (result i64)))" & Chr(10)
++    outText &= "  (import " & Chr(34) & "ux" & Chr(34) & " " & Chr(34) & "byref_f64" & Chr(34) & " (func $ux_byref_f64 (param i32) (result f64)))" & Chr(10)
+     Return outText
+ End Function
+ 
+diff --git a/src/codegen/wasm/wasm_typed_instructions.fbs b/src/codegen/wasm/wasm_typed_instructions.fbs
+index ca1e399..af868c4 100644
+--- a/src/codegen/wasm/wasm_typed_instructions.fbs
++++ b/src/codegen/wasm/wasm_typed_instructions.fbs
+@@ -136,6 +136,54 @@ Private Function UXBWasmEmitByRefStoreBack(ByRef fn As MIRFunction, ByRef ins As
+     Return s
+ End Function
+ 
++' B4b (2026-11-19): sanal (host 94) metot cagrisi cok degerli donusu JS'te alir; sonuc yigina, BYREF kuyrugu
++' globalThis.uxbByRefTail'e konur. Cagiran kuyrugu tasiyici tipine gore (ux.byref_i32/i64/f64) okuyup arguman
++' degiskenlerine yazar. Tasiyici bit deseni korunur (U32/U64 tuzaksiz).
++Private Function UXBWasmEmitHostByRefTail(ByRef fn As MIRFunction, ByRef ins As MIRIRInstruction, ByVal argBase As Integer) As String
++    Dim s As String
++    Dim j As Integer = 0
++    For p As Integer = 0 To fn.paramVarCount - 1
++        If UXBWasmParamIsScalarByRef(fn, p) = 0 Then Continue For
++        Dim ai As Integer = argBase + p
++        Dim argText As String = ""
++        If ai < ins.operandCount Then argText = Trim(ins.operands(ai))
++        Dim carrier As String = UXBWasmCarrier(fn.paramVarTypes(p))
++        s &= "      i32.const " & LTrim(Str(j)) & Chr(10)
++        Dim fromType As String = fn.paramVarTypes(p)
++        Select Case carrier
++        Case "i64": s &= "      call $ux_byref_i64" & Chr(10)
++        Case "i32": s &= "      call $ux_byref_i32" & Chr(10)
++        Case Else: s &= "      call $ux_byref_f64" & Chr(10): fromType = "F64"
++        End Select
++        Dim c0 As String = Left(argText, 1)
++        If argText <> "" AndAlso ((c0 >= "A" And c0 <= "Z") Or (c0 >= "a" And c0 <= "z") Or c0 = "_") Then
++            s &= UXBWasmConvert(fromType, UXBWasmValueType(argText)) & UXBWasmEmitVarSet(argText)
++        Else
++            s &= "      drop" & Chr(10)
++        End If
++        j += 1
++    Next p
++    Return s
++End Function
++
++' Sanal cagrinin govde islevi: <alici tipi>_<metot>, yoksa ayni adla biten ve arguman sayisi tutan ilk islev
++' (tum override'lar ayni imzayi tasir).
++Private Function UXBWasmFindVirtualTargetFn(ByRef m As MIRModule, ByRef ins As MIRIRInstruction) As Integer
++    If ins.operandCount < 4 Then Return -1
++    Dim methodName As String = UCase(Trim(ins.operands(2)))
++    Dim recvType As String = UCase(Trim(ins.operands(3)))
++    If methodName = "" Then Return -1
++    For f As Integer = 0 To m.functionCount - 1
++        If UCase(Trim(m.functions(f).name)) = recvType & "_" & methodName Then Return f
++    Next f
++    Dim suffix As String = "_" & methodName
++    For f As Integer = 0 To m.functionCount - 1
++        Dim fnm As String = UCase(Trim(m.functions(f).name))
++        If Len(fnm) > Len(suffix) AndAlso Right(fnm, Len(suffix)) = suffix AndAlso m.functions(f).paramVarCount = ins.operandCount - 3 Then Return f
++    Next f
++    Return -1
++End Function
++
+ Private Function UXBWasmTypedInstruction(ByRef m As MIRModule, ByRef ins As MIRIRInstruction, ByRef handled As Integer, ByRef errText As String) As String
+     Dim op As String = UXBWasmCanonicalOpcode(ins.opcode)
+     If op = "HOST_IMPORT" And ins.operandCount >= 1 Then

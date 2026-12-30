@@ -586,6 +586,25 @@ Private Function ParsePrimary(ByRef ps As ParseState) As Integer
             End If
             Return seriesNode
         End If
+        ' S-587 C (Codex+Claude 2026-12-30): (nesne AS Sinif) parantez icinde denetimli donusturmedir = CAST(nesne, Sinif).
+        ' DIM/REDIM/parametre/FOR icindeki AS tur bildirimidir; bu dal yalniz ifade parantezinde calisir.
+        If UCase(CurToken(ps).lexeme) = "AS" AndAlso (CurToken(ps).kind = "KEYWORD" Or CurToken(ps).kind = "IDENT") _
+           AndAlso LookToken(ps, 1).kind = "IDENT" AndAlso LookToken(ps, 2).kind = "OP" AndAlso LookToken(ps, 2).lexeme = ")" Then
+            Dim asCastTok As Token
+            asCastTok = CurToken(ps)
+            AdvanceTok ps
+            Dim asClassTok As Token
+            asClassTok = CurToken(ps)
+            AdvanceTok ps
+            AdvanceTok ps
+            Dim asCastNode As Integer = MakeNodeFromToken(ps, "CALL_EXPR", "cast", "", asCastTok)
+            If asCastNode = -1 Then Return -1
+            ASTAddChild ps.ast, asCastNode, inner
+            Dim asClassNode As Integer = MakeNodeFromToken(ps, "IDENT", LCase(asClassTok.lexeme), "", asClassTok)
+            If asClassNode = -1 Then Return -1
+            ASTAddChild ps.ast, asCastNode, asClassNode
+            Return asCastNode
+        End If
         If MatchOp(ps, ")") = 0 Then
             ps.lastError = "missing )"
             Return -1
@@ -781,6 +800,28 @@ Function ParseRelation(ByRef ps As ParseState) As Integer
     Do
         Dim tk As Token
         tk = CurToken(ps)
+        ' S-587: `nesne IS Sinif` -> INSTANCEOF(nesne, Sinif) (true when the object is that class or derives from it)
+        If UCase(tk.lexeme) = "IS" AndAlso (tk.kind = "KEYWORD" Or tk.kind = "IDENT") AndAlso LookToken(ps, 1).kind = "IDENT" Then
+            AdvanceTok ps
+            Dim isClassTok As Token
+            isClassTok = CurToken(ps)
+            AdvanceTok ps
+            Dim isCall As Integer
+            isCall = MakeNodeFromToken(ps, "CALL_EXPR", "instanceof", "", tk)
+            ASTAddChild ps.ast, isCall, leftExpr
+            Dim isClassNode As Integer
+            isClassNode = MakeNodeFromToken(ps, "IDENT", LCase(isClassTok.lexeme), "", isClassTok)
+            ASTAddChild ps.ast, isCall, isClassNode
+            ' IS is a BOOLEAN test (INSTANCEOF itself returns -1 / 0): write it as INSTANCEOF(...) <> 0
+            Dim isZero As Integer
+            isZero = MakeNodeFromToken(ps, "NUMBER", "0", "", tk)
+            Dim isCmp As Integer
+            isCmp = MakeNodeFromToken(ps, "BINARY", "", "<>", tk)
+            ps.ast.nodes(isCmp).left = isCall
+            ps.ast.nodes(isCmp).right = isZero
+            leftExpr = isCmp
+            Continue Do
+        End If
         If tk.kind <> "OP" Then Exit Do
         If tk.lexeme <> "=" And tk.lexeme <> "==" And tk.lexeme <> "<>" And tk.lexeme <> "!=" And tk.lexeme <> "<" And tk.lexeme <> ">" And tk.lexeme <> "<=" And tk.lexeme <> ">=" Then Exit Do
 

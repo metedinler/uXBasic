@@ -1,0 +1,40 @@
+DOSYA: src/main_program_entry.fbs veya src/main_program_entry_part2.fbs
+EZME YOK.
+
+MIR build + optimize + mandatory gate tamamlandiktan sonra ve eski x64 direct emit bloklarindan once:
+
+    Dim nativeCli As UXBBackendCliArgs
+    UXBBackendCliArgsInit nativeCli
+    nativeCli.sourcePath = sourcePath
+    nativeCli.codegenSourceMode = codegenSourceMode
+    nativeCli.verifyAlreadyPassed = mirVerifiedForPolicy
+    nativeCli.compareBackend = 0
+    nativeCli.mirInterpreterPassed = 1
+
+    If x64EmitMode <> 0 Or codegenMode <> 0 Or x64BuildMode <> 0 Then
+        nativeCli.target = "x64"
+        nativeCli.x64EmitMode = 1
+        nativeCli.x64BuildMode = x64BuildMode
+        nativeCli.asmOutPath = x64OutPath
+    End If
+
+    If HasArg("--emit-x86") Or HasArg("--target-x86") Then
+        nativeCli.target = "x86"
+        nativeCli.x86EmitMode = 1
+        nativeCli.asmOutPath = "dist\native\program_x86.asm"
+    End If
+
+    If UXBBackendCliArgsAnyNativeBackendRequested(nativeCli) <> 0 Then
+        If mirModuleReady = 0 Then
+            UxbError "Adim13 native backend icin MIR module hazir degil"
+            End 19
+        End If
+
+        Dim nativeResult As UXBBackendPipelineResult
+        If UXBBackendRunPipeline(mirModule, nativeCli, nativeResult) = 0 Then
+            UxbError "Adim13 native backend pipeline basarisiz: " & nativeResult.errorsText
+            End 19
+        End If
+    End If
+
+NOT: Eski direct MIRX64EmitModule cagrisini hemen silme. Once yeni pipeline PASS verdikten sonra legacy blok explicit fallback'e alinacak.

@@ -1,0 +1,46 @@
+--- a/src/semantic/mir_verifier.fbs
++++ b/src/semantic/mir_verifier.fbs
+@@ -72,6 +72,20 @@
+         ch = Mid(t, i, 1)
+         If ch < "0" Or ch > "9" Then Return 0
+     Next i
++
++    ' S-034: decimal syntax alone is not enough; block IDs are signed I32.
++    ' Avoid narrowing an out-of-range Double/Val result to an Integer,
++    ' which could alias another valid target block ID.
++    Dim canonicalDigits As String = Mid(t, startPos)
++    Do While Len(canonicalDigits) > 1 And Left(canonicalDigits, 1) = "0"
++        canonicalDigits = Mid(canonicalDigits, 2)
++    Loop
++    If Len(canonicalDigits) > 10 Then Return 0
++    If Len(canonicalDigits) = 10 Then
++        Dim maxDigits As String = "2147483647"
++        If Left(t, 1) = "-" Then maxDigits = "2147483648"
++        If canonicalDigits > maxDigits Then Return 0
++    End If
+ 
+     valueOut = Val(t)
+     Return 1
+--- a/src/mir/verify/mir_verify_control_flow.fbs
++++ b/src/mir/verify/mir_verify_control_flow.fbs
+@@ -17,6 +17,20 @@
+         ch = Mid(t, i, 1)
+         If ch < "0" Or ch > "9" Then Return 0
+     Next i
++
++    ' S-034: decimal syntax alone is not enough; block IDs are signed I32.
++    ' Avoid narrowing an out-of-range Double/Val result to an Integer,
++    ' which could alias another valid target block ID.
++    Dim canonicalDigits As String = Mid(t, startPos)
++    Do While Len(canonicalDigits) > 1 And Left(canonicalDigits, 1) = "0"
++        canonicalDigits = Mid(canonicalDigits, 2)
++    Loop
++    If Len(canonicalDigits) > 10 Then Return 0
++    If Len(canonicalDigits) = 10 Then
++        Dim maxDigits As String = "2147483647"
++        If Left(t, 1) = "-" Then maxDigits = "2147483648"
++        If canonicalDigits > maxDigits Then Return 0
++    End If
+ 
+     valueOut = Val(t)
+     Return 1

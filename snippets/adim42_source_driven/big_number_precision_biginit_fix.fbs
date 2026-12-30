@@ -1,0 +1,45 @@
+'
+' ADIM42 BIG number precision + BIGINIT type inference
+'
+' Dosyalar:
+' - src/parser/parser/parser_shared.fbs
+' - src/type_binding/type_registry.fbs
+' - src/type_binding/type_infer_expr.fbs
+' - src/runtime/extfp_runtime_status.fbs
+'
+' Karar:
+' - BIGI ve BIGINT aynı tiptir.
+' - Internal canonical TYPE_BIGINT.
+' - Report BIGINT.
+' - BIGINIT initializer builtin kalır.
+'
+' type_registry.fbs:
+'   BIGF -> TYPE_BIGFLOAT
+'   BIGD -> TYPE_BIGD
+'   BALL -> TYPE_BALL
+'   BIGI/BIGINT -> TYPE_BIGINT
+'
+' Precision suffix:
+'   BIGF(256), BIGD(80), BALL(256) typeName içinden base type + precision metadata ayrılmalı.
+'   Semantic type canonical sadece base'i döndürmeli.
+'
+' Yardımcı:
+Private Function UXBStripTypePrecision42(ByRef rawType As String, ByRef precisionOut As Integer) As String
+    Dim t As String: t = Trim(rawType)
+    precisionOut = 0
+    Dim p As Integer: p = InStr(t, "(")
+    If p > 0 And Right(t, 1) = ")" Then
+        precisionOut = ValInt(Mid(t, p + 1, Len(t) - p - 1))
+        t = Left(t, p - 1)
+    End If
+    Return UCase(Trim(t))
+End Function
+
+' BIGINIT return inference in type_infer_expr.fbs CALL_EXPR before generic function:
+'   If UCase(v)="BIGINIT" Then inspect first child:
+'       STRING "BIGF"  -> TYPE_BIGFLOAT
+'       STRING "BIGD"  -> TYPE_BIGD
+'       STRING "BALL"  -> TYPE_BALL
+'       STRING "BIGI"/"BIGINT" -> TYPE_BIGINT
+'       KEYWORD_REF BIGF/BIGD/BALL/BIGI/BIGINT same.
+'       Unknown kind -> semantic error.

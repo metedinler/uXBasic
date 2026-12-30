@@ -26,6 +26,34 @@ const formatWasmNumber = (value, digits) => {
     return fixed.indexOf(".") >= 0 ? fixed.replace(/\.?0+$/, "") : fixed;
   };
 
+// S-854: preserve the exact IEEE-754 F64 value when it enters an external
+// BIGF/BIGD/BALL carrier. The ordinary number formatter stays compact; this
+// path is only used by the external-number bridge.
+const formatExactF64 = value => {
+  if (!Number.isFinite(value)) return formatWasmNumber(value, 16);
+  const bytes = new ArrayBuffer(8), view = new DataView(bytes);
+  view.setFloat64(0, Number(value), false);
+  const bits = view.getBigUint64(0, false), negative = (bits >> 63n) !== 0n;
+  const exponent = (bits >> 52n) & 0x7ffn, fraction = bits & ((1n << 52n) - 1n);
+  let mantissa, binaryExponent;
+  if (exponent === 0n) { mantissa = fraction; binaryExponent = -1074; }
+  else { mantissa = (1n << 52n) | fraction; binaryExponent = Number(exponent) - 1023 - 52; }
+  if (mantissa === 0n) return '0';
+  const sign = negative ? '-' : '';
+  if (binaryExponent >= 0) return sign + (mantissa << BigInt(binaryExponent)).toString();
+  const denominator = 1n << BigInt(-binaryExponent), whole = mantissa / denominator;
+  let remainder = mantissa % denominator, digits = '';
+  for (let i = 0; i < 80; i++) { remainder *= 10n; digits += (remainder / denominator).toString(); remainder %= denominator; }
+  remainder *= 10n;
+  let scaled = whole * (10n ** 80n) + BigInt(digits);
+  if (remainder * 2n >= denominator) scaled++;
+  let body = scaled.toString();
+  if (body.length <= 80) body = '0'.repeat(81 - body.length) + body;
+  body = body.slice(0, -80) + '.' + body.slice(-80);
+  body = body.replace(/\.?0+$/, '');
+  return sign + body;
+};
+
 // TIP-P0 (D1+D8): VAL hic rakam yoksa NaN; &H/&O/&B 64 bit isaretli; 0x/0o/0b (rakam yoksa ondalik yola duser).
 // native uxb_val_parse ve C referansi (tests/claude_val_ref_20261117) ile 220041 girdide bit esit.
 // TIP-P0: VAL (S-737 + D1 rakam yoksa NaN + D8 0x/0o/0b). native uxb_val_parse ile ayni kural.
@@ -231,6 +259,29 @@ const wasmExtPow10 = n => { let p = 1n; for (let i = 0; i < n; i++) p *= 10n; re
 const wasmExtText = v => { let c=v.c, neg=c<0n; if(neg)c=-c; let z=c.toString();
   if(v.s>0){if(z.length<=v.s)z='0'.repeat(v.s+1-z.length)+z;z=z.slice(0,-v.s)+'.'+z.slice(-v.s);} else if(v.s<0)z+='0'.repeat(-v.s);
   return (neg&&z!=='0'?'-':'')+z; };
+const wasmExtBinaryRound = (m,e) => { if(m===0n)return {m:0n,e:0}; const neg=m<0n; let q=neg?-m:m,b=q.toString(2).length;
+  if(b>256){const sh=b-256,mask=(1n<<BigInt(sh))-1n,r=q&mask,h=1n<<BigInt(sh-1);q>>=BigInt(sh);if(r>h||(r===h&&(q&1n)!==0n))q++;e+=sh;if(q>=(1n<<256n)){q>>=1n;e++;}}
+  else if(b<256){const sh=256-b;q<<=BigInt(sh);e-=sh;} return {m:neg?-q:q,e}; };
+const wasmExtBinaryFromText = handle => { let s=text(handle).trim(),neg=1n;if(s[0]==='+')s=s.slice(1);else if(s[0]==='-'){neg=-1n;s=s.slice(1);}
+  let e10=0,ep=s.search(/[eE]/);if(ep>=0){e10=Number(s.slice(ep+1));s=s.slice(0,ep);}const dot=s.indexOf('.'),fd=dot<0?0:s.length-dot-1,d=(dot<0?s:s.slice(0,dot)+s.slice(dot+1)).replace(/^0+(?=\d)/,'')||'0';
+  let n=BigInt(d),den=10n**BigInt(Math.max(0,fd-e10));if(fd-e10<0)n*=10n**BigInt(-(fd-e10));if(n===0n)return {m:0n,e:0};let e=n.toString(2).length-den.toString(2).length;const below=e>=0?n<(den<<BigInt(e)):(n<<BigInt(-e))<den;if(below)e--;const sh=255-e;let sn=n,sd=den;if(sh>=0)sn<<=BigInt(sh);else sd<<=BigInt(-sh);let m=sn/sd,r=sn%sd,h=sd/2n;if(r>h||(r===h&&(m&1n)!==0n))m++;if(m>=(1n<<256n)){m>>=1n;e++;}return wasmExtBinaryRound(neg*m,e-255); };
+const wasmExtBinaryText = v => { let m=v.m,e=v.e;if(m===0n)return '0';const neg=m<0n;if(neg)m=-m;let n=m,den=1n;if(e>=0)n<<=BigInt(e);else den<<=BigInt(-e);const scale=79,sc=n*(10n**BigInt(scale));let q=sc/den,r=sc%den;if(r*2n>=den)q++;let z=q.toString();if(z.length<=scale)z='0'.repeat(scale+1-z.length)+z;let out=z.slice(0,-scale)+'.'+z.slice(-scale);out=out.replace(/(\.[0-9]*?)0+$/,'$1').replace(/\.$/,'');return (neg?'-':'')+out; };
+const wasmExtBinaryOp = (op,a,b,want) => { const x=wasmExtBinaryFromText(a),y=wasmExtBinaryFromText(b);if(op===0||op===14)return internText(wasmExtBinaryText(x));if(op===13)return internText(wasmExtBinaryText({m:-x.m,e:x.e}));const cmp=(u,v)=>{const e=Math.min(u.e,v.e),a=u.m<<BigInt(u.e-e),b=v.m<<BigInt(v.e-e);return a<b?-1:a>b?1:0;};if(op>=7&&op<=12){const c=cmp(x,y),ok=op===7?c===0:op===8?c!==0:op===9?c<0:op===10?c<=0:op===11?c>0:c>=0;return ok?-1:0;}let m,e;if(op===1||op===2){e=Math.min(x.e,y.e);m=(x.m<<BigInt(x.e-e))+(op===1?y.m<<BigInt(y.e-e):-(y.m<<BigInt(y.e-e)));}else if(op===3){m=x.m*y.m;e=x.e+y.e;}else if(op===4||op===5){if(y.m===0n)throw new Error('BIGF operation failed: /');const sh=264;m=((x.m<0n)!==(y.m<0n)?-1n:1n)*((x.m<0n?-x.m:x.m)<<BigInt(sh))/(y.m<0n?-y.m:y.m);e=x.e-y.e-sh;}else throw new Error('external-number operation unsupported: '+op);const z=wasmExtBinaryRound(m,e);return internText(wasmExtBinaryText(z)); };
+const wasmExtBinaryBallParse = handle => { const s=text(handle).trim(), p=s.split(/\s*\+\/\-\s*/); return { mid: wasmExtBinaryFromText(internText(p[0]||'0')), rad: wasmExtBinaryFromText(internText(p[1]||'0')) }; };
+const wasmExtBinaryBallCalc = (op,x,y) => wasmExtBinaryFromText(wasmExtBinaryOp(op,internText(wasmExtBinaryText(x)),internText(wasmExtBinaryText(y)),0));
+const wasmExtBinaryBallText = v => wasmExtBinaryText(v.mid)+' +/- '+wasmExtBinaryText(v.rad);
+const wasmExtBinaryBallOp = (op,a,b) => {
+  const x=wasmExtBinaryBallParse(a), y=wasmExtBinaryBallParse(b);
+  if(op===0||op===14) return internText(wasmExtBinaryBallText(x));
+  if(op>=7&&op<=12) return wasmExtBinaryOp(op,internText(wasmExtBinaryText(x.mid)),internText(wasmExtBinaryText(y.mid)),0);
+  let mid,rad;
+  if(op===1||op===2) { mid=wasmExtBinaryBallCalc(op,x.mid,y.mid); rad=wasmExtBinaryBallCalc(1,x.rad,y.rad); }
+  else if(op===3) { mid=wasmExtBinaryBallCalc(3,x.mid,y.mid); const ax={...x.mid,m:x.mid.m<0n?-x.mid.m:x.mid.m}, ay={...y.mid,m:y.mid.m<0n?-y.mid.m:y.mid.m}; rad=wasmExtBinaryBallCalc(1,wasmExtBinaryBallCalc(3,ax,y.rad),wasmExtBinaryBallCalc(3,ay,x.rad)); rad=wasmExtBinaryBallCalc(1,rad,wasmExtBinaryBallCalc(3,x.rad,y.rad)); }
+  else if(op===4||op===5) { if(y.mid.m===0n) throw new Error('BALL operation failed: /'); mid=wasmExtBinaryBallCalc(op,x.mid,y.mid); rad=wasmExtBinaryBallCalc(1,x.rad,y.rad); }
+  else if(op===13) { mid=wasmExtBinaryBallCalc(13,x.mid,x.mid); rad=x.rad; }
+  else throw new Error('external-number operation unsupported: '+op);
+  return internText(wasmExtBinaryBallText({mid,rad}));
+};
 const wasmExtOp = (op,a,b,d) => { const x=wasmExtBigParse(a), y=wasmExtBigParse(b), s=Math.max(x.s,y.s);
   const ax=x.c*wasmExtPow10(s-x.s), ay=y.c*wasmExtPow10(s-y.s); let q, scale;
   if(op===0||op===14)return internText(wasmExtText(x)); if(op===13)return (d|0)===1?wasmBigNumber(-x.c):internText(wasmExtText({c:-x.c,s:x.s}));
@@ -245,7 +296,14 @@ const wasmBigCall4 = (id, a, b, c, d) => {
   const op = a | 0;
   if (op === 16) return internText(String(b | 0));
   const bx=text(b).trim(), by=text(c).trim();
-  if ((d|0) === 2 || /[.eE]/.test(bx) || /[.eE]/.test(by)) return wasmExtOp(op,b,c,0);
+  const mode=d|0, kind=mode>=10?Math.floor(mode/10):0, want=mode>=10?mode%10:mode;
+  if(kind===3)return wasmExtBinaryOp(op,b,c,want);
+  if(kind===5)return wasmExtBinaryBallOp(op,b,c);
+  if (kind===5 || want === 2 || /[.eE]/.test(bx) || /[.eE]/.test(by)) {
+    const result = wasmExtOp(op,b,c,0);
+    if (kind===5 && op===14) return internText(text(result) + ' +/- 0');
+    return result;
+  }
   const x = wasmBigValue(b);
   if (op === 0 || op === 14) return internText(x.toString());
   if (op === 15) return wasmBigNumber(x);
@@ -629,12 +687,43 @@ const uxbParseNum = (() => {
   return parse;
 })();
 
+// S-341/S-163: WASM uses the same xoshiro256** + SplitMix64 stream as MIR,
+// native x64 and JS. Math.random() made explicit RANDOMIZE seeds diverge.
+const wasmRngMask = 0xffffffffffffffffn;
+const wasmRngRotl = (v, n) => ((v << BigInt(n)) | (v >> BigInt(64 - n))) & wasmRngMask;
+const wasmRngSplitMix = value => {
+  const x = (value + 0x9e3779b97f4a7c15n) & wasmRngMask;
+  let z = x;
+  z = ((z ^ (z >> 30n)) * 0xbf58476d1ce4e5b9n) & wasmRngMask;
+  z = ((z ^ (z >> 27n)) * 0x94d049bb133111ebn) & wasmRngMask;
+  return [((z ^ (z >> 31n)) & wasmRngMask), x];
+};
+let wasmRng0 = 0n, wasmRng1 = 0n, wasmRng2 = 0n, wasmRng3 = 0n;
+const wasmRngSeed = seed => {
+  let x; try { x = BigInt(seed ?? 1); } catch (_) { x = 1n; }
+  let q = wasmRngSplitMix(x); wasmRng0 = q[0]; q = wasmRngSplitMix(q[1]); wasmRng1 = q[0];
+  q = wasmRngSplitMix(q[1]); wasmRng2 = q[0]; q = wasmRngSplitMix(q[1]); wasmRng3 = q[0];
+};
+const wasmRngNext = () => {
+  const result = (wasmRngRotl((wasmRng1 * 5n) & wasmRngMask, 7) * 9n) & wasmRngMask;
+  const t = (wasmRng1 << 17n) & wasmRngMask;
+  wasmRng2 = (wasmRng2 ^ wasmRng0) & wasmRngMask;
+  wasmRng3 = (wasmRng3 ^ wasmRng1) & wasmRngMask;
+  wasmRng1 = (wasmRng1 ^ wasmRng2) & wasmRngMask;
+  wasmRng0 = (wasmRng0 ^ wasmRng3) & wasmRngMask;
+  wasmRng2 = (wasmRng2 ^ t) & wasmRngMask;
+  wasmRng3 = wasmRngRotl(wasmRng3, 45);
+  return Number(result >> 11n) / 9007199254740992;
+};
+wasmRngSeed(0x5eed0000c0ffee01n);
+
 const hostNumber4 = (id, a, b, c, d) => {
   switch (id | 0) {
     case 1: write(a); return a;
     case 2: return wasmTerminal.inputFloat(); // S-788: INPUT into F32/F64
     case 3: { const d = new Date(); return d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds() + d.getMilliseconds() / 1000; } // S-624: TIMER = yerel gece yarisindan beri kesirli saniye
-    case 4: return Math.random();
+    case 4: return wasmRngNext();
+    case 5: wasmRngSeed(a); return a;
     case 10: return Math.abs(a);
     case 11: return Math.sqrt(a);
     case 12: return Math.sin(a);
@@ -692,6 +781,10 @@ const hostNumber4 = (id, a, b, c, d) => {
     case 135: { const c=collections.get(a|0); if(!c) throw new Error('UXB_COLLECTION_MISSING:'+a); return c.value.size; }
     case 136: { const c=collections.get(a|0); if(!c) throw new Error('UXB_COLLECTION_MISSING:'+a); return internText(String(Array.from(c.value.values())[b|0]??'')); }
     case 34: return internText(fmtNum(a));
+    // S-854: BIGF ingress must follow the source-decimal -> 256-bit carrier
+    // contract shared with JS. String(number) is the shortest round-trip
+    // decimal; wasmExtBinaryFromText performs the canonical 256-bit rounding.
+    case 198: return internText(Number.isFinite(a) ? String(a) : formatExactF64(a));
     case 35: return internText(formatWasmNumber(Math.fround(a), 7));
     case 86: case 87: {
       const array = arrays.get(a | 0);

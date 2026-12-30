@@ -1,0 +1,633 @@
+diff --git a/src/common/uxb_parse_family.fbs b/src/common/uxb_parse_family.fbs
+new file mode 100644
+index 0000000..000f827
+--- /dev/null
++++ b/src/common/uxb_parse_family.fbs
+@@ -0,0 +1,107 @@
++#ifndef UXB_PARSE_FAMILY_FBS
++#define UXB_PARSE_FAMILY_FBS
++
++' ===========================================================================
++' TIP-P2b (Claude, 2026-11-19): tipli parse ailesinin TEK tablosu. Parser, semantic, registry ve alti
++' motor ad/kind/tip eslemesini yalniz buradan okur; yeni bir tip (P3: I8N..U64N) burada bir satirdir.
++' Kural kaynagi: doc/tasarim/UXB_TIP_P2_P6_TASARIM_VE_UYGULAMA_PLANI_20261118.md bolum 2.
++'
++' Kullanici yuzeyi (Mete K-B):  x = VALI32(s)            hata -> THROW 6101/6102/6103
++'                               ok = VALI32(s, r)        BOOLEAN, r yalniz basarida yazilir
++'                               ok = VALI32(s, r, e)     ayrica e = 0 / 61xx (her durumda)
++'                               son arguman LAX          onek kipi (VAL gibi)
++'                               I32.Parse(s ...), VAL(OF I32, s ...)  -> ayni dugum
++' Ic yuzey (yalniz derleyici uretir, kullanici yazamaz: _UXB_ oneki):
++'   _UXB_VAL_STATUS(s, kind, flags) AS I32      cekirdek durum kodu
++'   _UXB_VAL<T>_VALUE(s, flags) AS <T>          cekirdek degeri (yalniz durum 0 iken cagrilir)
++' Cikis argumanlari (r, e) dilin normal BYREF yolundan yazilir: semantic, cagriyi uretilmis bir yardimci
++' rutine (_UXB_VAL<T>_STRICT / _OUT2 / _OUT3) cevirir. Boylece degerlendirme sirasi, kisa devre, dongu
++' kosulu ve tek/bilesik atama operatorleri (=, +=, -=, =+, =- ...) ek kural olmadan dogru calisir.
++' ===========================================================================
++
++Const UXB_PARSE_FAMILY_KIND_COUNT = 10
++Const UXB_PARSE_FLAG_LAX = 1
++Const UXB_PARSE_STATUS_OK = 0
++Const UXB_PARSE_STATUS_EMPTY = 6101
++Const UXB_PARSE_STATUS_SYNTAX = 6102
++Const UXB_PARSE_STATUS_RANGE = 6103
++
++' kind 1..10 -> hedef tipin kanonik adi (bos = gecersiz kind)
++Function UXBParseFamilyTypeName(ByVal kind As Long) As String
++    Select Case kind
++    Case 1: Return "I8"
++    Case 2: Return "U8"
++    Case 3: Return "I16"
++    Case 4: Return "U16"
++    Case 5: Return "I32"
++    Case 6: Return "U32"
++    Case 7: Return "I64"
++    Case 8: Return "U64"
++    Case 9: Return "F32"
++    Case 10: Return "F64"
++    End Select
++    Return ""
++End Function
++
++' hedef tip adi -> kind (0 = ailede yok). Yalniz kanonik adlar: VAL(OF T) ve T.Parse acik tip ister.
++Function UXBParseFamilyKindOfType(ByRef typeNameRaw As String) As Long
++    Dim t As String = UCase(Trim(typeNameRaw))
++    For k As Long = 1 To UXB_PARSE_FAMILY_KIND_COUNT
++        If UXBParseFamilyTypeName(k) = t Then Return k
++    Next
++    Return 0
++End Function
++
++' kullanici adi VALI8..VALF64 -> kind (0 = ailede yok)
++Function UXBParseFamilyKind(ByRef callNameRaw As String) As Long
++    Dim n As String = UCase(Trim(callNameRaw))
++    If Len(n) < 5 OrElse Left(n, 3) <> "VAL" Then Return 0
++    Return UXBParseFamilyKindOfType(Mid(n, 4))
++End Function
++
++Function UXBParseFamilyCallName(ByVal kind As Long) As String
++    Dim t As String = UXBParseFamilyTypeName(kind)
++    If t = "" Then Return ""
++    Return "VAL" & t
++End Function
++
++Function UXBParseFamilyValueBuiltinName(ByVal kind As Long) As String
++    Dim t As String = UXBParseFamilyTypeName(kind)
++    If t = "" Then Return ""
++    Return "_UXB_VAL" & t & "_VALUE"
++End Function
++
++' ic deger builtin adi -> kind (0 = degil)
++Function UXBParseFamilyValueBuiltinKind(ByRef callNameRaw As String) As Long
++    Dim n As String = UCase(Trim(callNameRaw))
++    If Left(n, 8) <> "_UXB_VAL" OrElse Right(n, 6) <> "_VALUE" Then Return 0
++    Return UXBParseFamilyKindOfType(Mid(n, 9, Len(n) - 14))
++End Function
++
++Function UXBParseFamilyIsStatusBuiltin(ByRef callNameRaw As String) As Integer
++    Return IIf(UCase(Trim(callNameRaw)) = "_UXB_VAL_STATUS", 1, 0)
++End Function
++
++' form: 1 = STRICT (firlatir), 2 = OUT2, 3 = OUT3
++Function UXBParseFamilyHelperName(ByVal kind As Long, ByVal form As Long) As String
++    Dim t As String = UXBParseFamilyTypeName(kind)
++    If t = "" Then Return ""
++    Select Case form
++    Case 1: Return "_UXB_VAL" & t & "_STRICT"
++    Case 2: Return "_UXB_VAL" & t & "_OUT2"
++    Case 3: Return "_UXB_VAL" & t & "_OUT3"
++    End Select
++    Return ""
++End Function
++
++Function UXBParseStatusName(ByVal status As Long) As String
++    Select Case status
++    Case UXB_PARSE_STATUS_OK: Return "OK"
++    Case UXB_PARSE_STATUS_EMPTY: Return "PARSE_EMPTY"
++    Case UXB_PARSE_STATUS_SYNTAX: Return "PARSE_SYNTAX"
++    Case UXB_PARSE_STATUS_RANGE: Return "PARSE_RANGE"
++    End Select
++    Return "PARSE_UNKNOWN"
++End Function
++
++#endif
+diff --git a/src/parser/parser/parser_expr.fbs b/src/parser/parser/parser_expr.fbs
+index db59b9e..345a1f4 100644
+--- a/src/parser/parser/parser_expr.fbs
++++ b/src/parser/parser/parser_expr.fbs
+@@ -1,3 +1,4 @@
++#include once "../../common/uxb_parse_family.fbs"
+ Declare Function ParseExpression(ByRef ps As ParseState) As Integer
+ Declare Function ParsePrimary(ByRef ps As ParseState) As Integer
+ 
+@@ -89,6 +90,33 @@ Private Function ParseSpawnPrimary(ByRef ps As ParseState, ByRef spawnTok As Tok
+     Return spawnNode
+ End Function
+ 
++' TIP-P2b: VALI8..VALF64 cagrisinin parser kurali. Sondaki LAX (tek basina degil) PARSE_MODE dugumu olur;
++' metin disi arguman sayisi 1..3 (metin [, sonuc [, hata kodu]]). Anlam kontrolu semantic_parse_family.fbs'te.
++Private Function ParseFamilyFinishCall(ByRef ps As ParseState, ByVal callNode As Integer) As Integer
++    Dim nameText As String = UCase(Trim(ps.ast.nodes(callNode).value))
++    Dim count As Integer = 0
++    Dim lastChild As Integer = -1
++    Dim ch As Integer = ps.ast.nodes(callNode).firstChild
++    Do While ch <> -1
++        count += 1
++        lastChild = ch
++        ch = ps.ast.nodes(ch).nextSibling
++    Loop
++    If lastChild <> -1 AndAlso count >= 2 Then
++        Dim lastKind As String = UCase(Trim(ps.ast.nodes(lastChild).kind))
++        If (lastKind = "IDENT" Or lastKind = "KEYWORD_REF") AndAlso UCase(Trim(ps.ast.nodes(lastChild).value)) = "LAX" Then
++            ps.ast.nodes(lastChild).kind = "PARSE_MODE"
++            ps.ast.nodes(lastChild).value = "LAX"
++            count -= 1
++        End If
++    End If
++    If count < 1 Or count > 3 Then
++        ps.lastError = nameText & ": expected (text [, result [, errorCode]] [, LAX])"
++        Return 0
++    End If
++    Return 1
++End Function
++
+ Private Function ParseIdentOrKeywordPrimary(ByRef ps As ParseState, ByRef tk As Token) As Integer
+     If tk.kind = "IDENT" Then
+         If IsLegacyInlineName(tk.lexeme) Then
+@@ -109,6 +137,28 @@ Private Function ParseIdentOrKeywordPrimary(ByRef ps As ParseState, ByRef tk As
+     AdvanceTok ps
+ 
+     If MatchOp(ps, "(") Then
++        ' TIP-P2b: VAL(OF T, text ...) -> VALT(text ...); VALI8..VALF64 ayni dugum.
++        Dim familyKind As Long = UXBParseFamilyKind(callName)
++        If UCase(callName) = "VAL" Then
++            Dim ofTok As Token
++            ofTok = CurToken(ps)
++            If ofTok.kind = "IDENT" AndAlso UCase(ofTok.lexeme) = "OF" Then
++                AdvanceTok ps
++                Dim ofTypeTok As Token
++                ofTypeTok = CurToken(ps)
++                familyKind = UXBParseFamilyKindOfType(ofTypeTok.lexeme)
++                If familyKind = 0 Then
++                    ps.lastError = "VAL(OF T, text): T must be I8, U8, I16, U16, I32, U32, I64, U64, F32 or F64"
++                    Return -1
++                End If
++                AdvanceTok ps
++                If MatchOp(ps, ",") = 0 Then
++                    ps.lastError = "VAL(OF T, text): ',' expected after the type"
++                    Return -1
++                End If
++                callName = UXBParseFamilyCallName(familyKind)
++            End If
++        End If
+         Dim callNode As Integer
+         callNode = MakeNodeFromToken(ps, "CALL_EXPR", callName, "", tk)
+ 
+@@ -127,6 +177,10 @@ Private Function ParseIdentOrKeywordPrimary(ByRef ps As ParseState, ByRef tk As
+             End If
+         End If
+ 
++        If familyKind <> 0 Then
++            If ParseFamilyFinishCall(ps, callNode) = 0 Then Return -1
++        End If
++
+         If UCase(tk.lexeme) = "TIMER" Then
+             If ValidateTimerCall(ps, callNode) = 0 Then Return -1
+         End If
+@@ -197,6 +251,33 @@ Private Function ParsePostfix(ByRef ps As ParseState) As Integer
+             AdvanceTok ps
+ 
+             If MatchOp(ps, "(") Then
++                ' TIP-P2b: T.Parse(text ...) -> VALT(text ...), alicisiz (tip adi bir deger degildir).
++                Dim parseFamilyKind As Long = 0
++                If UCase(memberTok.lexeme) = "PARSE" Then
++                    Dim parseBaseKind As String = UCase(Trim(ps.ast.nodes(baseExpr).kind))
++                    If parseBaseKind = "KEYWORD_REF" Or parseBaseKind = "IDENT" Then parseFamilyKind = UXBParseFamilyKindOfType(ps.ast.nodes(baseExpr).value)
++                End If
++                If parseFamilyKind <> 0 Then
++                    Dim familyCall As Integer
++                    familyCall = MakeNodeFromToken(ps, "CALL_EXPR", UXBParseFamilyCallName(parseFamilyKind), "", memberTok)
++                    If familyCall = -1 Then Return -1
++                    If MatchOp(ps, ")") = 0 Then
++                        Do
++                            Dim familyArg As Integer
++                            familyArg = ParseExpression(ps)
++                            If familyArg = -1 Then Return -1
++                            ASTAddChild ps.ast, familyCall, familyArg
++                            If MatchOp(ps, ",") = 0 Then Exit Do
++                        Loop
++                        If MatchOp(ps, ")") = 0 Then
++                            ps.lastError = "missing ) in call"
++                            Return -1
++                        End If
++                    End If
++                    If ParseFamilyFinishCall(ps, familyCall) = 0 Then Return -1
++                    baseExpr = familyCall
++                    Continue Do
++                End If
+                 Dim dottedBaseName As String
+                 Dim dottedCallName As String
+                 dottedBaseName = ParseExprLegacyPath(ps, baseExpr)
+diff --git a/src/parser/parser/parser_shared.fbs b/src/parser/parser/parser_shared.fbs
+index c93f625..8f341ba 100644
+--- a/src/parser/parser/parser_shared.fbs
++++ b/src/parser/parser/parser_shared.fbs
+@@ -78,6 +78,8 @@ Private Function ParserNonKeywordBuiltinRoutineName(ByRef rawName As String) As
+         Return 1
+     Case "WSTRPTR", "CSRLIN", "POS", "ISNAN", "ISINF", "ISFINITE"
+         Return 1
++    Case "VALI8", "VALU8", "VALI16", "VALU16", "VALI32", "VALU32", "VALI64", "VALU64", "VALF32", "VALF64"   ' TIP-P2b
++        Return 1
+     End Select
+     Return 0
+ End Function
+diff --git a/src/parser/parser/parser_surface_coverage_gate.fbs b/src/parser/parser/parser_surface_coverage_gate.fbs
+index e29bcfd..8c20963 100644
+--- a/src/parser/parser/parser_surface_coverage_gate.fbs
++++ b/src/parser/parser/parser_surface_coverage_gate.fbs
+@@ -15,7 +15,8 @@ Function UXBParserSurfaceKeywordCount() As Integer
+     ' this table with the new PEEKQ/POKEQ/MEMCOPYQ/MEMFILLQ entries (221-224).
+     ' S-196: Model D (LOCK/UNSAFE/TASK/TASKGROUP) and PEEK/MEMCOPY/MEMFILL added (227-233).
+     ' TIP-P1b: NAN/INF/ISNAN/ISINF/ISFINITE (234-238).
+-    Return 239
++    ' TIP-P2b: VALI8..VALF64 (239-248).
++    Return 249
+ End Function
+ 
+ Function UXBParserSurfaceKeywordAt(ByVal idx As Integer) As String
+@@ -259,6 +260,16 @@ Function UXBParserSurfaceKeywordAt(ByVal idx As Integer) As String
+     Case 236: Return "ISNAN"
+     Case 237: Return "ISINF"
+     Case 238: Return "ISFINITE"
++    Case 239: Return "VALI8"
++    Case 240: Return "VALU8"
++    Case 241: Return "VALI16"
++    Case 242: Return "VALU16"
++    Case 243: Return "VALI32"
++    Case 244: Return "VALU32"
++    Case 245: Return "VALI64"
++    Case 246: Return "VALU64"
++    Case 247: Return "VALF32"
++    Case 248: Return "VALF64"
+     End Select
+     Return ""
+ End Function
+diff --git a/src/parser/parser/uxb_parser_surface_contract.fbs b/src/parser/parser/uxb_parser_surface_contract.fbs
+index 33c2d91..e6e5130 100644
+--- a/src/parser/parser/uxb_parser_surface_contract.fbs
++++ b/src/parser/parser/uxb_parser_surface_contract.fbs
+@@ -44,6 +44,7 @@ Function UXBParserSurfaceContractStatus(ByRef surfaceText As String) As String
+     Case "SETSTRINGSIZE": Return UXBSurfaceLayerStatus(surfaceText, layerText)
+     Case "SGN": Return UXBSurfaceLayerStatus(surfaceText, layerText)
+     Case "ISNAN", "ISINF", "ISFINITE", "NAN", "INF": Return UXBSurfaceLayerStatus(surfaceText, layerText)
++    Case "VALI8", "VALU8", "VALI16", "VALU16", "VALI32", "VALU32", "VALI64", "VALU64", "VALF32", "VALF64": Return UXBSurfaceLayerStatus(surfaceText, layerText)
+     Case "MAGIC": Return UXBSurfaceLayerStatus(surfaceText, layerText)
+     Case "SIN": Return UXBSurfaceLayerStatus(surfaceText, layerText)
+     Case "SLOT": Return UXBSurfaceLayerStatus(surfaceText, layerText)
+@@ -315,7 +316,7 @@ Function UXBParserSurfaceParseStatus(ByRef surfaceText As String) As String
+     Select Case s
+     Case "DIM", "REDIM", "CONST", "DECLARE", "SUB", "FUNCTION", "TYPE", "STRUCT", "UNION", "CLASS", "INTERFACE", "ENUM", "CONSTRUCTOR", "DESTRUCTOR", "PROPERTY", "METHOD", "OPERATOR", "ALIAS", "IMPORT", "INCLUDE", "NAMESPACE", "MODULE", "USING", "PUBLIC", "PRIVATE", "PROTECTED", "FRIEND", "STATIC", "ABSTRACT", "FINAL", "SEALED", "READONLY", "MUTABLE", "IMMUTABLE", "RESTRICTED"
+         Return "PARSE_DECL_ONLY"
+-    Case "ABS", "ASC", "ATN", "CDBL", "CHR", "CINT", "CLNG", "COS", "CSNG", "EOF", "EXP", "FIX", "GETKEY", "INKEY", "INT", "LCASE", "LEN", "LOF", "LOG", "LTRIM", "MID", "RND", "RTRIM", "SGN", "SIN", "SPACE", "SQR", "SQRT", "STR", "TAN", "TIMER", "UCASE", "VAL", "VARPTR", "SADD", "LPTR", "CODEPTR", "SIZEOF", "OFFSETOF", "LBOUND", "UBOUND", "TRUE", "FALSE", "ZERO", "ONE", "NAN", "INF", "ISNAN", "ISINF", "ISFINITE", "NAND", "NOR", "XNOR", "NXOR", "EQV", "EQA", "IFF", "IMP", "CIMP", "NIMP", "NCIMP", "IDA", "IDB", "NOTA", "NOTB"
++    Case "ABS", "ASC", "ATN", "CDBL", "CHR", "CINT", "CLNG", "COS", "CSNG", "EOF", "EXP", "FIX", "GETKEY", "INKEY", "INT", "LCASE", "LEN", "LOF", "LOG", "LTRIM", "MID", "RND", "RTRIM", "SGN", "SIN", "SPACE", "SQR", "SQRT", "STR", "TAN", "TIMER", "UCASE", "VAL", "VARPTR", "SADD", "LPTR", "CODEPTR", "SIZEOF", "OFFSETOF", "LBOUND", "UBOUND", "TRUE", "FALSE", "ZERO", "ONE", "NAN", "INF", "ISNAN", "ISINF", "ISFINITE", "VALI8", "VALU8", "VALI16", "VALU16", "VALI32", "VALU32", "VALI64", "VALU64", "VALF32", "VALF64", "NAND", "NOR", "XNOR", "NXOR", "EQV", "EQA", "IFF", "IMP", "CIMP", "NIMP", "NCIMP", "IDA", "IDB", "NOTA", "NOTB"
+         Return "PARSE_EXPR_ONLY"
+     Case "I8", "U8", "I16", "U16", "I32", "U32", "I64", "U64", "F32", "F64", "F80", "F128", "BIGF", "BIGD", "BALL", "BOOLEAN", "STRING", "OBJECT", "PTR", "ARRAY", "LIST", "DICT", "SET", "BYTE"
+         Return "PARSE_DECL_ONLY"
+diff --git a/src/runtime/memory_exec.fbs b/src/runtime/memory_exec.fbs
+index 4bc91eb..bc3f25f 100644
+--- a/src/runtime/memory_exec.fbs
++++ b/src/runtime/memory_exec.fbs
+@@ -59,6 +59,8 @@ Declare Function ExecRunUnsafeStmt(ByRef ps As ParseState, ByRef es As ExecState
+ #include once "../common/uxb_rng.fbs"
+ #include once "../common/uxb_clock.fbs"
+ #include once "../common/uxb_val_text.fbs"
++#include once "../common/uxb_parse_num.fbs"
++#include once "../common/uxb_parse_family.fbs"
+ Declare Function ExecCurrentTaskKey() As Integer
+ Declare Function ExecInvokeAtomicMember(ByRef ps As ParseState, ByRef es As ExecState, ByVal recvIdx As Integer, ByRef methodName As String, ByVal callNodeIdx As Integer, ByRef valueOut As ExecValue, ByRef errText As String) As Integer
+ Declare Function ExecLockCheckStmtAccess(ByRef ps As ParseState, ByRef es As ExecState, ByVal stmtIdx As Integer, ByRef errText As String) As Integer
+@@ -2437,6 +2439,45 @@ Private Function ExecEvalExpressionRaw(ByRef ps As ParseState, ByVal nodeIdx As
+             ' rounding rule, including for negative fractional values.
+             ExecValueSetInteger result, CInt(Fix(ExecValueToFloat(fixArgValue)))
+             Return 1
++        Case "_UXB_VAL_STATUS"
++            ' TIP-P2b: tipli parse cekirdegi durum kodu (0 / 6101 / 6102 / 6103), uxb_parse_num.fbs.
++            If ExecChildCount(ps, nodeIdx) <> 3 Then
++                errText = "exec: _UXB_VAL_STATUS expects (text, kind, flags)"
++                Return 0
++            End If
++            Dim pnStatusText As String
++            If ExecEvalNodeAsText(ps, es, ExecChildAt(ps, nodeIdx, 0), pnStatusText, errText) = 0 Then Return 0
++            Dim pnStatusKind As ExecValue, pnStatusFlags As ExecValue
++            If ExecEvalExpression(ps, ExecChildAt(ps, nodeIdx, 1), es, pnStatusKind, errText) = 0 Then Return 0
++            If ExecEvalExpression(ps, ExecChildAt(ps, nodeIdx, 2), es, pnStatusFlags, errText) = 0 Then Return 0
++            Dim pnStatusBits As ULongInt
++            ExecValueSetInteger result, UXBParseNum(pnStatusText, CLng(ExecValueToInteger(pnStatusKind)), CLng(ExecValueToInteger(pnStatusFlags)), pnStatusBits)
++            Return 1
++        Case "_UXB_VALI8_VALUE", "_UXB_VALU8_VALUE", "_UXB_VALI16_VALUE", "_UXB_VALU16_VALUE", "_UXB_VALI32_VALUE", "_UXB_VALU32_VALUE", "_UXB_VALI64_VALUE", "_UXB_VALU64_VALUE", "_UXB_VALF32_VALUE", "_UXB_VALF64_VALUE"
++            ' TIP-P2b: cekirdek degeri hedef tipte (yalniz durum 0 iken cagrilir; aksi halde 0).
++            If ExecChildCount(ps, nodeIdx) <> 2 Then
++                errText = "exec: " & UCase(Trim(typedScalarName)) & " expects (text, flags)"
++                Return 0
++            End If
++            Dim pnValueKind As Long = UXBParseFamilyValueBuiltinKind(typedScalarName)
++            Dim pnValueText As String
++            If ExecEvalNodeAsText(ps, es, ExecChildAt(ps, nodeIdx, 0), pnValueText, errText) = 0 Then Return 0
++            Dim pnValueFlags As ExecValue
++            If ExecEvalExpression(ps, ExecChildAt(ps, nodeIdx, 1), es, pnValueFlags, errText) = 0 Then Return 0
++            Dim pnValueBits As ULongInt
++            UXBParseNum(pnValueText, pnValueKind, CLng(ExecValueToInteger(pnValueFlags)), pnValueBits)
++            Select Case pnValueKind
++            Case 8
++                ExecValueSetU64 result, pnValueBits
++            Case 9
++                Dim pnSingleBits As ULong = CULng(pnValueBits And &hFFFFFFFFull)
++                ExecValueSetFloat result, CDbl(*CPtr(Single Ptr, @pnSingleBits))
++            Case 10
++                ExecValueSetFloat result, *CPtr(Double Ptr, @pnValueBits)
++            Case Else
++                ExecValueSetInteger result, CInt(CLngInt(pnValueBits))
++            End Select
++            Return 1
+         Case "VAL"
+             ' S-137: VAL returns a Double ("2.75" -> 2.75); the integer-only path gave 2.
+             Dim valArgNode As Integer
+@@ -2646,6 +2687,7 @@ End Function
+ 
+ Private Function ExecIsBuiltinCallName(ByRef callName As String) As Integer
+     If UXBStep3EnumBaseType(callName) <> "" Then Return 1
++    If UXBParseFamilyIsStatusBuiltin(callName) <> 0 OrElse UXBParseFamilyValueBuiltinKind(callName) <> 0 Then Return 1   ' TIP-P2b
+     If UCase(callName) = "CSRLIN" Or UCase(callName) = "POS" Then Return 1
+     Select Case UCase(callName)
+     Case "DLL", "API", "CALL", "SIZEOF", "OFFSETOF", "INSTANCEOF", "BOOLEAN", "BOOL", "I8", "U8", "I16", "U16", "I32", "U32", "I64", "U64", "F32", "F64", "PTR", "LEN", "ABS", "INT", "SGN", "ISNAN", "ISINF", "ISFINITE", "VAL", "ASC", "CINT", "CLNG", "CDBL", "CSNG", "FIX", "SQR", "SIN", "COS", "TAN", "ATN", "EXP", "LOG", "UCASE", "LCASE", "LTRIM", "RTRIM", "TRIM", "LEFT", "RIGHT", "MID", "INSTR", "SPACE", "STRING", "CHR", "STR", "RND", "TIMER", "LOF", "EOF", "INKEY", "GETKEY", "PEEK", "PEEKB", "PEEKW", "PEEKD", "PEEKQ", "VARPTR", "SADD", "LPTR", "CODEPTR", "LBOUND", "UBOUND", _
+@@ -4119,7 +4161,7 @@ Private Function ExecEvalBuiltinCall(ByRef ps As ParseState, ByRef es As ExecSta
+     Case "SIZEOF", "OFFSETOF", "INSTANCEOF"
+         Return ExecEvalBuiltinLayoutCategory(ps, es, callName, callNodeIdx, errText)
+ 
+-    Case "ABS", "INT", "SGN", "VAL", "CINT", "CLNG", "CDBL", "CSNG", "FIX", "SQR", "SIN", "COS", "TAN", "ATN", "EXP", "LOG", "ISNAN", "ISINF", "ISFINITE"
++    Case "ABS", "INT", "SGN", "VAL", "CINT", "CLNG", "CDBL", "CSNG", "FIX", "SQR", "SIN", "COS", "TAN", "ATN", "EXP", "LOG", "ISNAN", "ISINF", "ISFINITE", "_UXB_VAL_STATUS", "_UXB_VALI8_VALUE", "_UXB_VALU8_VALUE", "_UXB_VALI16_VALUE", "_UXB_VALU16_VALUE", "_UXB_VALI32_VALUE", "_UXB_VALU32_VALUE", "_UXB_VALI64_VALUE", "_UXB_VALU64_VALUE", "_UXB_VALF32_VALUE", "_UXB_VALF64_VALUE"
+         ' S-137: the integer-only ExecEvalBuiltinScalarCategory path rounded the argument to an Integer
+         ' first (`IF SQR(x) > 1.5`, `a(INT(2.7))`, `FOR i = 1 TO SQR(n)`, `VAL("2.75")` all computed on
+         ' the rounded value). These builtins are evaluated by the value evaluator, which sees the whole
+diff --git a/src/semantic/semantic_parse_family.fbs b/src/semantic/semantic_parse_family.fbs
+new file mode 100644
+index 0000000..fb6242b
+--- /dev/null
++++ b/src/semantic/semantic_parse_family.fbs
+@@ -0,0 +1,163 @@
++#ifndef UXB_SEMANTIC_PARSE_FAMILY_FBS
++#define UXB_SEMANTIC_PARSE_FAMILY_FBS
++
++#include once "../common/uxb_parse_family.fbs"
++
++' ===========================================================================
++' TIP-P2b (Claude, 2026-11-19): VALI8..VALF64 cagrilarini alti motorun zaten bildigi dile acar.
++'   VALT(s)            -> _UXB_VALT_STRICT(s, flags)          hata: THROW 6101/6102/6103
++'   VALT(s, r)         -> _UXB_VALT_OUT2(s, r, flags)         BOOLEAN; r BYREF, yalniz basarida yazilir
++'   VALT(s, r, e)      -> _UXB_VALT_OUT3(s, r, e, flags)      BOOLEAN; e BYREF I32 = 0 / 61xx
++'   son arguman LAX    -> flags = 1 (parser PARSE_MODE dugumu yapar)
++' Yardimcilar dilin normal yolundan derlenir (MID atamasi ile ayni mekanizma): cikis argumanlari BYREF ile,
++' istisna THROW ile, tip denetimi BYREF kurali ile yapilir. Ifade icinde kalir: degerlendirme sirasi,
++' ANDALSO/ORELSE kisa devresi, dongu kosulu ve tek/bilesik atama (=, +=, -=, =+, =- ...) korunur.
++' Motorlarin bilmesi gereken yalniz iki saf ic builtin vardir: _UXB_VAL_STATUS ve _UXB_VAL<T>_VALUE.
++' Genisleme: yeni tip = uxb_parse_family.fbs'te bir satir; yeni cikis argumanli builtin = ayni
++' SemGeneratedRoutinesAppend yolu ile kendi yardimcisi.
++' ===========================================================================
++
++' Uretilmis uXBasic kaynagini (bir veya birden cok rutin) guvenilir girdi olarak ayristirip programin
++' kokune ekler. _UXB_ onekli ic adlar yalniz burada (trustedGeneratedInput) kabul edilir.
++Private Function SemGeneratedRoutinesAppend(ByRef ps As ParseState, ByRef code As String, ByRef ownerLabel As String, ByRef errText As String) As Integer
++    Dim lx As LexerState
++    Dim helper As ParseState
++    Dim declaredCount As Integer = gDeclaredTypeCount
++    Dim referencedCount As Integer = gReferencedTypeCount
++    Dim declaredNames(Any) As String, referencedNames(Any) As String
++    If declaredCount > 0 Then ReDim declaredNames(declaredCount - 1)
++    If referencedCount > 0 Then ReDim referencedNames(referencedCount - 1)
++    For i As Integer = 0 To declaredCount - 1: declaredNames(i) = gDeclaredTypeNames(i): Next i
++    For i As Integer = 0 To referencedCount - 1: referencedNames(i) = gReferencedTypeNames(i): Next i
++    LexerInit lx, code
++    ParserInit helper, lx
++    helper.trustedGeneratedInput = 1
++    Dim parsed As Integer = ParseProgram(helper)
++    gDeclaredTypeCount = declaredCount: gReferencedTypeCount = referencedCount
++    If declaredCount > 0 Then ReDim gDeclaredTypeNames(declaredCount - 1)
++    If referencedCount > 0 Then ReDim gReferencedTypeNames(referencedCount - 1)
++    For i As Integer = 0 To declaredCount - 1: gDeclaredTypeNames(i) = declaredNames(i): Next i
++    For i As Integer = 0 To referencedCount - 1: gReferencedTypeNames(i) = referencedNames(i): Next i
++    If parsed = 0 Then errText = "semantic: " & ownerLabel & " helper failed: " & helper.lastError: Return 0
++    Dim offset As Integer = ps.ast.count - 1
++    For i As Integer = 1 To helper.ast.count - 1
++        Dim result As Integer = ASTNewNode(ps.ast, helper.ast.nodes(i).kind, "", "", 0, 0)
++        ps.ast.nodes(result) = helper.ast.nodes(i)
++        With ps.ast.nodes(result)
++            If .left >= 0 Then .left += offset
++            If .right >= 0 Then .right += offset
++            If .firstChild >= 0 Then .firstChild += offset
++            If .nextSibling >= 0 Then .nextSibling += offset
++            If .parent >= 0 Then .parent += offset
++            .lineNo = 0: .colNo = 0: .sourceFile = ""
++        End With
++    Next i
++    ' Uretilen her ust duzey rutin programin kokune eklenir (kardes zinciri kopyalanmaz, tek tek baglanir).
++    Dim routine As Integer = helper.ast.nodes(helper.rootNode).firstChild
++    Do While routine >= 0
++        Dim nextRoutine As Integer = helper.ast.nodes(routine).nextSibling
++        Dim merged As Integer = routine + offset
++        ps.ast.nodes(merged).nextSibling = -1
++        ASTAddChild ps.ast, ps.rootNode, merged
++        routine = nextRoutine
++    Loop
++    Return 1
++End Function
++
++Private Function SemParseFamilyHelperCode(ByVal kind As Long, ByVal form As Long) As String
++    Dim t As String = UXBParseFamilyTypeName(kind)
++    Dim k As String = LTrim(Str(kind))
++    Dim valueCall As String = UXBParseFamilyValueBuiltinName(kind) & "(uxbText, uxbFlags)"
++    Dim statusLine As String = "DIM uxbStatus AS I32 = _UXB_VAL_STATUS(uxbText, " & k & ", uxbFlags)" & Chr(10)
++    Dim code As String
++    Select Case form
++    Case 1
++        code = "FUNCTION " & UXBParseFamilyHelperName(kind, 1) & "(uxbText AS STRING, uxbFlags AS I32) AS " & t & Chr(10)
++        code &= statusLine
++        code &= "IF uxbStatus <> 0 THEN THROW uxbStatus" & Chr(10)
++        code &= "RETURN " & valueCall & Chr(10)
++    Case 2
++        code = "FUNCTION " & UXBParseFamilyHelperName(kind, 2) & "(uxbText AS STRING, BYREF uxbResult AS " & t & ", uxbFlags AS I32) AS BOOLEAN" & Chr(10)
++        code &= statusLine
++        code &= "IF uxbStatus <> 0 THEN RETURN FALSE" & Chr(10)
++        code &= "uxbResult = " & valueCall & Chr(10)
++        code &= "RETURN TRUE" & Chr(10)
++    Case 3
++        code = "FUNCTION " & UXBParseFamilyHelperName(kind, 3) & "(uxbText AS STRING, BYREF uxbResult AS " & t & ", BYREF uxbError AS I32, uxbFlags AS I32) AS BOOLEAN" & Chr(10)
++        code &= statusLine
++        code &= "uxbError = uxbStatus" & Chr(10)
++        code &= "IF uxbStatus <> 0 THEN RETURN FALSE" & Chr(10)
++        code &= "uxbResult = " & valueCall & Chr(10)
++        code &= "RETURN TRUE" & Chr(10)
++    End Select
++    code &= "END FUNCTION" & Chr(10)
++    Return code
++End Function
++
++Private Function SemParseFamilyIsWritable(ByRef ps As ParseState, ByVal nodeIdx As Integer) As Integer
++    If nodeIdx < 0 Then Return 0
++    Select Case UCase(Trim(ps.ast.nodes(nodeIdx).kind))
++    Case "IDENT", "IDENTIFIER", "FIELD_EXPR", "CALL_EXPR"
++        Return 1
++    End Select
++    Return 0
++End Function
++
++Private Function SemNormalizeParseFamilyCalls(ByRef ps As ParseState, ByRef errText As String) As Integer
++    Dim need(1 To UXB_PARSE_FAMILY_KIND_COUNT, 1 To 3) As Byte
++    Dim used As Integer = 0
++    Dim originalCount As Integer = ps.ast.count
++    For i As Integer = 0 To originalCount - 1
++        If UCase(Trim(ps.ast.nodes(i).kind)) <> "CALL_EXPR" Then Continue For
++        If Trim(ps.ast.nodes(i).op) = "." Then Continue For
++        Dim kind As Long = UXBParseFamilyKind(ps.ast.nodes(i).value)
++        If kind = 0 Then Continue For
++        Dim userName As String = UCase(Trim(ps.ast.nodes(i).value))
++        Dim args(0 To 3) As Integer
++        Dim argCount As Integer = 0
++        Dim flags As Long = 0
++        Dim ch As Integer = ps.ast.nodes(i).firstChild
++        Do While ch >= 0
++            Dim nextCh As Integer = ps.ast.nodes(ch).nextSibling
++            If UCase(Trim(ps.ast.nodes(ch).kind)) = "PARSE_MODE" Then
++                If nextCh >= 0 Then errText = "semantic: " & userName & ": LAX must be the last argument": Return 0
++                flags Or= UXB_PARSE_FLAG_LAX
++            Else
++                If argCount >= 3 Then errText = "semantic: " & userName & " takes (text [, result [, errorCode]] [, LAX])": Return 0
++                args(argCount) = ch
++                argCount += 1
++            End If
++            ch = nextCh
++        Loop
++        If argCount < 1 Then errText = "semantic: " & userName & " needs the text to parse": Return 0
++        If argCount >= 2 AndAlso SemParseFamilyIsWritable(ps, args(1)) = 0 Then
++            errText = "semantic: " & userName & ": argument 2 (result) must be a variable, field or array element of type " & UXBParseFamilyTypeName(kind)
++            Return 0
++        End If
++        If argCount = 3 AndAlso SemParseFamilyIsWritable(ps, args(2)) = 0 Then
++            errText = "semantic: " & userName & ": argument 3 (error code) must be an I32 variable, field or array element"
++            Return 0
++        End If
++        ps.ast.nodes(i).value = UXBParseFamilyHelperName(kind, argCount)
++        ps.ast.nodes(i).symbolName = ""
++        ps.ast.nodes(i).firstChild = -1
++        For a As Integer = 0 To argCount - 1
++            ps.ast.nodes(args(a)).nextSibling = -1
++            ASTAddChild ps.ast, i, args(a)
++        Next a
++        Dim flagNode As Integer = SemStaticNode(ps, i, "NUMBER", LTrim(Str(flags)))
++        ASTAddChild ps.ast, i, flagNode
++        need(kind, argCount) = 1
++        used = 1
++    Next i
++    If used = 0 Then Return 1
++    Dim code As String = ""
++    For kind As Long = 1 To UXB_PARSE_FAMILY_KIND_COUNT
++        For form As Long = 1 To 3
++            If need(kind, form) <> 0 Then code &= SemParseFamilyHelperCode(kind, form)
++        Next form
++    Next kind
++    Return SemGeneratedRoutinesAppend(ps, code, "VAL<T>", errText)
++End Function
++
++#endif
+diff --git a/src/semantic/semantic_pass_tail.fbs b/src/semantic/semantic_pass_tail.fbs
+index b8f7f58..5d7c85e 100644
+--- a/src/semantic/semantic_pass_tail.fbs
++++ b/src/semantic/semantic_pass_tail.fbs
+@@ -1915,6 +1915,7 @@ End Function
+ 
+ #include once "semantic_static_locals.fbs"
+ #include once "semantic_mid_assignment.fbs"
++#include once "semantic_parse_family.fbs"
+ #include once "semantic_delete_lvalue.fbs"
+ #include once "semantic_class_array_shape.fbs"
+ #include once "semantic_class_array_dynamic.fbs"
+@@ -1935,6 +1936,8 @@ Function SemanticAnalyze(ByRef ps As ParseState, ByRef errText As String, ByRef
+ 
+     If SemNormalizeStaticLocals(ps, errText) = 0 Then Return 0
+     If SemNormalizeMidAssignments(ps, errText) = 0 Then Return 0
++    ' TIP-P2b: VALI8..VALF64 (+ I32.Parse, VAL(OF I32)) -> uretilmis BYREF/THROW yardimcilari
++    If SemNormalizeParseFamilyCalls(ps, errText) = 0 Then Return 0
+     ' S-564: NULL / NOTHING identifiers become the typed literal 0 for every engine
+     If SemNormalizeNullLiterals(ps, errText) = 0 Then Return 0
+ 
+diff --git a/src/surface/uxb_surface_registry.fbs b/src/surface/uxb_surface_registry.fbs
+index e56a803..c395275 100644
+--- a/src/surface/uxb_surface_registry.fbs
++++ b/src/surface/uxb_surface_registry.fbs
+@@ -474,6 +474,8 @@ Function UXBSurfaceKnown(ByRef surfaceText As String) As Integer
+         Return 1
+     Case "ISNAN", "ISINF", "ISFINITE", "NAN", "INF"
+         Return 1
++    Case "VALI8", "VALU8", "VALI16", "VALU16", "VALI32", "VALU32", "VALI64", "VALU64", "VALF32", "VALF64"
++        Return 1
+     Case "SHL"
+         Return 1
+     Case "SHR"
+@@ -891,6 +893,7 @@ Function UXBSurfaceGroup(ByRef surfaceText As String) As String
+     Case "SETSTRINGSIZE": Return "BUILTIN"
+     Case "SGN": Return "BUILTIN"
+     Case "ISNAN", "ISINF", "ISFINITE", "NAN", "INF": Return "BUILTIN"
++    Case "VALI8", "VALU8", "VALI16", "VALU16", "VALI32", "VALU32", "VALI64", "VALU64", "VALF32", "VALF64": Return "BUILTIN"
+     Case "SHL": Return "OPERATOR"
+     Case "SHR": Return "OPERATOR"
+     Case "MAGIC": Return "BUILTIN"
+@@ -1218,6 +1221,7 @@ Function UXBSurfaceKind(ByRef surfaceText As String) As String
+     Case "SETSTRINGSIZE": Return "BUILTIN_FUNCTION"
+     Case "SGN": Return "BUILTIN_FUNCTION"
+     Case "ISNAN", "ISINF", "ISFINITE": Return "BUILTIN_FUNCTION"
++    Case "VALI8", "VALU8", "VALI16", "VALU16", "VALI32", "VALU32", "VALI64", "VALU64", "VALF32", "VALF64": Return "BUILTIN_FUNCTION"
+     Case "SHL": Return "EXPRESSION_OPERATOR"
+     Case "SHR": Return "EXPRESSION_OPERATOR"
+     Case "MAGIC": Return "BUILTIN_FUNCTION"
+diff --git a/src/type_binding/type_builtin_registry.fbs b/src/type_binding/type_builtin_registry.fbs
+index 784adc0..17295eb 100644
+--- a/src/type_binding/type_builtin_registry.fbs
++++ b/src/type_binding/type_builtin_registry.fbs
+@@ -21,7 +21,7 @@ Private Function UXBBuiltinTypeRuleMake(ByVal nameText As String, ByVal returnTy
+ End Function
+ 
+ Function UXBBuiltinTypeRuleCount() As Integer
+-    Return 86
++    Return 107
+ End Function
+ 
+ Function UXBBuiltinTypeRuleAt(ByVal idx As Integer, ByRef r As UXBBuiltinTypeRule) As Integer
+@@ -132,6 +132,29 @@ Function UXBBuiltinTypeRuleAt(ByVal idx As Integer, ByRef r As UXBBuiltinTypeRul
+     Case 83: r = UXBBuiltinTypeRuleMake("ISNAN", TYPE_BOOL, "NUMONLY:1", "ALL")
+     Case 84: r = UXBBuiltinTypeRuleMake("ISINF", TYPE_BOOL, "NUMONLY:1", "ALL")
+     Case 85: r = UXBBuiltinTypeRuleMake("ISFINITE", TYPE_BOOL, "NUMONLY:1", "ALL")
++    ' TIP-P2b: kullanici yuzeyi (semantic yardimciya cevirir; donus 1 argumanda T, 2/3 argumanda BOOLEAN)
++    Case 86: r = UXBBuiltinTypeRuleMake("VALI8", "I8", "PARSE:STRING[,OUT:I8[,OUT:I32]][,LAX]", "ALL")
++    Case 87: r = UXBBuiltinTypeRuleMake("VALU8", "U8", "PARSE:STRING[,OUT:U8[,OUT:I32]][,LAX]", "ALL")
++    Case 88: r = UXBBuiltinTypeRuleMake("VALI16", "I16", "PARSE:STRING[,OUT:I16[,OUT:I32]][,LAX]", "ALL")
++    Case 89: r = UXBBuiltinTypeRuleMake("VALU16", "U16", "PARSE:STRING[,OUT:U16[,OUT:I32]][,LAX]", "ALL")
++    Case 90: r = UXBBuiltinTypeRuleMake("VALI32", "I32", "PARSE:STRING[,OUT:I32[,OUT:I32]][,LAX]", "ALL")
++    Case 91: r = UXBBuiltinTypeRuleMake("VALU32", "U32", "PARSE:STRING[,OUT:U32[,OUT:I32]][,LAX]", "ALL")
++    Case 92: r = UXBBuiltinTypeRuleMake("VALI64", "I64", "PARSE:STRING[,OUT:I64[,OUT:I32]][,LAX]", "ALL")
++    Case 93: r = UXBBuiltinTypeRuleMake("VALU64", "U64", "PARSE:STRING[,OUT:U64[,OUT:I32]][,LAX]", "ALL")
++    Case 94: r = UXBBuiltinTypeRuleMake("VALF32", "F32", "PARSE:STRING[,OUT:F32[,OUT:I32]][,LAX]", "ALL")
++    Case 95: r = UXBBuiltinTypeRuleMake("VALF64", "F64", "PARSE:STRING[,OUT:F64[,OUT:I32]][,LAX]", "ALL")
++    ' TIP-P2b: ic yuzey (_UXB_ oneki; yalniz uretilmis yardimcilar cagirir)
++    Case 96: r = UXBBuiltinTypeRuleMake("_UXB_VAL_STATUS", "I32", "STRING,I32,I32", "ALL")
++    Case 97: r = UXBBuiltinTypeRuleMake("_UXB_VALI8_VALUE", "I8", "STRING,I32", "ALL")
++    Case 98: r = UXBBuiltinTypeRuleMake("_UXB_VALU8_VALUE", "U8", "STRING,I32", "ALL")
++    Case 99: r = UXBBuiltinTypeRuleMake("_UXB_VALI16_VALUE", "I16", "STRING,I32", "ALL")
++    Case 100: r = UXBBuiltinTypeRuleMake("_UXB_VALU16_VALUE", "U16", "STRING,I32", "ALL")
++    Case 101: r = UXBBuiltinTypeRuleMake("_UXB_VALI32_VALUE", "I32", "STRING,I32", "ALL")
++    Case 102: r = UXBBuiltinTypeRuleMake("_UXB_VALU32_VALUE", "U32", "STRING,I32", "ALL")
++    Case 103: r = UXBBuiltinTypeRuleMake("_UXB_VALI64_VALUE", "I64", "STRING,I32", "ALL")
++    Case 104: r = UXBBuiltinTypeRuleMake("_UXB_VALU64_VALUE", "U64", "STRING,I32", "ALL")
++    Case 105: r = UXBBuiltinTypeRuleMake("_UXB_VALF32_VALUE", "F32", "STRING,I32", "ALL")
++    Case 106: r = UXBBuiltinTypeRuleMake("_UXB_VALF64_VALUE", "F64", "STRING,I32", "ALL")
+     Case Else
+         Return 0
+     End Select

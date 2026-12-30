@@ -382,9 +382,15 @@ End Function
 
 ' host_call4(195, op, a, b, wantNumber): op 14 = canonical text of a BIGINT, 15 = BIGINT as an I32 number (stops when
 ' it does not fit), 16 = an I32 number as BIGINT text.
-Public Function UXBWasmBigService(ByVal opIndex As Integer, ByRef operandCode As String) As String
+Public Function UXBWasmBigService(ByVal opIndex As Integer, ByRef operandCode As String, ByRef externalKind As String) As String
     Dim s As String = "      i32.const 195" & Chr(10) & "      i32.const " & LTrim(Str(opIndex)) & Chr(10) & operandCode
-    s &= "      i32.const 0" & Chr(10) & "      i32.const 0" & Chr(10) & "      call $uxb_host_call4" & Chr(10)
+    Dim kindCode As Integer = 0
+    Select Case UCase(Trim(externalKind))
+    Case "BIGF": kindCode = 3
+    Case "BIGD": kindCode = 4
+    Case "BALL": kindCode = 5
+    End Select
+    s &= "      i32.const 0" & Chr(10) & "      i32.const " & LTrim(Str(kindCode * 10)) & Chr(10) & "      call $uxb_host_call4" & Chr(10)
     Return s
 End Function
 
@@ -396,33 +402,35 @@ Public Function UXBWasmTypedValue(ByVal rawValue As String, ByVal targetType As 
         If (extFirst >= "0" And extFirst <= "9") Or extFirst = "." Or extFirst = "+" Or extFirst = "-" Then
             Dim extLiteralText As String = Trim(rawValue)
             If InStr(extLiteralText, ".") = 0 And InStr(UCase(extLiteralText), "E") = 0 Then extLiteralText &= ".0"
-            Return UXBWasmBigService(0, UXBWasmStringLiteral(Chr(34) & extLiteralText & Chr(34)))
+            Return UXBWasmBigService(0, UXBWasmStringLiteral(Chr(34) & extLiteralText & Chr(34)), targetType)
         End If
         Dim extSourceCarrier As String = UXBWasmCarrier(bigSourceType)
         If extSourceCarrier = "i32" Then
             Dim extBits As ULongInt, extLiteralKind As Integer = UXBWasmLiteralKind(rawValue, extBits)
-            If extLiteralKind <> 0 Then Return UXBWasmBigService(0, UXBWasmStringLiteral(Chr(34) & UXBWasmBitsI64Text(extBits) & ".0" & Chr(34)))
-            Return UXBWasmBigService(16, UXBWasmEmitValue(rawValue))
+            If extLiteralKind <> 0 Then Return UXBWasmBigService(0, UXBWasmStringLiteral(Chr(34) & UXBWasmBitsI64Text(extBits) & ".0" & Chr(34)), targetType)
+            Return UXBWasmBigService(16, UXBWasmEmitValue(rawValue), bigSourceType)
         End If
         If extSourceCarrier = "i64" Then
             Return UXBWasmEmitValue(rawValue) & "      i32.const 0" & Chr(10) & "      call $ux_str_i64" & Chr(10)
         End If
-        Dim extTextCode As String = "      i32.const " & LTrim(Str(UXBWasmHostCallId("STR"))) & Chr(10)
+        ' S-854: external BIGF/BIGD/BALL must receive exact F64 text, not
+        ' the compact user-facing STR representation.
+        Dim extTextCode As String = "      i32.const 198" & Chr(10)
         extTextCode &= UXBWasmTypedValue(rawValue, "F64")
         extTextCode &= "      f64.const 0" & Chr(10) & "      f64.const 0" & Chr(10) & "      f64.const 0" & Chr(10) & "      call $uxb_host_number4" & Chr(10)
-        Return UXBWasmBigService(0, extTextCode & UXBWasmConvert("F64", "STRING"))
+        Return UXBWasmBigService(0, extTextCode & UXBWasmConvert("F64", "STRING"), targetType)
     End If
     If UXBWasmIsExternalBig(targetType) <> 0 AndAlso UXBWasmIsExternalBig(bigSourceType) = 0 AndAlso UXBWasmIsText(bigSourceType) <> 0 Then
-        Return UXBWasmBigService(0, UXBWasmEmitValue(rawValue))
+        Return UXBWasmBigService(0, UXBWasmEmitValue(rawValue), targetType)
     End If
     If UXBWasmIsBigInteger(targetType) <> 0 AndAlso UXBWasmIsBigInteger(bigSourceType) = 0 AndAlso UXBWasmIsText(bigSourceType) = 0 Then
         ' A number becomes BIGINT text: the 64-bit lane exactly through the host BigInt text, narrower lanes through op 16.
-        If UXBWasmCarrier(bigSourceType) = "i32" Then Return UXBWasmBigService(16, UXBWasmTypedValue(rawValue, "I32"))
+        If UXBWasmCarrier(bigSourceType) = "i32" Then Return UXBWasmBigService(16, UXBWasmTypedValue(rawValue, "I32"), bigSourceType)
         Dim bigLane As String = IIf(UXBWasmSourceType(bigSourceType) = "U64", "U64", "I64")
         Return UXBWasmTypedValue(rawValue, bigLane) & "      i32.const " & IIf(bigLane = "U64", "1", "0") & Chr(10) & "      call $ux_str_i64" & Chr(10)
     End If
     If UXBWasmIsBigInteger(bigSourceType) <> 0 AndAlso UXBWasmIsBigInteger(targetType) = 0 AndAlso UXBWasmIsText(targetType) = 0 Then
-        Return UXBWasmBigService(15, UXBWasmEmitValue(rawValue)) & UXBWasmConvert("I32", targetType)
+        Return UXBWasmBigService(15, UXBWasmEmitValue(rawValue), bigSourceType) & UXBWasmConvert("I32", targetType)
     End If
     Dim litKind As Integer = UXBWasmLiteralKind(rawValue, litBits)
     If litKind <> 0 Then Return UXBWasmEmitLiteral(litBits, litKind, targetType)

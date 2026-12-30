@@ -1,0 +1,693 @@
+diff --git a/native/uxb_runtime/uxb_runtime_mir.cpp b/native/uxb_runtime/uxb_runtime_mir.cpp
+index 2c7374b..2748f71 100644
+--- a/native/uxb_runtime/uxb_runtime_mir.cpp
++++ b/native/uxb_runtime/uxb_runtime_mir.cpp
+@@ -657,8 +657,170 @@ UxbValResult uxb_val_parse(const char* value) {
+     r.number = neg ? -v : v;
+     return r;
+ }
++
++// TIP-P2: tipli parse cekirdegi (VALI8..VALU64, VALF32, VALF64; P3 ile +16 = N turleri).
++// Tek kural kaynagi: doc/tasarim/UXB_TIP_P2_P6_TASARIM_VE_UYGULAMA_PLANI_20261118.md §2.2-2.3.
++// Heap yok, sabit yigin tamponu (kUxbParseSig + 64 bayt). Tamsayilar F64'e ugramaz.
++// F32 tek dogru yuvarlama (strtof); F64 strtod. 800 anlamli basamaktan sonrasi sticky basamak.
++// Donus: 0 OK, 6101 bos, 6102 sozdizimi, 6103 aralik. bits: isaretli tamsayi 64 bite isaret genisletilmis,
++// F32 binary32 bitleri (ust 32 bit 0), F64 binary64 bitleri. Hata durumunda *bits = 0.
++enum { kUxbParseOk = 0, kUxbParseEmpty = 6101, kUxbParseSyntax = 6102, kUxbParseRange = 6103 };
++enum { kUxbParseLax = 1 };
++enum { kUxbParseSig = 800 };
++
++static inline bool uxb_parse_ws(char c) {
++    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
++}
++
++static int uxb_parse_num(const char* s, std::size_t n, int kind, int flags, uint64_t* bits) {
++    *bits = 0;
++    if (!s) n = 0;
++    if (kind < 1 || kind > 10) return kUxbParseSyntax;
++    const bool lax = (flags & kUxbParseLax) != 0;
++    const char* p = s;
++    const char* e = s + n;
++    while (p < e && uxb_parse_ws(*p)) ++p;
++    if (p == e) return kUxbParseEmpty;
++    while (e > p && uxb_parse_ws(e[-1])) --e;
++    const bool is_int = kind <= 8;
++    const int width = is_int ? (8 << ((kind - 1) >> 1)) : 64;
++    const bool is_signed = is_int && (kind & 1);
++    auto finish = [&](const char* q) { return (lax || q == e) ? kUxbParseOk : kUxbParseSyntax; };
++
++    // Tabanli yazim: &H &O &B (rakam sart) veya 0x 0o 0b (rakam yoksa ondalik "0" yoluna duser).
++    int base = 0;
++    const char* q = p;
++    if (*p == '&' && p + 1 < e) {
++        switch (p[1]) { case 'H': case 'h': base = 16; break; case 'O': case 'o': base = 8; break;
++                        case 'B': case 'b': base = 2; break; default: break; }
++        if (base == 0) return kUxbParseSyntax;
++        q = p + 2;
++    } else if (*p == '&') {
++        return kUxbParseSyntax;
++    } else if (*p == '0' && p + 2 < e) {
++        int b = 0;
++        switch (p[1]) { case 'x': case 'X': b = 16; break; case 'o': case 'O': b = 8; break;
++                        case 'b': case 'B': b = 2; break; default: break; }
++        if (b != 0 && p + 2 < e && uxb_val_hex(static_cast<unsigned char>(p[2])) >= 0 &&
++            uxb_val_hex(static_cast<unsigned char>(p[2])) < b) { base = b; q = p + 2; }
++    }
++    if (base != 0) {
++        uint64_t acc = 0;
++        int nd = 0;
++        bool over = false;
++        const int shift = base == 16 ? 4 : base == 8 ? 3 : 1;
++        for (; q < e; ++q) {
++            const int d = uxb_val_hex(static_cast<unsigned char>(*q));
++            if (d < 0 || d >= base) break;
++            if (acc >> (64 - shift)) over = true;
++            acc = (acc << shift) | static_cast<uint64_t>(d);
++            ++nd;
++        }
++        if (nd == 0) return kUxbParseSyntax;
++        const int st = finish(q);
++        if (st) return st;
++        if (over || (width < 64 && (acc >> width) != 0)) return kUxbParseRange;
++        if (is_int) {
++            if (is_signed && width < 64 && (acc >> (width - 1)) & 1u) acc |= ~uint64_t(0) << width;
++            *bits = acc;
++            return kUxbParseOk;
++        }
++        const int64_t sv = static_cast<int64_t>(acc);
++        if (kind == 9) { const float f = static_cast<float>(sv); uint32_t u; std::memcpy(&u, &f, 4); *bits = u; }
++        else { const double d = static_cast<double>(sv); std::memcpy(bits, &d, 8); }
++        return kUxbParseOk;
++    }
++
++    q = p;
++    bool neg = false;
++    if (*q == '+' || *q == '-') { neg = (*q == '-'); ++q; }
++    if (is_int) {
++        uint64_t mag = 0;
++        int nd = 0;
++        bool over = false;
++        for (; q < e && *q >= '0' && *q <= '9'; ++q, ++nd) {
++            const uint64_t d = static_cast<uint64_t>(*q - '0');
++            if (mag > (~uint64_t(0) - d) / 10) over = true; else mag = mag * 10 + d;
++        }
++        if (nd == 0) return kUxbParseSyntax;
++        const int st = finish(q);
++        if (st) return st;
++        const uint64_t pos_max = is_signed ? (width == 64 ? uint64_t(INT64_MAX) : (uint64_t(1) << (width - 1)) - 1)
++                                           : (width == 64 ? ~uint64_t(0) : (uint64_t(1) << width) - 1);
++        const uint64_t neg_max = is_signed ? pos_max + 1 : 0;
++        if (over || mag > (neg ? neg_max : pos_max)) return kUxbParseRange;
++        *bits = neg ? uint64_t(0) - mag : mag;
++        return kUxbParseOk;
++    }
++
++    char buf[kUxbParseSig + 64];
++    std::size_t k = 0;
++    long long dexp = 0;
++    int nsig = 0, nd = 0;
++    bool sticky = false, leading = true;
++    for (; q < e && *q >= '0' && *q <= '9'; ++q) {
++        ++nd;
++        if (leading && *q == '0') continue;
++        leading = false;
++        if (nsig < kUxbParseSig) { buf[k++] = *q; ++nsig; } else { ++dexp; if (*q != '0') sticky = true; }
++    }
++    if (q < e && *q == '.') {
++        for (++q; q < e && *q >= '0' && *q <= '9'; ++q) {
++            ++nd;
++            if (leading && *q == '0') { --dexp; continue; }
++            leading = false;
++            if (nsig < kUxbParseSig) { buf[k++] = *q; ++nsig; --dexp; } else if (*q != '0') sticky = true;
++        }
++    }
++    if (nd == 0) return kUxbParseSyntax;
++    if (q < e && (*q == 'e' || *q == 'E' || *q == 'd' || *q == 'D')) {
++        const char* x = q + 1;
++        bool eneg = false;
++        long long ev = 0;
++        int ed = 0;
++        if (x < e && (*x == '+' || *x == '-')) { eneg = (*x == '-'); ++x; }
++        for (; x < e && *x >= '0' && *x <= '9'; ++x, ++ed) if (ev < 100000000LL) ev = ev * 10 + (*x - '0');
++        if (ed > 0) { dexp += eneg ? -ev : ev; q = x; }
++    }
++    const int st = finish(q);
++    if (st) return st;
++    if (nsig == 0) {
++        if (kind == 9) { const float f = neg ? -0.0f : 0.0f; uint32_t u; std::memcpy(&u, &f, 4); *bits = u; }
++        else { const double d = neg ? -0.0 : 0.0; std::memcpy(bits, &d, 8); }
++        return kUxbParseOk;
++    }
++    if (sticky) { buf[k++] = '1'; --dexp; }
++    if (dexp > 100000000LL) dexp = 100000000LL;
++    if (dexp < -100000000LL) dexp = -100000000LL;
++    std::snprintf(buf + k, sizeof(buf) - k, "e%lld", dexp);
++    if (kind == 9) {
++#if defined(__MINGW32__)
++        float f = __mingw_strtof(buf, nullptr);   // gdtoa: tek dogru yuvarlama (MSVCRT strtof F64 uzerinden gecer)
++#else
++        float f = std::strtof(buf, nullptr);
++#endif
++        if (std::isinf(f)) return kUxbParseRange;
++        if (neg) f = -f;
++        uint32_t u; std::memcpy(&u, &f, 4); *bits = u;
++    } else {
++        double d = std::strtod(buf, nullptr);
++        if (std::isinf(d)) return kUxbParseRange;
++        if (neg) d = -d;
++        std::memcpy(bits, &d, 8);
++    }
++    return kUxbParseOk;
++}
+ }  // namespace
+ 
++// TIP-P2: VALI8..VALU64 / VALF32 / VALF64 ortak cekirdegi. Donus 0/6101/6102/6103; *bits tip bit deseni.
++// Motor baglantisi (P2b) bu tek giris noktasini kullanir; NUL sonlu metin (VAL ile ayni sozlesme).
++UXB_RT_API int32_t UXB_RT_CDECL __uxb_rt_parse_num(const char* text, int32_t kind, int32_t flags, uint64_t* bits) {
++    uint64_t local = 0;
++    const int st = uxb_parse_num(text, text ? std::strlen(text) : 0, kind, flags, &local);
++    if (bits) *bits = local;
++    return st;
++}
++
+ UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_val_i64(const char* value) {
+     const UxbValResult r = uxb_val_parse(value);
+     if (r.radix) return r.bits;
+diff --git a/runtime/js/common/ux_runtime_core.js b/runtime/js/common/ux_runtime_core.js
+index 89b3bab..3395984 100644
+--- a/runtime/js/common/ux_runtime_core.js
++++ b/runtime/js/common/ux_runtime_core.js
+@@ -86,6 +86,107 @@
+     return found ? Number(found[0].replace(/[dD]/, 'e')) : NaN;
+   };
+ 
++  // TIP-P2: tipli parse cekirdegi (native uxb_parse_num aynasi). Donus [durum, deger]:
++  // 0 OK, 6101 bos, 6102 sozdizimi, 6103 aralik. Deger: I8..U32 Number, I64/U64 BigInt, F32/F64 Number.
++  // F32/F64 BigInt ile kesin yuvarlanir (Number(text) 20 basamaktan sonra dogru yuvarlamayi garanti etmez).
++  const uxbParseNum = (() => {
++    const WS = ' \t\n\r\v\f';
++    const HEX = '0123456789abcdef';
++    const bitLen = (v) => v.toString(2).length;
++    const roundIeee = (dig, ex, f32) => {          // dig > 0n, deger dig*10^ex; donus binary bitleri veya null (tasma)
++      const mant = f32 ? 24 : 53, emin = f32 ? -149 : -1074, emax = f32 ? 127 : 1023;
++      const num0 = ex >= 0 ? dig * 10n ** BigInt(ex) : dig;
++      const den0 = ex >= 0 ? 1n : 10n ** BigInt(-ex);
++      const ratio = (k) => (k >= 0 ? [num0, den0 << BigInt(k)] : [num0 << BigInt(-k), den0]);
++      let k = bitLen(num0) - bitLen(den0) - mant;
++      for (;;) { const [n, d] = ratio(k); if (n >= d << BigInt(mant)) k++; else break; }
++      for (;;) { const [n, d] = ratio(k); if (n < d << BigInt(mant - 1)) k--; else break; }
++      if (k < emin) k = emin;
++      const [n, d] = ratio(k);
++      let q = n / d;
++      const r2 = (n % d) * 2n;
++      if (r2 > d || (r2 === d && (q & 1n))) q++;
++      if (q === 1n << BigInt(mant)) { q >>= 1n; k++; }
++      if (k + mant - 1 > emax) return null;
++      if (q < 1n << BigInt(mant - 1)) return q;                       // alt normal (q*2^emin)
++      const bias = f32 ? 127 : 1023;
++      return (BigInt(k + mant - 1 + bias) << BigInt(mant - 1)) | (q - (1n << BigInt(mant - 1)));
++    };
++    const toValue = (kind, bits) => {
++      if (kind <= 6) { const w = 8 << ((kind - 1) >> 1); const v = Number(BigInt.asUintN(w, bits));
++        return kind & 1 ? Number(BigInt.asIntN(w, bits)) : v; }
++      if (kind === 7) return BigInt.asIntN(64, bits);
++      if (kind === 8) return BigInt.asUintN(64, bits);
++      const dv = new DataView(new ArrayBuffer(8));
++      if (kind === 9) { dv.setUint32(0, Number(bits)); return dv.getFloat32(0); }
++      dv.setBigUint64(0, bits); return dv.getFloat64(0);
++    };
++    const raw = (text, kind, flags) => {
++      const s = String(text ?? '');
++      const lax = (flags & 1) !== 0;
++      let p = 0, e = s.length;
++      while (p < e && WS.includes(s[p])) p++;
++      if (p === e) return [6101, 0n];
++      while (e > p && WS.includes(s[e - 1])) e--;
++      const isInt = kind <= 8, width = isInt ? 8 << ((kind - 1) >> 1) : 64, signed = isInt && (kind & 1) === 1;
++      const done = (q) => (lax || q === e ? 0 : 6102);
++      const dig = (c, b) => { const d = HEX.indexOf((c || '').toLowerCase()); return d >= 0 && d < b ? d : -1; };
++      let base = 0, q = p;
++      if (s[p] === '&') {
++        base = { h: 16, o: 8, b: 2 }[(s[p + 1] || '').toLowerCase()] || 0;
++        if (!base || p + 1 >= e) return [6102, 0n];
++        q = p + 2;
++      } else if (s[p] === '0' && p + 2 < e) {
++        const b = { x: 16, o: 8, b: 2 }[s[p + 1].toLowerCase()] || 0;
++        if (b && dig(s[p + 2], b) >= 0) { base = b; q = p + 2; }
++      }
++      if (base) {
++        let acc = 0n; const start = q;
++        while (q < e && dig(s[q], base) >= 0) { acc = acc * BigInt(base) + BigInt(dig(s[q], base)); q++; }
++        if (q === start) return [6102, 0n];
++        const st = done(q); if (st) return [st, 0n];
++        if (acc >> 64n || (width < 64 && acc >> BigInt(width))) return [6103, 0n];
++        if (isInt) return [0, signed ? BigInt.asUintN(64, BigInt.asIntN(width, acc)) : acc];
++        const sv = BigInt.asIntN(64, acc);
++        if (sv === 0n) return [0, 0n];
++        const b = roundIeee(sv < 0n ? -sv : sv, 0, kind === 9);
++        return [0, b | (sv < 0n ? 1n << BigInt(kind === 9 ? 31 : 63) : 0n)];
++      }
++      let neg = false;
++      if (s[q] === '+' || s[q] === '-') { neg = s[q] === '-'; q++; }
++      if (isInt) {
++        const start = q;
++        while (q < e && s[q] >= '0' && s[q] <= '9') q++;
++        if (q === start) return [6102, 0n];
++        const st = done(q); if (st) return [st, 0n];
++        const mag = BigInt(s.slice(start, q));
++        const posMax = signed ? (1n << BigInt(width - 1)) - 1n : (1n << BigInt(width)) - 1n;
++        const negMax = signed ? posMax + 1n : 0n;
++        if (mag > (neg ? negMax : posMax)) return [6103, 0n];
++        return [0, BigInt.asUintN(64, neg ? -mag : mag)];
++      }
++      const m = /^(?:(\d+)\.?(\d*)|\.(\d+))(?:[eEdD]([+-]?\d+))?/.exec(s.slice(q, e));
++      if (!m) return [6102, 0n];
++      q += m[0].length;
++      const st = done(q); if (st) return [st, 0n];
++      const ip = m[1] ?? '', fp = m[3] ?? m[2] ?? '';
++      const digits = (ip + fp).replace(/^0+/, '');
++      const signBit = neg ? 1n << BigInt(kind === 9 ? 31 : 63) : 0n;
++      if (!digits) return [0, signBit];
++      const expNum = m[4] === undefined ? 0 : Number(m[4]);          // asiri us: Number +-Infinity olabilir
++      const ex = expNum - fp.length;
++      const scale = digits.length + ex;
++      if (scale > 400) return [6103, 0n];
++      if (scale < -400) return [0, signBit];
++      const b = roundIeee(BigInt(digits), ex, kind === 9);
++      if (b === null) return [6103, 0n];
++      return [0, b | signBit];
++    };
++    const parse = (text, kind, flags) => { const [st, bits] = raw(text, kind, flags); return [st, st ? 0 : toValue(kind, bits)]; };
++    parse.raw = raw;
++    return parse;
++  })();
++
+   const formatNumber = (value) => formatSignificantNumber(value, 16);
+   const formatF32 = (value) => formatSignificantNumber(Math.fround(Number(value)), 7);
+ 
+diff --git a/src/codegen/js/runtime/js_runtime_embedded_generated.fbs b/src/codegen/js/runtime/js_runtime_embedded_generated.fbs
+index 25f1da3..84590c7 100644
+--- a/src/codegen/js/runtime/js_runtime_embedded_generated.fbs
++++ b/src/codegen/js/runtime/js_runtime_embedded_generated.fbs
+@@ -94,6 +94,107 @@ Function UXBJsEmbeddedRuntimeText() As String
+     s &= "    return found ? Number(found[0].replace(/[dD]/, 'e')) : NaN;" & Chr(10)
+     s &= "  };" & Chr(10)
+     s &= "" & Chr(10)
++    s &= "  // TIP-P2: tipli parse cekirdegi (native uxb_parse_num aynasi). Donus [durum, deger]:" & Chr(10)
++    s &= "  // 0 OK, 6101 bos, 6102 sozdizimi, 6103 aralik. Deger: I8..U32 Number, I64/U64 BigInt, F32/F64 Number." & Chr(10)
++    s &= "  // F32/F64 BigInt ile kesin yuvarlanir (Number(text) 20 basamaktan sonra dogru yuvarlamayi garanti etmez)." & Chr(10)
++    s &= "  const uxbParseNum = (() => {" & Chr(10)
++    s &= "    const WS = ' \t\n\r\v\f';" & Chr(10)
++    s &= "    const HEX = '0123456789abcdef';" & Chr(10)
++    s &= "    const bitLen = (v) => v.toString(2).length;" & Chr(10)
++    s &= "    const roundIeee = (dig, ex, f32) => {          // dig > 0n, deger dig*10^ex; donus binary bitleri veya null (tasma)" & Chr(10)
++    s &= "      const mant = f32 ? 24 : 53, emin = f32 ? -149 : -1074, emax = f32 ? 127 : 1023;" & Chr(10)
++    s &= "      const num0 = ex >= 0 ? dig * 10n ** BigInt(ex) : dig;" & Chr(10)
++    s &= "      const den0 = ex >= 0 ? 1n : 10n ** BigInt(-ex);" & Chr(10)
++    s &= "      const ratio = (k) => (k >= 0 ? [num0, den0 << BigInt(k)] : [num0 << BigInt(-k), den0]);" & Chr(10)
++    s &= "      let k = bitLen(num0) - bitLen(den0) - mant;" & Chr(10)
++    s &= "      for (;;) { const [n, d] = ratio(k); if (n >= d << BigInt(mant)) k++; else break; }" & Chr(10)
++    s &= "      for (;;) { const [n, d] = ratio(k); if (n < d << BigInt(mant - 1)) k--; else break; }" & Chr(10)
++    s &= "      if (k < emin) k = emin;" & Chr(10)
++    s &= "      const [n, d] = ratio(k);" & Chr(10)
++    s &= "      let q = n / d;" & Chr(10)
++    s &= "      const r2 = (n % d) * 2n;" & Chr(10)
++    s &= "      if (r2 > d || (r2 === d && (q & 1n))) q++;" & Chr(10)
++    s &= "      if (q === 1n << BigInt(mant)) { q >>= 1n; k++; }" & Chr(10)
++    s &= "      if (k + mant - 1 > emax) return null;" & Chr(10)
++    s &= "      if (q < 1n << BigInt(mant - 1)) return q;                       // alt normal (q*2^emin)" & Chr(10)
++    s &= "      const bias = f32 ? 127 : 1023;" & Chr(10)
++    s &= "      return (BigInt(k + mant - 1 + bias) << BigInt(mant - 1)) | (q - (1n << BigInt(mant - 1)));" & Chr(10)
++    s &= "    };" & Chr(10)
++    s &= "    const toValue = (kind, bits) => {" & Chr(10)
++    s &= "      if (kind <= 6) { const w = 8 << ((kind - 1) >> 1); const v = Number(BigInt.asUintN(w, bits));" & Chr(10)
++    s &= "        return kind & 1 ? Number(BigInt.asIntN(w, bits)) : v; }" & Chr(10)
++    s &= "      if (kind === 7) return BigInt.asIntN(64, bits);" & Chr(10)
++    s &= "      if (kind === 8) return BigInt.asUintN(64, bits);" & Chr(10)
++    s &= "      const dv = new DataView(new ArrayBuffer(8));" & Chr(10)
++    s &= "      if (kind === 9) { dv.setUint32(0, Number(bits)); return dv.getFloat32(0); }" & Chr(10)
++    s &= "      dv.setBigUint64(0, bits); return dv.getFloat64(0);" & Chr(10)
++    s &= "    };" & Chr(10)
++    s &= "    const raw = (text, kind, flags) => {" & Chr(10)
++    s &= "      const s = String(text ?? '');" & Chr(10)
++    s &= "      const lax = (flags & 1) !== 0;" & Chr(10)
++    s &= "      let p = 0, e = s.length;" & Chr(10)
++    s &= "      while (p < e && WS.includes(s[p])) p++;" & Chr(10)
++    s &= "      if (p === e) return [6101, 0n];" & Chr(10)
++    s &= "      while (e > p && WS.includes(s[e - 1])) e--;" & Chr(10)
++    s &= "      const isInt = kind <= 8, width = isInt ? 8 << ((kind - 1) >> 1) : 64, signed = isInt && (kind & 1) === 1;" & Chr(10)
++    s &= "      const done = (q) => (lax || q === e ? 0 : 6102);" & Chr(10)
++    s &= "      const dig = (c, b) => { const d = HEX.indexOf((c || '').toLowerCase()); return d >= 0 && d < b ? d : -1; };" & Chr(10)
++    s &= "      let base = 0, q = p;" & Chr(10)
++    s &= "      if (s[p] === '&') {" & Chr(10)
++    s &= "        base = { h: 16, o: 8, b: 2 }[(s[p + 1] || '').toLowerCase()] || 0;" & Chr(10)
++    s &= "        if (!base || p + 1 >= e) return [6102, 0n];" & Chr(10)
++    s &= "        q = p + 2;" & Chr(10)
++    s &= "      } else if (s[p] === '0' && p + 2 < e) {" & Chr(10)
++    s &= "        const b = { x: 16, o: 8, b: 2 }[s[p + 1].toLowerCase()] || 0;" & Chr(10)
++    s &= "        if (b && dig(s[p + 2], b) >= 0) { base = b; q = p + 2; }" & Chr(10)
++    s &= "      }" & Chr(10)
++    s &= "      if (base) {" & Chr(10)
++    s &= "        let acc = 0n; const start = q;" & Chr(10)
++    s &= "        while (q < e && dig(s[q], base) >= 0) { acc = acc * BigInt(base) + BigInt(dig(s[q], base)); q++; }" & Chr(10)
++    s &= "        if (q === start) return [6102, 0n];" & Chr(10)
++    s &= "        const st = done(q); if (st) return [st, 0n];" & Chr(10)
++    s &= "        if (acc >> 64n || (width < 64 && acc >> BigInt(width))) return [6103, 0n];" & Chr(10)
++    s &= "        if (isInt) return [0, signed ? BigInt.asUintN(64, BigInt.asIntN(width, acc)) : acc];" & Chr(10)
++    s &= "        const sv = BigInt.asIntN(64, acc);" & Chr(10)
++    s &= "        if (sv === 0n) return [0, 0n];" & Chr(10)
++    s &= "        const b = roundIeee(sv < 0n ? -sv : sv, 0, kind === 9);" & Chr(10)
++    s &= "        return [0, b | (sv < 0n ? 1n << BigInt(kind === 9 ? 31 : 63) : 0n)];" & Chr(10)
++    s &= "      }" & Chr(10)
++    s &= "      let neg = false;" & Chr(10)
++    s &= "      if (s[q] === '+' || s[q] === '-') { neg = s[q] === '-'; q++; }" & Chr(10)
++    s &= "      if (isInt) {" & Chr(10)
++    s &= "        const start = q;" & Chr(10)
++    s &= "        while (q < e && s[q] >= '0' && s[q] <= '9') q++;" & Chr(10)
++    s &= "        if (q === start) return [6102, 0n];" & Chr(10)
++    s &= "        const st = done(q); if (st) return [st, 0n];" & Chr(10)
++    s &= "        const mag = BigInt(s.slice(start, q));" & Chr(10)
++    s &= "        const posMax = signed ? (1n << BigInt(width - 1)) - 1n : (1n << BigInt(width)) - 1n;" & Chr(10)
++    s &= "        const negMax = signed ? posMax + 1n : 0n;" & Chr(10)
++    s &= "        if (mag > (neg ? negMax : posMax)) return [6103, 0n];" & Chr(10)
++    s &= "        return [0, BigInt.asUintN(64, neg ? -mag : mag)];" & Chr(10)
++    s &= "      }" & Chr(10)
++    s &= "      const m = /^(?:(\d+)\.?(\d*)|\.(\d+))(?:[eEdD]([+-]?\d+))?/.exec(s.slice(q, e));" & Chr(10)
++    s &= "      if (!m) return [6102, 0n];" & Chr(10)
++    s &= "      q += m[0].length;" & Chr(10)
++    s &= "      const st = done(q); if (st) return [st, 0n];" & Chr(10)
++    s &= "      const ip = m[1] ?? '', fp = m[3] ?? m[2] ?? '';" & Chr(10)
++    s &= "      const digits = (ip + fp).replace(/^0+/, '');" & Chr(10)
++    s &= "      const signBit = neg ? 1n << BigInt(kind === 9 ? 31 : 63) : 0n;" & Chr(10)
++    s &= "      if (!digits) return [0, signBit];" & Chr(10)
++    s &= "      const expNum = m[4] === undefined ? 0 : Number(m[4]);          // asiri us: Number +-Infinity olabilir" & Chr(10)
++    s &= "      const ex = expNum - fp.length;" & Chr(10)
++    s &= "      const scale = digits.length + ex;" & Chr(10)
++    s &= "      if (scale > 400) return [6103, 0n];" & Chr(10)
++    s &= "      if (scale < -400) return [0, signBit];" & Chr(10)
++    s &= "      const b = roundIeee(BigInt(digits), ex, kind === 9);" & Chr(10)
++    s &= "      if (b === null) return [6103, 0n];" & Chr(10)
++    s &= "      return [0, b | signBit];" & Chr(10)
++    s &= "    };" & Chr(10)
++    s &= "    const parse = (text, kind, flags) => { const [st, bits] = raw(text, kind, flags); return [st, st ? 0 : toValue(kind, bits)]; };" & Chr(10)
++    s &= "    parse.raw = raw;" & Chr(10)
++    s &= "    return parse;" & Chr(10)
++    s &= "  })();" & Chr(10)
++    s &= "" & Chr(10)
+     s &= "  const formatNumber = (value) => formatSignificantNumber(value, 16);" & Chr(10)
+     s &= "  const formatF32 = (value) => formatSignificantNumber(Math.fround(Number(value)), 7);" & Chr(10)
+     s &= "" & Chr(10)
+diff --git a/src/common/float_text.fbs b/src/common/float_text.fbs
+index 3912a32..fd39505 100644
+--- a/src/common/float_text.fbs
++++ b/src/common/float_text.fbs
+@@ -47,8 +47,42 @@ Dim Shared gUXBNumericParserBootstrap As UXBNumericParserBootstrap
+ Function UXBCrtStrtod Cdecl (ByVal text As ZString Ptr, ByVal endPtr As ZString Ptr Ptr) As Double
+     Return gUXBUcrtStrtod(text, endPtr)
+ End Function
++
++' TIP-P2: F32 parse needs ONE correct rounding. MSVCRT strtof goes through double (double rounding);
++' resolve UCRT strtof the same way as strtod, once, before any user program executes.
++Type UXBUcrtStrtofProc As Function Cdecl (ByVal text As ZString Ptr, ByVal endPtr As ZString Ptr Ptr) As Single
++
++Private Function UXBLoadRequiredNumericParserF32() As Any Ptr
++    Dim handle As Any Ptr = DyLibLoad(Environ("SystemRoot") & "\System32\ucrtbase.dll")
++    Dim entry As Any Ptr
++    If handle <> 0 Then entry = DyLibSymbol(handle, "strtof")
++    If entry = 0 Then
++        Print "ERROR: required Windows numeric parser ucrtbase.dll!strtof is unavailable"
++        End 70
++    End If
++    Return entry
++End Function
++
++Dim Shared gUXBUcrtStrtof As UXBUcrtStrtofProc
++
++Type UXBNumericParserBootstrapF32
++    initialized As Integer
++    Declare Constructor()
++End Type
++
++Constructor UXBNumericParserBootstrapF32()
++    gUXBUcrtStrtof = CPtr(UXBUcrtStrtofProc, UXBLoadRequiredNumericParserF32())
++    This.initialized = 1
++End Constructor
++
++Dim Shared gUXBNumericParserBootstrapF32 As UXBNumericParserBootstrapF32
++
++Function UXBCrtStrtof Cdecl (ByVal text As ZString Ptr, ByVal endPtr As ZString Ptr Ptr) As Single
++    Return gUXBUcrtStrtof(text, endPtr)
++End Function
+ #else
+ Declare Function UXBCrtStrtod Cdecl Alias "strtod" (ByVal text As ZString Ptr, ByVal endPtr As ZString Ptr Ptr) As Double
++Declare Function UXBCrtStrtof Cdecl Alias "strtof" (ByVal text As ZString Ptr, ByVal endPtr As ZString Ptr Ptr) As Single
+ #endif
+ 
+ Function UXBFloatLiteralValue(ByRef literalText As String) As Double
+diff --git a/src/common/uxb_parse_num.fbs b/src/common/uxb_parse_num.fbs
+new file mode 100644
+index 0000000..624294a
+--- /dev/null
++++ b/src/common/uxb_parse_num.fbs
+@@ -0,0 +1,241 @@
++#ifndef UXB_PARSE_NUM_FBS
++#define UXB_PARSE_NUM_FBS
++
++#include once "uxb_val_text.fbs"    ' UXBValHexDigit; float_text.fbs: UXBCrtStrtod / UXBCrtStrtof
++
++' ===========================================================================
++' TIP-P2 (Claude, 2026-11-18): tipli parse cekirdegi, native uxb_parse_num (uxb_runtime_mir.cpp) ile
++' satir satir ayni. Kural kaynagi: doc/tasarim/UXB_TIP_P2_P6_TASARIM_VE_UYGULAMA_PLANI_20261118.md §2.2.
++' kind: 1 I8 2 U8 3 I16 4 U16 5 I32 6 U32 7 I64 8 U64 9 F32 10 F64. flags bit0 = LAX.
++' Donus: 0 OK, 6101 bos, 6102 sozdizimi, 6103 aralik. bitsOut: isaretli tamsayi 64 bite isaret
++' genisletilmis, F32 binary32 bitleri, F64 binary64 bitleri; hata durumunda 0.
++' Heap yok: sabit yigin tamponu; tamsayilar F64'e ugramaz; F32 strtof ile TEK yuvarlama.
++' Kanit: C++ ve JS aynasi Python Fraction kesin referansiyla 60240 girdi x 20 hucre esit
++' (ai_koordinasyon/gelen_yamalar/20261118_claude_tip_p2/test). Bu FB aynasi bu ortamda DERLENMEDI.
++' ===========================================================================
++
++Const UXB_PARSE_OK = 0
++Const UXB_PARSE_EMPTY = 6101
++Const UXB_PARSE_SYNTAX = 6102
++Const UXB_PARSE_RANGE = 6103
++Const UXB_PARSE_LAX = 1
++
++Private Function UXBParseIsWs(ByVal c As Long) As Long
++    Return (c = 32 OrElse (c >= 9 AndAlso c <= 13))
++End Function
++
++Private Function UXBParseFloatBits(ByVal kind As Long, ByVal v As Double) As ULongInt
++    If kind = 9 Then
++        Dim f As Single = CSng(v)
++        Return CULngInt(*CPtr(ULong Ptr, @f))
++    End If
++    Return *CPtr(ULongInt Ptr, @v)
++End Function
++
++Function UXBParseNum(ByRef textValue As String, ByVal kind As Long, ByVal flags As Long, _
++                     ByRef bitsOut As ULongInt) As Long
++    bitsOut = 0
++    If kind < 1 OrElse kind > 10 Then Return UXB_PARSE_SYNTAX
++    Dim s As Const UByte Ptr = CPtr(Const UByte Ptr, StrPtr(textValue))
++    Dim p As Integer = 0
++    Dim e As Integer = Len(textValue)
++    Dim lax As Long = ((flags And UXB_PARSE_LAX) <> 0)
++    While p < e AndAlso UXBParseIsWs(s[p])
++        p += 1
++    Wend
++    If p >= e Then Return UXB_PARSE_EMPTY
++    While e > p AndAlso UXBParseIsWs(s[e - 1])
++        e -= 1
++    Wend
++    Dim isInt As Long = (kind <= 8)
++    Dim width_ As Long = IIf(isInt, 8 Shl ((kind - 1) Shr 1), 64)
++    Dim isSigned As Long = (isInt AndAlso (kind And 1) <> 0)
++
++    ' Tabanli yazim: &H &O &B (rakam sart) veya 0x 0o 0b (rakam yoksa ondalik "0" yoluna duser).
++    Dim base_ As Long = 0
++    Dim q As Integer = p
++    If s[p] = 38 Then
++        If p + 1 < e Then
++            Select Case s[p + 1]
++            Case 72, 104 : base_ = 16
++            Case 79, 111 : base_ = 8
++            Case 66, 98  : base_ = 2
++            End Select
++        End If
++        If base_ = 0 Then Return UXB_PARSE_SYNTAX
++        q = p + 2
++    ElseIf s[p] = 48 AndAlso p + 2 < e Then
++        Dim b As Long = 0
++        Select Case s[p + 1]
++        Case 120, 88 : b = 16
++        Case 111, 79 : b = 8
++        Case 98, 66  : b = 2
++        End Select
++        If b <> 0 Then
++            Dim d0 As Long = UXBValHexDigit(s[p + 2])
++            If d0 >= 0 AndAlso d0 < b Then base_ = b : q = p + 2
++        End If
++    End If
++    If base_ <> 0 Then
++        Dim acc As ULongInt = 0
++        Dim nd As Long = 0, over As Long = 0
++        Dim shift_ As Long = IIf(base_ = 16, 4, IIf(base_ = 8, 3, 1))
++        While q < e
++            Dim d As Long = UXBValHexDigit(s[q])
++            If d < 0 OrElse d >= base_ Then Exit While
++            If (acc Shr (64 - shift_)) <> 0 Then over = 1
++            acc = (acc Shl shift_) Or CULngInt(d)
++            nd += 1 : q += 1
++        Wend
++        If nd = 0 Then Return UXB_PARSE_SYNTAX
++        If lax = 0 AndAlso q <> e Then Return UXB_PARSE_SYNTAX
++        If over Then Return UXB_PARSE_RANGE
++        If width_ < 64 AndAlso (acc Shr width_) <> 0 Then Return UXB_PARSE_RANGE
++        If isInt Then
++            If isSigned AndAlso width_ < 64 AndAlso ((acc Shr (width_ - 1)) And 1) <> 0 Then
++                acc = acc Or (&hFFFFFFFFFFFFFFFFull Shl width_)
++            End If
++            bitsOut = acc
++            Return UXB_PARSE_OK
++        End If
++        Dim sv As LongInt = CLngInt(acc)
++        If kind = 9 Then
++            Dim f As Single = CSng(sv)                 ' tamsayidan tek yuvarlama
++            bitsOut = CULngInt(*CPtr(ULong Ptr, @f))
++        Else
++            Dim dv As Double = CDbl(sv)
++            bitsOut = *CPtr(ULongInt Ptr, @dv)
++        End If
++        Return UXB_PARSE_OK
++    End If
++
++    q = p
++    Dim neg As Long = 0
++    If s[q] = 43 OrElse s[q] = 45 Then
++        neg = (s[q] = 45) : q += 1
++    End If
++    If isInt Then
++        Dim mag As ULongInt = 0
++        Dim nd As Long = 0, over As Long = 0
++        While q < e AndAlso s[q] >= 48 AndAlso s[q] <= 57
++            Dim d As ULongInt = CULngInt(s[q] - 48)
++            If mag > (&hFFFFFFFFFFFFFFFFull - d) \ 10ull Then over = 1 Else mag = mag * 10ull + d
++            nd += 1 : q += 1
++        Wend
++        If nd = 0 Then Return UXB_PARSE_SYNTAX
++        If lax = 0 AndAlso q <> e Then Return UXB_PARSE_SYNTAX
++        Dim posMax As ULongInt
++        If isSigned Then
++            posMax = IIf(width_ = 64, &h7FFFFFFFFFFFFFFFull, (1ull Shl (width_ - 1)) - 1ull)
++        Else
++            posMax = IIf(width_ = 64, &hFFFFFFFFFFFFFFFFull, (1ull Shl width_) - 1ull)
++        End If
++        Dim negMax As ULongInt = IIf(isSigned, posMax + 1ull, 0ull)
++        If over Then Return UXB_PARSE_RANGE
++        If neg Then
++            If mag > negMax Then Return UXB_PARSE_RANGE
++            bitsOut = 0ull - mag
++        Else
++            If mag > posMax Then Return UXB_PARSE_RANGE
++            bitsOut = mag
++        End If
++        Return UXB_PARSE_OK
++    End If
++
++    Const SIGMAX = 800
++    Dim buf(0 To SIGMAX + 63) As UByte
++    Dim k As Integer = 0
++    Dim dexp As LongInt = 0
++    Dim nsig As Long = 0, ndf As Long = 0, sticky As Long = 0, leading As Long = 1
++    While q < e AndAlso s[q] >= 48 AndAlso s[q] <= 57
++        ndf += 1
++        If leading AndAlso s[q] = 48 Then
++            q += 1 : Continue While
++        End If
++        leading = 0
++        If nsig < SIGMAX Then
++            buf(k) = s[q] : k += 1 : nsig += 1
++        Else
++            dexp += 1
++            If s[q] <> 48 Then sticky = 1
++        End If
++        q += 1
++    Wend
++    If q < e AndAlso s[q] = 46 Then
++        q += 1
++        While q < e AndAlso s[q] >= 48 AndAlso s[q] <= 57
++            ndf += 1
++            If leading AndAlso s[q] = 48 Then
++                dexp -= 1 : q += 1 : Continue While
++            End If
++            leading = 0
++            If nsig < SIGMAX Then
++                buf(k) = s[q] : k += 1 : nsig += 1 : dexp -= 1
++            ElseIf s[q] <> 48 Then
++                sticky = 1
++            End If
++            q += 1
++        Wend
++    End If
++    If ndf = 0 Then Return UXB_PARSE_SYNTAX
++    If q < e AndAlso (s[q] = 101 OrElse s[q] = 69 OrElse s[q] = 100 OrElse s[q] = 68) Then
++        Dim x As Integer = q + 1
++        Dim eneg As Long = 0, ed As Long = 0
++        Dim ev As LongInt = 0
++        If x < e AndAlso (s[x] = 43 OrElse s[x] = 45) Then
++            eneg = (s[x] = 45) : x += 1
++        End If
++        While x < e AndAlso s[x] >= 48 AndAlso s[x] <= 57
++            If ev < 100000000 Then ev = ev * 10 + (s[x] - 48)
++            x += 1 : ed += 1
++        Wend
++        If ed > 0 Then
++            dexp += IIf(eneg, -ev, ev)
++            q = x
++        End If
++    End If
++    If lax = 0 AndAlso q <> e Then Return UXB_PARSE_SYNTAX
++    If nsig = 0 Then
++        Dim z As Double = 0
++        If neg Then z = -z
++        bitsOut = UXBParseFloatBits(kind, z)
++        Return UXB_PARSE_OK
++    End If
++    If sticky Then
++        buf(k) = 49 : k += 1 : dexp -= 1
++    End If
++    If dexp > 100000000 Then dexp = 100000000
++    If dexp < -100000000 Then dexp = -100000000
++    buf(k) = 101 : k += 1                               ' us yazimi: gecici STRING yok
++    Dim expMag As ULongInt = CULngInt(Abs(dexp))
++    If dexp < 0 Then
++        buf(k) = 45 : k += 1
++    End If
++    Dim expDigits(0 To 9) As UByte
++    Dim expCount As Integer = 0
++    Do
++        expDigits(expCount) = 48 + (expMag Mod 10)
++        expCount += 1
++        expMag \= 10
++    Loop While expMag <> 0
++    For expIndex As Integer = expCount - 1 To 0 Step -1
++        buf(k) = expDigits(expIndex) : k += 1
++    Next
++    buf(k) = 0
++    If kind = 9 Then
++        Dim f As Single = UXBCrtStrtof(CPtr(ZString Ptr, @buf(0)), 0)
++        Dim fb As ULong = *CPtr(ULong Ptr, @f)
++        If (fb And &h7FFFFFFFul) = &h7F800000ul Then Return UXB_PARSE_RANGE
++        If neg Then fb = fb Or &h80000000ul
++        bitsOut = CULngInt(fb)
++    Else
++        Dim v As Double = UXBCrtStrtod(CPtr(ZString Ptr, @buf(0)), 0)
++        Dim vb As ULongInt = *CPtr(ULongInt Ptr, @v)
++        If (vb And &h7FFFFFFFFFFFFFFFull) = &h7FF0000000000000ull Then Return UXB_PARSE_RANGE
++        If neg Then vb = vb Or &h8000000000000000ull
++        bitsOut = vb
++    End If
++    Return UXB_PARSE_OK
++End Function
++
++#endif

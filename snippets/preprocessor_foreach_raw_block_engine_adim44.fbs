@@ -1,0 +1,81 @@
+'
+' ADIM44 snippet: FOREACH/ENDFOREACH + raw block capture design
+'
+' Hedef: src/parser/lexer/lexer_preprocess.fbs
+'
+' Bu snippet doğrudan kopyalanmadan mevcut LexerPreprocessSourceImplEx döngüsüne uyarlanmalıdır.
+
+Type UXBMetaLoopFrame44
+    varName As String
+    valuesText As String
+    bodyText As String
+End Type
+
+Private Function UXBMetaParseForeachHeader44(ByRef argText As String, ByRef varOut As String, ByRef listOut As String) As Integer
+    ' Kabul edilen form:
+    ' %%FOREACH X IN ("A","B","C")
+    Dim u As String
+    u = UCase(argText)
+
+    Dim inPos As Integer
+    inPos = InStr(u, " IN ")
+    If inPos <= 1 Then Return 0
+
+    varOut = Trim(Left(argText, inPos - 1))
+    listOut = Trim(Mid(argText, inPos + 4))
+
+    If varOut = "" Then Return 0
+    If Left(listOut, 1) = "(" And Right(listOut, 1) = ")" Then
+        listOut = Mid(listOut, 2, Len(listOut) - 2)
+    End If
+    Return 1
+End Function
+
+Private Function UXBMetaForeachExpand44(ByRef varName As String, ByRef valuesCsv As String, ByRef bodyText As String) As String
+    Dim outText As String
+    outText = ""
+
+    Dim rest As String
+    rest = valuesCsv
+
+    Do While Len(Trim(rest)) > 0
+        Dim oneValue As String
+        Dim commaPos As Integer
+        commaPos = InStr(rest, ",")
+        If commaPos > 0 Then
+            oneValue = Trim(Left(rest, commaPos - 1))
+            rest = Mid(rest, commaPos + 1)
+        Else
+            oneValue = Trim(rest)
+            rest = ""
+        End If
+
+        If Left(oneValue, 1) = Chr(34) And Right(oneValue, 1) = Chr(34) Then
+            oneValue = Mid(oneValue, 2, Len(oneValue) - 2)
+        End If
+
+        Dim expanded As String
+        expanded = bodyText
+        expanded = Replace(expanded, "%%" & varName, oneValue)
+        expanded = Replace(expanded, "{{" & varName & "}}", oneValue)
+        outText &= expanded & Chr(10)
+    Loop
+
+    Return outText
+End Function
+
+' Mevcut preprocess loop içinde uygulanacak mantık:
+'
+' Case "FOREACH"
+'   Header parse edilir, nested satırlar %%ENDFOREACH'e kadar toplanır.
+'   Body parser'a sızdırılmaz.
+'   UXBMetaForeachExpand44 sonucu outputText'e eklenir.
+'
+' Case "JS_BEGIN", "WAT_BEGIN", "HTML_BEGIN", "CSS_BEGIN"
+'   İlgili *_END'e kadar raw payload toplanır.
+'   Payload BASIC outputText'e eklenmez.
+'   PreprocessResultAddBlock(result, kind, target, section, payload) çağrılır.
+'
+' Case "ENDFOREACH", "JS_END", "WAT_END", "HTML_END", "CSS_END"
+'   Bu komutlar üst seviye akışta görülürse diagnostic:
+'   "META_UNMATCHED_END"

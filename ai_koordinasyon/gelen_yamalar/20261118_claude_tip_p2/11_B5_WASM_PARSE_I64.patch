@@ -1,0 +1,52 @@
+diff --git a/src/codegen/wasm/runtime/wasm_runtime_bridge.fbs b/src/codegen/wasm/runtime/wasm_runtime_bridge.fbs
+index 2e802d5..4656d21 100644
+--- a/src/codegen/wasm/runtime/wasm_runtime_bridge.fbs
++++ b/src/codegen/wasm/runtime/wasm_runtime_bridge.fbs
+@@ -116,7 +116,7 @@ Function UXBWasmRuntimeBridgeJs(ByRef moduleValue As MIRModule) As String
+     s &= "const toI64 = (v) => typeof v==='bigint' ? BigInt.asIntN(64,v) : BigInt.asIntN(64,BigInt(Math.trunc(Number(v)||0)));" & Chr(10)
+     s &= "const wasmExport = (inst,name) => { const fn=inst&&inst.exports&&inst.exports[name]; const sig=i64Params[name]; if(typeof fn!=='function'||!sig) return fn; return (...a)=>{ const r=fn(...a.map((v,i)=>sig[i]?toI64(v):v)); return typeof r==='bigint'?Number(r):r; }; };" & Chr(10)
+     s &= "const arrayI64 = (op,h,i,v) => { const r=arrays.get(h|0); if(!r) throw new Error('UXB_WASM_ARRAY_MISSING:'+h); const k=(i|0)-(r.lower|0); if(k<0||k>=r.data.length) throw new Error('array index out of bounds'); if(op===1){ r.data[k]=v; return v; } return toI64(r.data[k]??0); };" & Chr(10)
+-    s &= "globalThis.uxbWasmImports = { ux: { host_call4: hostCall4, host_call16: hostCall16, host_number4: hostNumber4, host_number16: hostCall16, string_op: stringOp, print_string:(v)=>write(text(v)), print_i32: (v)=>write(v|0), print_f64:(v)=>write(Number(v)), print_f32:(v)=>write(formatWasmNumber(Math.fround(v),7)), print_i64:(v)=>write(String(v)), print_u64:(v)=>write(String(BigInt.asUintN(64,v))), str_i64:(v,u)=>internText(String(u?BigInt.asUintN(64,v):v)), array_i64:arrayI64, timer:()=>{ const d=new Date(); return (d.getHours()*3600+d.getMinutes()*60+d.getSeconds())|0; }, rnd:()=>Math.floor(Math.random()*2147483647)|0 } };" & Chr(10)
++    s &= "globalThis.uxbWasmImports = { ux: { host_call4: hostCall4, host_call16: hostCall16, host_number4: hostNumber4, host_number16: hostCall16, string_op: stringOp, print_string:(v)=>write(text(v)), print_i32: (v)=>write(v|0), print_f64:(v)=>write(Number(v)), print_f32:(v)=>write(formatWasmNumber(Math.fround(v),7)), print_i64:(v)=>write(String(v)), print_u64:(v)=>write(String(BigInt.asUintN(64,v))), str_i64:(v,u)=>internText(String(u?BigInt.asUintN(64,v):v)), array_i64:arrayI64, parse_i64:(t,k,f)=>{ const r=uxbParseNum(text(t),k|0,f|0); return r[0]?0n:BigInt.asIntN(64,BigInt(r[1])); }, timer:()=>{ const d=new Date(); return (d.getHours()*3600+d.getMinutes()*60+d.getSeconds())|0; }, rnd:()=>Math.floor(Math.random()*2147483647)|0 } };" & Chr(10)
+     s &= "})();" & Chr(10)
+     Return s
+ End Function
+diff --git a/src/codegen/wasm/wasm_host_imports.fbs b/src/codegen/wasm/wasm_host_imports.fbs
+index 4d09ab4..62ceb86 100644
+--- a/src/codegen/wasm/wasm_host_imports.fbs
++++ b/src/codegen/wasm/wasm_host_imports.fbs
+@@ -18,6 +18,8 @@ Public Function UXBWasmEmitHostImports() As String
+     outText &= "  (import " & Chr(34) & "ux" & Chr(34) & " " & Chr(34) & "print_u64" & Chr(34) & " (func $ux_print_u64 (param i64)))" & Chr(10)
+     outText &= "  (import " & Chr(34) & "ux" & Chr(34) & " " & Chr(34) & "str_i64" & Chr(34) & " (func $ux_str_i64 (param i64 i32) (result i32)))" & Chr(10)
+     outText &= "  (import " & Chr(34) & "ux" & Chr(34) & " " & Chr(34) & "array_i64" & Chr(34) & " (func $ux_array_i64 (param i32 i32 i32 i64) (result i64)))" & Chr(10)
++    ' TIP-P2b/B5: tipli tamsayi parse (metin, kind 1..8, bayraklar) -> kesin i64 deseni (F64'e ugramaz).
++    outText &= "  (import " & Chr(34) & "ux" & Chr(34) & " " & Chr(34) & "parse_i64" & Chr(34) & " (func $ux_parse_i64 (param i32 i32 i32) (result i64)))" & Chr(10)
+     Return outText
+ End Function
+ 
+diff --git a/src/codegen/wasm/wasm_typed_instructions.fbs b/src/codegen/wasm/wasm_typed_instructions.fbs
+index e06234d..ca1e399 100644
+--- a/src/codegen/wasm/wasm_typed_instructions.fbs
++++ b/src/codegen/wasm/wasm_typed_instructions.fbs
+@@ -1,5 +1,6 @@
+ #ifndef UXB_WASM_TYPED_INSTRUCTIONS_FBS
+ #define UXB_WASM_TYPED_INSTRUCTIONS_FBS
++#include once "../../common/uxb_parse_family.fbs"
+ 
+ ' S-085: integer binary operations on the exact carriers. Domain width: 32 bit unless an operand or the (non-boolean)
+ ' result is a 64-bit integer, or a literal needs 64 bits. ADD/SUB/MUL/AND/OR/XOR whose result is 32 bit or narrower stay
+@@ -469,6 +470,14 @@ Private Function UXBWasmTypedInstruction(ByRef m As MIRModule, ByRef ins As MIRI
+                 End Select
+             End If
+         End If
++        ' TIP-P2b/B5: tamsayi parse degeri kesin i64 kanalindan (ux_parse_i64); U32/I64/U64 tum aralik, F64 yok.
++        Dim parseKind As Long = UXBParseFamilyValueBuiltinKind(callName)
++        If parseKind >= 1 And parseKind <= 8 Then
++            If ins.result = "" Or ins.operandCount < 3 Then Return ""
++            s = UXBWasmTypedValue(ins.operands(1), "I32") & "      i32.const " & LTrim(Str(parseKind)) & Chr(10) & UXBWasmTypedValue(ins.operands(2), "I32")
++            s &= "      call $ux_parse_i64" & Chr(10)
++            Return s & UXBWasmConvert(IIf(parseKind = 8, "U64", "I64"), resultType) & UXBWasmEmitVarSet(ins.result)
++        End If
+         Dim numberCall As Integer = IIf(UXBWasmCarrier(resultType) <> "i32", 1, 0)
+         Select Case callName
+         Case "_UXB_VAL_STATUS", "_UXB_VALI8_VALUE", "_UXB_VALU8_VALUE", "_UXB_VALI16_VALUE", "_UXB_VALU16_VALUE", "_UXB_VALI32_VALUE", "_UXB_VALU32_VALUE", "_UXB_VALI64_VALUE", "_UXB_VALU64_VALUE", "_UXB_VALF32_VALUE", "_UXB_VALF64_VALUE"

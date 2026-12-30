@@ -1,0 +1,56 @@
+#ifndef UXB_SEMANTIC_CAST_FBS
+#define UXB_SEMANTIC_CAST_FBS
+
+' S-587 C (Codex+Claude ortak karar 2026-12-30): denetimli nesne donusturme.
+'   CAST(ifade, Sinif)   kanonik bicim (yerlesik: parantezli)
+'   (ifade AS Sinif)     yalniz ifade parantezinde (ayristirici ayni CALL_EXPR "cast" dugumunu kurar)
+' Ikisi de tek cekirdege iner: CAST_EXPR (value = SINIF, child = ifade). Tur denetimi sonucu Sinif kabul eder;
+' MIR indirimi INSTANCEOF ile sinar, NONE gecer, uymayan nesnede dort motorda ortak UXB_CAST_FAILED firlatir.
+
+Private Function SemCastFindType(ByRef ps As ParseState, ByRef nameU As String) As Integer
+    For i As Integer = 0 To ps.ast.count - 1
+        Dim k As String = UCase(Trim(ps.ast.nodes(i).kind))
+        If k <> "CLASS_STMT" And k <> "INTERFACE_STMT" Then Continue For
+        If UCase(Trim(ps.ast.nodes(i).value)) = nameU Then Return i
+    Next i
+    Return -1
+End Function
+
+Private Function SemNormalizeCasts(ByRef ps As ParseState, ByRef errText As String) As Integer
+    Dim original As Integer = ps.ast.count
+    Dim changed As Integer = 0
+    For i As Integer = 0 To original - 1
+        If UCase(Trim(ps.ast.nodes(i).kind)) <> "CALL_EXPR" Then Continue For
+        If UCase(Trim(ps.ast.nodes(i).value)) <> "CAST" Then Continue For
+        If ps.ast.nodes(i).left <> -1 Then Continue For
+        Dim lineText As String = " [line " & LTrim(Str(ps.ast.nodes(i).lineNo)) & "]"
+        Dim src As Integer = ps.ast.nodes(i).firstChild
+        Dim tgt As Integer = -1
+        If src >= 0 Then tgt = ps.ast.nodes(src).nextSibling
+        If src < 0 OrElse tgt < 0 OrElse ps.ast.nodes(tgt).nextSibling >= 0 Then
+            errText = "semantic: UXB_CAST_ARGS: CAST needs exactly two arguments: CAST(object, Class)" & lineText
+            Return 0
+        End If
+        Dim tk As String = UCase(Trim(ps.ast.nodes(tgt).kind))
+        If tk <> "IDENT" And tk <> "IDENTIFIER" Then
+            errText = "semantic: UXB_CAST_TARGET: the second argument of CAST must be a class or interface name" & lineText
+            Return 0
+        End If
+        Dim tn As String = UCase(Trim(ps.ast.nodes(tgt).value))
+        If SemCastFindType(ps, tn) < 0 Then
+            errText = "semantic: UXB_CAST_TARGET: CAST target " & tn & " is not a class or interface (numbers and text convert with I32(x), F64(x), STR(x) ...)" & lineText
+            Return 0
+        End If
+        ps.ast.nodes(i).kind = "CAST_EXPR"
+        ps.ast.nodes(i).value = tn
+        ps.ast.nodes(i).op = ""
+        ps.ast.nodes(src).nextSibling = -1
+        ps.ast.nodes(tgt).parent = -1
+        ps.ast.nodes(tgt).kind = "REMOVED_" & ps.ast.nodes(tgt).kind
+        changed = 1
+    Next i
+    If changed <> 0 Then gUxbAstEpoch += 1
+    Return 1
+End Function
+
+#endif

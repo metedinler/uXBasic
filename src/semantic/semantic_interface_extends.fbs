@@ -1,0 +1,207 @@
+#ifndef UXB_SEMANTIC_INTERFACE_EXTENDS_FBS
+#define UXB_SEMANTIC_INTERFACE_EXTENDS_FBS
+
+' S-556: arayuz mirasi. `INTERFACE IB EXTENDS IA` -> IB, IA'nin (ve IA'nin atalarinin) METHOD imzalarini da
+' tasir; IB'yi uygulayan (IMPLEMENTS IB) her sinif IA'yi da uygulamis sayilir: IA tipli degiskene atanabilir,
+' IA'nin yontemleri arayuz denetiminde aranir. Motorlar duz (mirassiz) arayuz gorur; indirgeme ortak on uctadir.
+' Hatalar: bilinmeyen taban (UXB_INTERFACE_BASE_UNKNOWN), dongu (UXB_INTERFACE_CYCLE), taban bir arayuz degil.
+
+Private Function SemIfxFindInterface(ByRef ps As ParseState, ByRef nameRaw As String) As Integer
+    Dim w As String = UCase(Trim(nameRaw))
+    For i As Integer = 0 To ps.ast.count - 1
+        If UCase(Trim(ps.ast.nodes(i).kind)) = "INTERFACE_STMT" AndAlso UCase(Trim(ps.ast.nodes(i).value)) = w Then Return i
+    Next i
+    Return -1
+End Function
+
+Private Function SemIfxHasChild(ByRef ps As ParseState, ByVal parentNode As Integer, ByRef kindRaw As String, ByRef valueRaw As String) As Integer
+    Dim c As Integer = ps.ast.nodes(parentNode).firstChild
+    Do While c >= 0
+        If UCase(Trim(ps.ast.nodes(c).kind)) = kindRaw AndAlso UCase(Trim(ps.ast.nodes(c).value)) = UCase(Trim(valueRaw)) Then Return 1
+        c = ps.ast.nodes(c).nextSibling
+    Loop
+    Return 0
+End Function
+
+' ancestors(): IB'nin tum ata arayuzleri (kendisi haric), derinlik oncelikli, tekrarsiz
+Private Function SemIfxCollect(ByRef ps As ParseState, ByVal ifNode As Integer, names() As String, ByRef cnt As Integer, ByRef pathText As String, ByRef errText As String) As Integer
+    Dim c As Integer = ps.ast.nodes(ifNode).firstChild
+    Do While c >= 0
+        If UCase(Trim(ps.ast.nodes(c).kind)) = "INTERFACE_BASE_REF" Then
+            Dim bn As String = UCase(Trim(ps.ast.nodes(c).value))
+            If InStr("|" & pathText & "|", "|" & bn & "|") > 0 Then
+                errText = "semantic: UXB_INTERFACE_CYCLE: interface " & bn & " extends itself (path " & pathText & ") [line " & LTrim(Str(ps.ast.nodes(c).lineNo)) & "]"
+                Return 0
+            End If
+            Dim bi As Integer = SemIfxFindInterface(ps, bn)
+            If bi < 0 Then
+                errText = "semantic: UXB_INTERFACE_BASE_UNKNOWN: interface " & UCase(Trim(ps.ast.nodes(ifNode).value)) & " EXTENDS " & bn & ", which is not an INTERFACE [line " & LTrim(Str(ps.ast.nodes(c).lineNo)) & "]"
+                Return 0
+            End If
+            Dim seen As Integer = 0
+            For k As Integer = 0 To cnt - 1
+                If names(k) = bn Then seen = 1: Exit For
+            Next k
+            If seen = 0 Then
+                If cnt > UBound(names) Then ReDim Preserve names(cnt + 16)
+                names(cnt) = bn: cnt += 1
+                If SemIfxCollect(ps, bi, names(), cnt, pathText & "|" & bn, errText) = 0 Then Return 0
+            End If
+        End If
+        c = ps.ast.nodes(c).nextSibling
+    Loop
+    Return 1
+End Function
+
+' Detached subtree (same rule as SemRpDetach in semantic_value_copy.fbs): passes that scan the whole
+' node pool (SemValidateStrayReturns, step3 gate) must not see the interface's original default body.
+Private Sub SemIfxDetach(ByRef ps As ParseState, ByVal node As Integer)
+    If node < 0 Then Exit Sub
+    ps.ast.nodes(node).parent = -1
+    ps.ast.nodes(node).nextSibling = -1
+    ps.ast.nodes(node).kind = "REMOVED_" & ps.ast.nodes(node).kind
+    SemIfxDetach ps, ps.ast.nodes(node).left
+    SemIfxDetach ps, ps.ast.nodes(node).right
+    Dim ch As Integer = ps.ast.nodes(node).firstChild
+    Do While ch <> -1
+        Dim nx As Integer = ps.ast.nodes(ch).nextSibling
+        SemIfxDetach ps, ch
+        ch = nx
+    Loop
+End Sub
+
+' S-559: does the class (or one of its bases) define a method of this name?
+Private Function SemIfxClassHasMethod(ByRef ps As ParseState, ByVal classNode As Integer, ByRef nameRaw As String, ByVal depth As Integer) As Integer
+    If classNode < 0 Or depth > 64 Then Return 0
+    Dim w As String = UCase(Trim(nameRaw))
+    Dim c As Integer = ps.ast.nodes(classNode).firstChild
+    Dim baseName As String = ""
+    Do While c >= 0
+        Dim k As String = UCase(Trim(ps.ast.nodes(c).kind))
+        If k = "CLASS_METHOD_DECL" AndAlso UCase(Trim(ps.ast.nodes(c).value)) = w Then Return 1
+        If k = "CLASS_BASE_REF" Then baseName = UCase(Trim(ps.ast.nodes(c).value))
+        c = ps.ast.nodes(c).nextSibling
+    Loop
+    If baseName = "" Then Return 0
+    For i As Integer = 0 To ps.ast.count - 1
+        If UCase(Trim(ps.ast.nodes(i).kind)) = "CLASS_STMT" AndAlso UCase(Trim(ps.ast.nodes(i).value)) = baseName Then Return SemIfxClassHasMethod(ps, i, w, depth + 1)
+    Next i
+    Return 0
+End Function
+
+' S-559: copy every DEFAULT interface method the class does not define into the class as a PUBLIC method
+Private Function SemApplyInterfaceDefaults(ByRef ps As ParseState, ByRef errText As String) As Integer
+    Dim original As Integer = ps.ast.count
+    For i As Integer = 0 To original - 1
+        If UCase(Trim(ps.ast.nodes(i).kind)) <> "CLASS_STMT" Then Continue For
+        Dim refs(0 To 31) As Integer, rc As Integer = 0
+        Dim c As Integer = ps.ast.nodes(i).firstChild
+        Do While c >= 0 AndAlso rc < 32
+            If UCase(Trim(ps.ast.nodes(c).kind)) = "CLASS_IMPLEMENTS_REF" Then refs(rc) = c: rc += 1
+            c = ps.ast.nodes(c).nextSibling
+        Loop
+        For r As Integer = 0 To rc - 1
+            Dim ifn As Integer = SemIfxFindInterface(ps, ps.ast.nodes(refs(r)).value)
+            If ifn < 0 Then Continue For
+            Dim m As Integer = ps.ast.nodes(ifn).firstChild
+            Do While m >= 0
+                If UCase(Trim(ps.ast.nodes(m).kind)) = "INTERFACE_METHOD_DECL" AndAlso UCase(Trim(ps.ast.nodes(m).op)) = "DEFAULT" Then
+                    If SemIfxClassHasMethod(ps, i, ps.ast.nodes(m).value, 0) = 0 Then
+                        Dim cl As Integer = SemTnClone(ps, m)
+                        ps.ast.nodes(cl).kind = "CLASS_METHOD_DECL"
+                        ps.ast.nodes(cl).op = "PUBLIC"
+                        ' children: signature (PARAM_DECL / RETURN_TYPE) + CLASS_ACCESS + body
+                        Dim acc As Integer = SemStaticNode(ps, m, "CLASS_ACCESS", "PUBLIC", "")
+                        Dim lastSig As Integer = -1
+                        Dim cc As Integer = ps.ast.nodes(cl).firstChild
+                        Do While cc >= 0
+                            Dim ck As String = UCase(Trim(ps.ast.nodes(cc).kind))
+                            If ck <> "PARAM_DECL" And ck <> "RETURN_TYPE" Then Exit Do
+                            lastSig = cc
+                            cc = ps.ast.nodes(cc).nextSibling
+                        Loop
+                        ps.ast.nodes(acc).parent = cl
+                        If lastSig < 0 Then
+                            ps.ast.nodes(acc).nextSibling = ps.ast.nodes(cl).firstChild
+                            ps.ast.nodes(cl).firstChild = acc
+                        Else
+                            ps.ast.nodes(acc).nextSibling = ps.ast.nodes(lastSig).nextSibling
+                            ps.ast.nodes(lastSig).nextSibling = acc
+                        End If
+                        ASTAddChild ps.ast, i, cl
+                    End If
+                End If
+                m = ps.ast.nodes(m).nextSibling
+            Loop
+        Next r
+    Next i
+    ' The interface keeps only the signature: the body now lives in each class copy (it is not a routine scope itself).
+    For i As Integer = 0 To original - 1
+        If UCase(Trim(ps.ast.nodes(i).kind)) <> "INTERFACE_METHOD_DECL" OrElse UCase(Trim(ps.ast.nodes(i).op)) <> "DEFAULT" Then Continue For
+        Dim lastSig As Integer = -1
+        Dim cc As Integer = ps.ast.nodes(i).firstChild
+        Do While cc >= 0
+            Dim ck As String = UCase(Trim(ps.ast.nodes(cc).kind))
+            If ck <> "PARAM_DECL" And ck <> "RETURN_TYPE" Then Exit Do
+            lastSig = cc
+            cc = ps.ast.nodes(cc).nextSibling
+        Loop
+        Dim body As Integer = cc
+        If lastSig < 0 Then ps.ast.nodes(i).firstChild = -1 Else ps.ast.nodes(lastSig).nextSibling = -1
+        Do While body >= 0
+            Dim nb As Integer = ps.ast.nodes(body).nextSibling
+            SemIfxDetach ps, body
+            body = nb
+        Loop
+    Next i
+    gUxbAstEpoch += 1
+    Return 1
+End Function
+
+Private Function SemNormalizeInterfaceExtends(ByRef ps As ParseState, ByRef errText As String) As Integer
+    Dim original As Integer = ps.ast.count
+    Dim anyBase As Integer = 0
+    For i As Integer = 0 To original - 1
+        If UCase(Trim(ps.ast.nodes(i).kind)) <> "INTERFACE_STMT" Then Continue For
+        Dim anc(0 To 15) As String, cnt As Integer = 0
+        If SemIfxCollect(ps, i, anc(), cnt, UCase(Trim(ps.ast.nodes(i).value)), errText) = 0 Then Return 0
+        If cnt = 0 Then Continue For
+        anyBase = 1
+        For k As Integer = 0 To cnt - 1
+            Dim bi As Integer = SemIfxFindInterface(ps, anc(k))
+            Dim m As Integer = ps.ast.nodes(bi).firstChild
+            Do While m >= 0
+                If UCase(Trim(ps.ast.nodes(m).kind)) = "INTERFACE_METHOD_DECL" AndAlso SemIfxHasChild(ps, i, "INTERFACE_METHOD_DECL", ps.ast.nodes(m).value) = 0 Then
+                    ASTAddChild ps.ast, i, SemTnClone(ps, m)
+                End If
+                m = ps.ast.nodes(m).nextSibling
+            Loop
+        Next k
+    Next i
+    If anyBase = 0 Then Return SemApplyInterfaceDefaults(ps, errText)
+    ' IMPLEMENTS IB -> IMPLEMENTS IB, IA (ve diger atalar)
+    For i As Integer = 0 To original - 1
+        If UCase(Trim(ps.ast.nodes(i).kind)) <> "CLASS_STMT" Then Continue For
+        Dim refs(0 To 31) As Integer, rc As Integer = 0
+        Dim c As Integer = ps.ast.nodes(i).firstChild
+        Do While c >= 0 AndAlso rc < 32
+            If UCase(Trim(ps.ast.nodes(c).kind)) = "CLASS_IMPLEMENTS_REF" Then refs(rc) = c: rc += 1
+            c = ps.ast.nodes(c).nextSibling
+        Loop
+        For r As Integer = 0 To rc - 1
+            Dim ifn As Integer = SemIfxFindInterface(ps, ps.ast.nodes(refs(r)).value)
+            If ifn < 0 Then Continue For
+            Dim anc(0 To 15) As String, cnt As Integer = 0
+            If SemIfxCollect(ps, ifn, anc(), cnt, UCase(Trim(ps.ast.nodes(ifn).value)), errText) = 0 Then Return 0
+            For k As Integer = 0 To cnt - 1
+                If SemIfxHasChild(ps, i, "CLASS_IMPLEMENTS_REF", anc(k)) <> 0 Then Continue For
+                Dim nr As Integer = SemStaticNode(ps, refs(r), "CLASS_IMPLEMENTS_REF", anc(k), "")
+                ASTAddChild ps.ast, i, nr
+            Next k
+        Next r
+    Next i
+    gUxbAstEpoch += 1
+    Return SemApplyInterfaceDefaults(ps, errText)
+End Function
+
+#endif

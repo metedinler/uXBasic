@@ -1,0 +1,80 @@
+diff --git a/src/semantic/semantic_tipn.fbs b/src/semantic/semantic_tipn.fbs
+index d977c0a..22ffa12 100644
+--- a/src/semantic/semantic_tipn.fbs
++++ b/src/semantic/semantic_tipn.fbs
+@@ -91,12 +91,12 @@ Private Function SemTnRoutineReturn(ByRef ps As ParseState, ByVal routine As Int
+ End Function
+ 
+ ' i. PARAM_DECL (0 tabanli); -1 = yok
+-Private Function SemTnRoutineParam(ByRef ps As ParseState, ByVal routine As Integer, ByVal pos As Integer) As Integer
++Private Function SemTnRoutineParam(ByRef ps As ParseState, ByVal routine As Integer, ByVal argPos As Integer) As Integer
+     Dim n As Integer = 0
+     Dim ch As Integer = ps.ast.nodes(routine).firstChild
+     Do While ch <> -1
+         If SemTnUp(ps.ast.nodes(ch).kind) = "PARAM_DECL" Then
+-            If n = pos Then Return ch
++            If n = argPos Then Return ch
+             n += 1
+         End If
+         ch = ps.ast.nodes(ch).nextSibling
+@@ -375,10 +375,10 @@ Private Function SemTnToPlain(ByRef ps As ParseState, ByVal node As Integer, ByR
+ End Function
+ 
+ ' Karisik tipte sonuc TipN'i
+-Private Function SemTnPromote(ByRef aTn As String, ByRef aBase As String, ByRef bTn As String, ByRef bBase As String) As String
+-    Dim ab As String = IIf(aTn <> "", UXBTipNBase(aTn), aBase)
+-    Dim bb As String = IIf(bTn <> "", UXBTipNBase(bTn), bBase)
+-    If aTn <> "" AndAlso bTn = aTn Then Return aTn
++Private Function SemTnPromote(ByRef tnA As String, ByRef baseA As String, ByRef tnB As String, ByRef baseB As String) As String
++    Dim ab As String = IIf(tnA <> "", UXBTipNBase(tnA), baseA)
++    Dim bb As String = IIf(tnB <> "", UXBTipNBase(tnB), baseB)
++    If tnA <> "" AndAlso tnB = tnA Then Return tnA
+     Dim wa As Integer = UXBTipNIntWidth(ab), wb As Integer = UXBTipNIntWidth(bb)
+     Dim sa As Integer = UXBTipNIntSigned(ab), sb As Integer = UXBTipNIntSigned(bb)
+     If sa = sb Then Return UXBTipNMake(IIf(wa >= wb, wa, wb), sa)
+@@ -472,15 +472,15 @@ End Function
+ 
+ ' kullanici rutinine argumanlar: TipN parametreye donusum, TipN argumani TipN olmayan parametreye kurala gore
+ Private Function SemTnRewriteRoutineArgs(ByRef ps As ParseState, ByVal callNode As Integer, ByVal routine As Integer, ByRef errText As String) As Integer
+-    Dim pos As Integer = 0
++    Dim argPos As Integer = 0
+     Dim arg As Integer = ps.ast.nodes(callNode).firstChild
+     Do While arg <> -1
+         Dim nextArg As Integer = ps.ast.nodes(arg).nextSibling
+-        Dim prm As Integer = SemTnRoutineParam(ps, routine, pos)
++        Dim prm As Integer = SemTnRoutineParam(ps, routine, argPos)
+         If prm >= 0 Then
+             Dim typeRef As Integer = SemFhDeclTypeRef(ps, prm)
+             Dim pt As String = SemTnOfTypeNode(ps, typeRef)
+-            Dim ctx As String = ps.ast.nodes(routine).value & " argumani " & LTrim(Str(pos + 1))
++            Dim ctx As String = ps.ast.nodes(routine).value & " argumani " & LTrim(Str(argPos + 1))
+             Dim isArrayParam As Integer = SemTnDeclIsArray(ps, prm)
+             If pt <> "" AndAlso isArrayParam = 0 Then
+                 If SemTnUp(ps.ast.nodes(prm).op) = "BYREF" Then
+@@ -497,7 +497,7 @@ Private Function SemTnRewriteRoutineArgs(ByRef ps As ParseState, ByVal callNode
+                 If SemTnToPlain(ps, arg, canon, ctx, errText) = 0 Then Return 0
+             End If
+         End If
+-        pos += 1
++        argPos += 1
+         arg = nextArg
+     Loop
+     Return 1
+@@ -673,14 +673,14 @@ Private Function SemTnAccepted(ByRef ps As ParseState, ByVal node As Integer, By
+         If Left(SemTnUp(pn), 8) = "_UXB_TN_" Then Return 1
+         Dim routine As Integer = SemTnFindRoutine(ps, pn)
+         If routine < 0 Then Return 0
+-        Dim pos As Integer = 0
++        Dim argPos As Integer = 0
+         Dim ch As Integer = ps.ast.nodes(parent).firstChild
+         Do While ch <> -1 AndAlso ch <> node
+-            pos += 1
++            argPos += 1
+             ch = ps.ast.nodes(ch).nextSibling
+         Loop
+         If ch <> node Then Return 0
+-        Dim prm As Integer = SemTnRoutineParam(ps, routine, pos)
++        Dim prm As Integer = SemTnRoutineParam(ps, routine, argPos)
+         If prm < 0 Then Return 0
+         Return IIf(SemTnOfTypeNode(ps, SemFhDeclTypeRef(ps, prm)) = t, 1, 0)
+     Case "ASSIGN_STMT"

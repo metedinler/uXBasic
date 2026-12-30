@@ -1,0 +1,497 @@
+--- a/src/semantic/semantic_pass_tail.fbs
++++ b/src/semantic/semantic_pass_tail.fbs
+@@ -256,212 +256,291 @@
+     Return 1
+ End Function
+ 
+-Private Function SemTryEvalConstNumber(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef valueOut As Double, ByRef isIntOut As Integer) As Integer
+-    If nodeIdx < 0 Or nodeIdx >= ps.ast.count Then Return 0
++' S-078 kalan madde (Claude, 17 Kasim 2026): constant folding keeps the static type and the exact value of
++' the expression it replaces. Integers fold as exact 64-bit values (never through a Double, which
++' rounded 9007199254740993 + 0 to ...992 in every engine); a comparison folds to a BOOLEAN literal
++' (it used to become the I32 literal -1, so `b = 2 > 1` failed the BOOLEAN assignment gate while
++' `b = x > 1` passed); an F64 result keeps a float literal (`1.5 * 2` used to become the I32 literal 3,
++' so `i = 1.5 * 2` passed where `i = 3.0` is rejected). When an exact, type-preserving fold is not
++' possible the expression is left untouched for the ordinary type gate and the engines.
++Const SEM_CK_INT = 1
++Const SEM_CK_FLOAT = 2
++Const SEM_CK_BOOL = 3
++Const SEM_CK_IMIN As LongInt = -9223372036854775807LL - 1LL
++Const SEM_CK_IMAX As LongInt = 9223372036854775807LL
++
++Type SemConstValue
++    kind As Integer
++    iv As LongInt
++    fv As Double
++End Type
++
++Private Function SemConstParseInt(ByRef textIn As String, ByRef valueOut As LongInt) As Integer
++    Dim t As String = UCase(Trim(textIn))
++    Dim negative As Integer = 0
++    If Left(t, 1) = "-" Then
++        negative = 1
++        t = Mid(t, 2)
++    ElseIf Left(t, 1) = "+" Then
++        t = Mid(t, 2)
++    End If
++    Dim radix As ULongInt = 10
++    Select Case Left(t, 2)
++    Case "&H", "0X": radix = 16: t = Mid(t, 3)
++    Case "&O", "0O": radix = 8: t = Mid(t, 3)
++    Case "&B", "%B", "0B": radix = 2: t = Mid(t, 3)
++    End Select
++    Dim limit As ULongInt = IIf(negative <> 0, &h8000000000000000ULL, &h7FFFFFFFFFFFFFFFULL)
++    Dim magnitude As ULongInt = 0
++    Dim digits As Integer = 0
++    For p As Integer = 1 To Len(t)
++        Dim c As Integer = Asc(t, p)
++        If c = 95 Then Continue For
++        Dim d As Integer
++        Select Case c
++        Case 48 To 57: d = c - 48
++        Case 65 To 70: d = c - 55
++        Case Else: Return 0
++        End Select
++        If CULngInt(d) >= radix Then Return 0
++        If magnitude > (limit - CULngInt(d)) \ radix Then Return 0
++        magnitude = magnitude * radix + CULngInt(d)
++        digits += 1
++    Next p
++    If digits = 0 Then Return 0
++    If negative = 0 Then
++        valueOut = CLngInt(magnitude)
++    ElseIf magnitude = &h8000000000000000ULL Then
++        valueOut = SEM_CK_IMIN
++    Else
++        valueOut = -CLngInt(magnitude)
++    End If
++    Return 1
++End Function
+ 
+-    Dim n As ASTNode
+-    n = ps.ast.nodes(nodeIdx)
+-    Dim k As String
+-    k = UCase(n.kind)
++Private Function SemConstIsFinite(ByVal v As Double) As Integer
++    Return IIf(v = v AndAlso v <= 1.7976931348623157e308 AndAlso v >= -1.7976931348623157e308, 1, 0)
++End Function
++
++Private Function SemConstToDouble(ByRef v As SemConstValue) As Double
++    If v.kind = SEM_CK_INT Then Return CDbl(v.iv)
++    Return v.fv
++End Function
++
++Private Function SemConstTruth(ByRef v As SemConstValue) As Integer
++    If v.kind = SEM_CK_FLOAT Then Return IIf(v.fv <> 0, 1, 0)
++    Return IIf(v.iv <> 0, 1, 0)
++End Function
++
++Private Sub SemConstSetBool(ByRef r As SemConstValue, ByVal truth As Integer)
++    r.kind = SEM_CK_BOOL
++    r.iv = IIf(truth <> 0, -1LL, 0LL)
++    r.fv = 0
++End Sub
++
++Private Function SemConstSetFloat(ByRef r As SemConstValue, ByVal v As Double) As Integer
++    If SemConstIsFinite(v) = 0 Then Return 0
++    r.kind = SEM_CK_FLOAT
++    r.fv = v
++    r.iv = 0
++    Return 1
++End Function
++
++Private Sub SemConstSetInt(ByRef r As SemConstValue, ByVal v As LongInt)
++    r.kind = SEM_CK_INT
++    r.iv = v
++    r.fv = 0
++End Sub
++
++' Exact LongInt + - * ; 0 on overflow (the expression then stays unfolded).
++Private Function SemConstIntArith(ByVal opText As String, ByVal a As LongInt, ByVal b As LongInt, ByRef r As LongInt) As Integer
++    Select Case opText
++    Case "+"
++        If (b > 0 AndAlso a > SEM_CK_IMAX - b) OrElse (b < 0 AndAlso a < SEM_CK_IMIN - b) Then Return 0
++        r = a + b
++    Case "-"
++        If (b < 0 AndAlso a > SEM_CK_IMAX + b) OrElse (b > 0 AndAlso a < SEM_CK_IMIN + b) Then Return 0
++        r = a - b
++    Case "*"
++        If a = 0 OrElse b = 0 Then r = 0: Return 1
++        If (a = -1 AndAlso b = SEM_CK_IMIN) OrElse (b = -1 AndAlso a = SEM_CK_IMIN) Then Return 0
++        r = a * b
++        If r \ b <> a Then Return 0
++    Case Else
++        Return 0
++    End Select
++    Return 1
++End Function
++
++Private Function SemConstEval(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef r As SemConstValue) As Integer
++    If nodeIdx < 0 Or nodeIdx >= ps.ast.count Then Return 0
++    Dim k As String = UCase(ps.ast.nodes(nodeIdx).kind)
++    Dim t As String = Trim(ps.ast.nodes(nodeIdx).value)
+ 
+     If k = "NUMBER" Then
+-        Dim t As String
+-        t = Trim(n.value)
+         If t = "" Then Return 0
+-
+-        valueOut = Val(t)
+-        ' Default numeric literal kind: treat as floating point (F64) by default.
+-        ' This makes plain literals (e.g. 123) be considered floats unless context forces integer.
+-        isIntOut = 0
++        If UXBNumberLiteralIsFloat(t) <> 0 Then
++            If InStr(t, "_") > 0 Then Return 0
++            Return SemConstSetFloat(r, Val(t))
++        End If
++        Dim iv As LongInt
++        If SemConstParseInt(t, iv) = 0 Then Return 0
++        SemConstSetInt r, iv
+         Return 1
+     End If
+ 
+-    If k = "UNARY" Then
+-        Dim rv As Double
+-        Dim ri As Integer
+-        Dim unaryNode As Integer
+-        unaryNode = n.left
+-        If unaryNode = -1 Then unaryNode = n.right
+-        If SemTryEvalConstNumber(ps, unaryNode, rv, ri) = 0 Then Return 0
+-
+-        Dim opText As String
+-        opText = UCase(Trim(n.op))
+-        Select Case opText
+-        Case "+"
+-            valueOut = rv
+-            isIntOut = ri
+-            Return 1
+-        Case "-"
+-            valueOut = -rv
+-            isIntOut = ri
+-            Return 1
+-        Case "LNOT", "!"
+-            valueOut = IIf(rv = 0, -1, 0)
+-            isIntOut = 1
+-            Return 1
+-        Case "NOT", "BNOT", "~"
+-            valueOut = Not CLngInt(rv)
+-            isIntOut = 1
+-            Return 1
++    If k = "BOOLEAN" Then
++        Select Case UCase(t)
++        Case "TRUE": SemConstSetBool r, 1: Return 1
++        Case "FALSE": SemConstSetBool r, 0: Return 1
+         End Select
+-
+         Return 0
+     End If
+ 
+-    If k = "BINARY" Then
+-        Dim lv As Double
+-        Dim li As Integer
+-        Dim rv As Double
+-        Dim ri As Integer
+-        If SemTryEvalConstNumber(ps, n.left, lv, li) = 0 Then Return 0
+-        If SemTryEvalConstNumber(ps, n.right, rv, ri) = 0 Then Return 0
+-
+-        Dim opText As String
+-        opText = UCase(Trim(n.op))
++    Dim opText As String = UCase(Trim(ps.ast.nodes(nodeIdx).op))
+ 
++    If k = "UNARY" Then
++        Dim ua As SemConstValue
++        Dim child As Integer = ps.ast.nodes(nodeIdx).left
++        If child = -1 Then child = ps.ast.nodes(nodeIdx).right
++        If SemConstEval(ps, child, ua) = 0 Then Return 0
+         Select Case opText
+         Case "+"
+-            valueOut = lv + rv
+-            isIntOut = li And ri
+-            Return 1
++            If ua.kind = SEM_CK_BOOL Then Return 0
++            r = ua: Return 1
+         Case "-"
+-            valueOut = lv - rv
+-            isIntOut = li And ri
+-            Return 1
+-        Case "*"
+-            valueOut = lv * rv
+-            isIntOut = li And ri
+-            Return 1
+-        Case "/"
+-            If rv = 0 Then Return 0
+-            valueOut = lv / rv
+-            isIntOut = 0
+-            Return 1
+-        Case "**", "POW"
+-            valueOut = lv ^ rv
+-            isIntOut = 0
+-            Return 1
+-        Case "\", "%", "MOD"
+-            ' S-078: integer folding is 64-bit (CLng is 32-bit: `3000000000 \ 7`
+-            ' overflowed before it was ever divided). A divisor that truncates to 0
+-            ' or -1 is left to the runtime instead of risking a host trap here.
+-            If rv = 0 Then Return 0
+-            If CLngInt(rv) = 0 Or CLngInt(rv) = -1 Then Return 0
+-            If opText = "\" Then
+-                valueOut = CLngInt(lv) \ CLngInt(rv)
+-            Else
+-                valueOut = CLngInt(lv) Mod CLngInt(rv)
+-            End If
+-            isIntOut = 1
+-            Return 1
+-        Case "&"
+-            valueOut = CLngInt(lv) And CLngInt(rv)
+-            isIntOut = 1
+-            Return 1
+-        Case "|"
+-            valueOut = CLngInt(lv) Or CLngInt(rv)
+-            isIntOut = 1
+-            Return 1
+-        Case "AND"
+-            valueOut = CLngInt(lv) And CLngInt(rv)
+-            isIntOut = 1
+-            Return 1
+-        Case "OR"
+-            valueOut = CLngInt(lv) Or CLngInt(rv)
+-            isIntOut = 1
+-            Return 1
+-        Case "&&", "ANDALSO"
+-            valueOut = IIf((CLngInt(lv) <> 0) And (CLngInt(rv) <> 0), -1, 0)
+-            isIntOut = 1
+-            Return 1
+-        Case "||", "ORELSE"
+-            valueOut = IIf((CLngInt(lv) <> 0) Or (CLngInt(rv) <> 0), -1, 0)
+-            isIntOut = 1
+-            Return 1
+-        Case "XOR"
+-            valueOut = CLngInt(lv) Xor CLngInt(rv)
+-            isIntOut = 1
+-            Return 1
+-        Case "NAND", "NOR", "XNOR", "IMP", "CIMP", "NIMP", "NCIMP", "IDA", "IDB", "NOTA", "NOTB"
+-            Dim aMask As LongInt
+-            Dim bMask As LongInt
+-            aMask = CLngInt(lv)
+-            bMask = CLngInt(rv)
+-            Select Case opText
+-            Case "NAND": valueOut = Not (aMask And bMask)
+-            Case "NOR": valueOut = Not (aMask Or bMask)
+-            Case "XNOR": valueOut = Not (aMask Xor bMask)
+-            Case "IMP": valueOut = (Not aMask) Or bMask
+-            Case "CIMP": valueOut = aMask Or (Not bMask)
+-            Case "NIMP": valueOut = aMask And (Not bMask)
+-            Case "NCIMP": valueOut = (Not aMask) And bMask
+-            Case "IDA": valueOut = aMask
+-            Case "IDB": valueOut = bMask
+-            Case "NOTA": valueOut = Not aMask
+-            Case "NOTB": valueOut = Not bMask
+-            End Select
+-            isIntOut = 1
+-            Return 1
+-        Case "^"
+-            valueOut = CLngInt(lv) Xor CLngInt(rv)
+-            isIntOut = 1
+-            Return 1
+-        Case "<<", "SHL"
+-            ' S-078: 64-bit shift with the same count mask (63) as every engine.
+-            valueOut = CLngInt(lv) Shl CInt(CLngInt(rv) And 63)
+-            isIntOut = 1
+-            Return 1
+-        Case ">>", "SHR"
+-            valueOut = CLngInt(lv) Shr CInt(CLngInt(rv) And 63)
+-            isIntOut = 1
+-            Return 1
+-        Case "="
+-            valueOut = IIf(lv = rv, -1, 0)
+-            isIntOut = 1
+-            Return 1
+-        Case "=="
+-            valueOut = IIf(lv = rv, -1, 0)
+-            isIntOut = 1
+-            Return 1
+-        Case "<>"
+-            valueOut = IIf(lv <> rv, -1, 0)
+-            isIntOut = 1
+-            Return 1
+-        Case "!="
+-            valueOut = IIf(lv <> rv, -1, 0)
+-            isIntOut = 1
+-            Return 1
+-        Case "<"
+-            valueOut = IIf(lv < rv, -1, 0)
+-            isIntOut = 1
+-            Return 1
+-        Case ">"
+-            valueOut = IIf(lv > rv, -1, 0)
+-            isIntOut = 1
+-            Return 1
+-        Case "<="
+-            valueOut = IIf(lv <= rv, -1, 0)
+-            isIntOut = 1
+-            Return 1
+-        Case ">="
+-            valueOut = IIf(lv >= rv, -1, 0)
+-            isIntOut = 1
+-            Return 1
++            If ua.kind = SEM_CK_FLOAT Then Return SemConstSetFloat(r, -ua.fv)
++            If ua.kind <> SEM_CK_INT OrElse ua.iv = SEM_CK_IMIN Then Return 0
++            SemConstSetInt r, -ua.iv: Return 1
++        Case "LNOT", "!"
++            SemConstSetBool r, IIf(SemConstTruth(ua) = 0, 1, 0): Return 1
++        Case "NOT"
++            If ua.kind = SEM_CK_BOOL Then SemConstSetBool r, IIf(ua.iv = 0, 1, 0): Return 1
++            If ua.kind <> SEM_CK_INT Then Return 0
++            SemConstSetInt r, Not ua.iv: Return 1
++        Case "BNOT", "~"
++            If ua.kind <> SEM_CK_INT Then Return 0
++            SemConstSetInt r, Not ua.iv: Return 1
+         End Select
+-
+         Return 0
+     End If
+ 
++    If k <> "BINARY" Then Return 0
++    Dim l As SemConstValue, rv As SemConstValue
++    If SemConstEval(ps, ps.ast.nodes(nodeIdx).left, l) = 0 Then Return 0
++    If SemConstEval(ps, ps.ast.nodes(nodeIdx).right, rv) = 0 Then Return 0
++    Dim bothInt As Integer = IIf(l.kind = SEM_CK_INT AndAlso rv.kind = SEM_CK_INT, 1, 0)
++    Dim bothBool As Integer = IIf(l.kind = SEM_CK_BOOL AndAlso rv.kind = SEM_CK_BOOL, 1, 0)
++    Dim numeric As Integer = IIf(l.kind <> SEM_CK_BOOL AndAlso rv.kind <> SEM_CK_BOOL, 1, 0)
++
++    Select Case opText
++    Case "+", "-", "*"
++        If numeric = 0 Then Return 0
++        If bothInt <> 0 Then
++            Dim ir As LongInt
++            If SemConstIntArith(opText, l.iv, rv.iv, ir) = 0 Then Return 0
++            SemConstSetInt r, ir: Return 1
++        End If
++        Dim ax As Double = SemConstToDouble(l), ay As Double = SemConstToDouble(rv)
++        Select Case opText
++        Case "+": Return SemConstSetFloat(r, ax + ay)
++        Case "-": Return SemConstSetFloat(r, ax - ay)
++        Case Else: Return SemConstSetFloat(r, ax * ay)
++        End Select
++    Case "/"
++        If numeric = 0 OrElse SemConstToDouble(rv) = 0 Then Return 0
++        Return SemConstSetFloat(r, SemConstToDouble(l) / SemConstToDouble(rv))
++    Case "**", "POW"
++        ' I32 ** I32 is typed I32 by the type rules; its runtime meaning for a negative
++        ' exponent is not a compile-time decision, so only the float form folds.
++        If numeric = 0 OrElse bothInt <> 0 Then Return 0
++        Return SemConstSetFloat(r, SemConstToDouble(l) ^ SemConstToDouble(rv))
++    Case "\", "%", "MOD"
++        If bothInt = 0 OrElse rv.iv = 0 Then Return 0
++        If l.iv = SEM_CK_IMIN AndAlso rv.iv = -1 Then Return 0
++        If opText = "\" Then SemConstSetInt r, l.iv \ rv.iv Else SemConstSetInt r, l.iv Mod rv.iv
++        Return 1
++    Case "<<", "SHL", ">>", "SHR"
++        If bothInt = 0 Then Return 0
++        If opText = "<<" Or opText = "SHL" Then
++            SemConstSetInt r, l.iv Shl CInt(rv.iv And 63)
++        Else
++            SemConstSetInt r, l.iv Shr CInt(rv.iv And 63)
++        End If
++        Return 1
++    Case "AND", "OR", "XOR", "^", "&", "|", "NAND", "NOR", "XNOR", "IMP", "CIMP", "NIMP", "NCIMP", "IDA", "IDB", "NOTA", "NOTB"
++        If bothInt = 0 AndAlso bothBool = 0 Then Return 0
++        Dim ba As LongInt = l.iv, bb As LongInt = rv.iv, bm As LongInt
++        Select Case opText
++        Case "AND", "&": bm = ba And bb
++        Case "OR", "|": bm = ba Or bb
++        Case "XOR", "^": bm = ba Xor bb
++        Case "NAND": bm = Not (ba And bb)
++        Case "NOR": bm = Not (ba Or bb)
++        Case "XNOR": bm = Not (ba Xor bb)
++        Case "IMP": bm = (Not ba) Or bb
++        Case "CIMP": bm = ba Or (Not bb)
++        Case "NIMP": bm = ba And (Not bb)
++        Case "NCIMP": bm = (Not ba) And bb
++        Case "IDA": bm = ba
++        Case "IDB": bm = bb
++        Case "NOTA": bm = Not ba
++        Case Else: bm = Not bb
++        End Select
++        If bothBool <> 0 Then SemConstSetBool r, IIf(bm <> 0, 1, 0) Else SemConstSetInt r, bm
++        Return 1
++    Case "&&", "ANDALSO"
++        SemConstSetBool r, IIf(SemConstTruth(l) <> 0 AndAlso SemConstTruth(rv) <> 0, 1, 0): Return 1
++    Case "||", "ORELSE"
++        SemConstSetBool r, IIf(SemConstTruth(l) <> 0 OrElse SemConstTruth(rv) <> 0, 1, 0): Return 1
++    Case "=", "==", "<>", "!=", "<", "<=", ">", ">="
++        Dim cmpv As Integer
++        If bothBool <> 0 Then
++            If opText <> "=" AndAlso opText <> "==" AndAlso opText <> "<>" AndAlso opText <> "!=" Then Return 0
++            cmpv = IIf(l.iv = rv.iv, 0, 1)
++        ElseIf numeric = 0 Then
++            Return 0
++        ElseIf bothInt <> 0 Then
++            cmpv = IIf(l.iv < rv.iv, -1, IIf(l.iv > rv.iv, 1, 0))
++        Else
++            Dim cx As Double = SemConstToDouble(l), cy As Double = SemConstToDouble(rv)
++            cmpv = IIf(cx < cy, -1, IIf(cx > cy, 1, 0))
++        End If
++        Dim truth As Integer
++        Select Case opText
++        Case "=", "==": truth = IIf(cmpv = 0, 1, 0)
++        Case "<>", "!=": truth = IIf(cmpv <> 0, 1, 0)
++        Case "<": truth = IIf(cmpv < 0, 1, 0)
++        Case "<=": truth = IIf(cmpv <= 0, 1, 0)
++        Case ">": truth = IIf(cmpv > 0, 1, 0)
++        Case Else: truth = IIf(cmpv >= 0, 1, 0)
++        End Select
++        SemConstSetBool r, truth
++        Return 1
++    End Select
+     Return 0
+ End Function
+ 
+-Private Function SemConstNumberToText(ByVal valueIn As Double, ByVal asInt As Integer) As String
+-    If asInt <> 0 Then
+-        Return LTrim(Str(CLngInt(valueIn)))
+-    End If
+-    ' S-142b: lossless text (Str() keeps 16 digits, so `0.1 + 0.2` folded to the literal 0.3).
+-    Return UXBFloatToExactText(valueIn)
+-End Function
++Private Sub SemConstWriteNode(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef r As SemConstValue)
++    Select Case r.kind
++    Case SEM_CK_BOOL
++        ps.ast.nodes(nodeIdx).kind = "BOOLEAN"
++        ps.ast.nodes(nodeIdx).value = IIf(r.iv <> 0, "TRUE", "FALSE")
++    Case SEM_CK_INT
++        ps.ast.nodes(nodeIdx).kind = "NUMBER"
++        ps.ast.nodes(nodeIdx).value = LTrim(Str(r.iv))
++    Case Else
++        Dim ft As String = UXBFloatToExactText(r.fv)
++        ' Keep the F64 static type: an integral double must still read back as a float literal.
++        If UXBNumberLiteralIsFloat(ft) = 0 Then ft &= ".0"
++        ps.ast.nodes(nodeIdx).kind = "NUMBER"
++        ps.ast.nodes(nodeIdx).value = ft
++    End Select
++    ps.ast.nodes(nodeIdx).op = ""
++    ps.ast.nodes(nodeIdx).left = -1
++    ps.ast.nodes(nodeIdx).right = -1
++    ps.ast.nodes(nodeIdx).firstChild = -1
++End Sub
+ 
+ Private Sub SemFoldConstantsNode(ByRef ps As ParseState, ByVal nodeIdx As Integer)
+     If nodeIdx < 0 Or nodeIdx >= ps.ast.count Then Exit Sub
+@@ -511,16 +590,8 @@
+         End If
+     End If
+     If k = "BINARY" Or k = "UNARY" Then
+-        Dim foldedValue As Double
+-        Dim foldedInt As Integer
+-        If SemTryEvalConstNumber(ps, nodeIdx, foldedValue, foldedInt) <> 0 Then
+-            ps.ast.nodes(nodeIdx).kind = "NUMBER"
+-            ps.ast.nodes(nodeIdx).value = SemConstNumberToText(foldedValue, foldedInt)
+-            ps.ast.nodes(nodeIdx).op = ""
+-            ps.ast.nodes(nodeIdx).left = -1
+-            ps.ast.nodes(nodeIdx).right = -1
+-            ps.ast.nodes(nodeIdx).firstChild = -1
+-        End If
++        Dim folded As SemConstValue
++        If SemConstEval(ps, nodeIdx, folded) <> 0 Then SemConstWriteNode ps, nodeIdx, folded
+     End If
+ End Sub
+ 

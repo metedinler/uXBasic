@@ -1320,13 +1320,25 @@ Private Function MIRLowerTopLevelStmtErrorFlow(ByRef ps As ParseState, ByVal stm
 End Function
 
 
+' S-234: a value stored into a numeric class field is first converted to the FIELD's type. native x64
+' wrote the raw integer bits of `d.en = 3` / `d.en = n` into an F64 field (1.48e-323); MIR/JS/WASM
+' converted by value. The CAST is the same one RETURN and the conditional operator already use.
+Private Function MIRClassFieldStoreValue(ByRef valueName As String, ByRef fieldTypeRaw As String, ByRef module As MIRModule, ByVal fnIdx As Integer, ByVal blkIdx As Integer, ByRef tempSeed As Integer) As String
+    Dim ft As String = UCase(Trim(fieldTypeRaw))
+    If ft = "" OrElse UXBStep3TypeIsNumeric(ft) = 0 Then Return valueName
+    Dim castName As String = MIRNextTemp(tempSeed)
+    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CAST, castName, 1, valueName
+    MIRSetLastInstructionMetadata module, fnIdx, blkIdx, ft
+    Return castName
+End Function
+
 ' S-130: store `valueName` into a per-object CLASS field (`c.n`, `THIS.n`) as MIR_FIELD_STORE.
 ' Returns 1 = stored, 0 = error (errText set), -1 = the target is not a per-object class field (a TYPE
 ' field or a STATIC member): the caller stores through the flat pseudo-variable path as before.
 ' Plain `=`, compound assignment (`+=`, ...) and `++/--` all end here; the compound and ++/-- paths used to
 ' write the flat pseudo-variable `C.N` unconditionally, so on canonical-MIR and native x64 the write of
 ' `c.n += 5` / `c.n++` vanished (the field kept its old value).
-Private Function MIRTryEmitClassFieldStore(ByRef ps As ParseState, ByVal lhsNode As Integer, ByRef assignTarget As String, ByRef valueName As String, ByRef module As MIRModule, ByVal fnIdx As Integer, ByVal blkIdx As Integer, ByRef errText As String) As Integer
+Private Function MIRTryEmitClassFieldStore(ByRef ps As ParseState, ByVal lhsNode As Integer, ByRef assignTarget As String, ByRef valueName As String, ByRef module As MIRModule, ByVal fnIdx As Integer, ByVal blkIdx As Integer, ByRef tempSeed As Integer, ByRef errText As String) As Integer
     Dim fieldDot As Integer
     fieldDot = InStr(assignTarget, ".")
     If fieldDot <= 1 Then Return -1
@@ -1339,6 +1351,16 @@ Private Function MIRTryEmitClassFieldStore(ByRef ps As ParseState, ByVal lhsNode
     Dim fieldFinalNode As Integer
     Dim fieldOwnerType As String
     If MIRResolveFieldRootType(ps, lhsNode, fieldRoot, fieldRootType) = 0 Then Return -1
+    ' S-235 / S-230: `a.m.guc = v` -- m is a CLASS reference: load the object, store into ITS field.
+    Dim crefObj As String, crefType As String, crefOff As Integer, crefBlk As Integer = blkIdx
+    Dim crefRv As Integer = MIRLowerClassRefFieldBase(ps, lhsNode, fieldRootType, fieldMember, module, fnIdx, crefBlk, tempSeed, crefObj, crefType, crefOff, errText)
+    If crefRv < 0 Then Return 0
+    If crefRv > 0 Then
+        Dim crefValue As String = MIRClassFieldStoreValue(valueName, crefType, module, fnIdx, blkIdx, tempSeed)
+        MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_FIELD_STORE, "", 4, crefObj, UCase(Trim(ps.ast.nodes(lhsNode).value)), crefValue, LTrim(Str(crefOff))
+        If crefType <> "" Then MIRSetLastInstructionMetadata module, fnIdx, blkIdx, crefType
+        Return 1
+    End If
     ' nesnenin kayit alaninin alt alani da nesne deposuna yazilir (MIRClassRecordSubpath)
     If MIRResolveFieldPathTypeOwner(ps, fieldRootType, fieldMember, fieldFinalType, fieldFinalNode, fieldOwnerType) = 0 Then
         If MIRClassRecordSubpath(ps, fieldRootType, fieldMember, fieldFinalType, fieldFinalNode) = 0 Then Return -1
@@ -1352,7 +1374,8 @@ Private Function MIRTryEmitClassFieldStore(ByRef ps As ParseState, ByVal lhsNode
         errText = "mir: class field offset resolve failed " & fieldOffsetErr
         Return 0
     End If
-    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_FIELD_STORE, "", 4, fieldRoot, fieldMember, valueName, LTrim(Str(fieldOffset))
+    Dim storeValue As String = MIRClassFieldStoreValue(valueName, fieldFinalType, module, fnIdx, blkIdx, tempSeed)
+    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_FIELD_STORE, "", 4, fieldRoot, fieldMember, storeValue, LTrim(Str(fieldOffset))
     ' the field's declared type rides along as the store's type metadata: native x64 must write exactly the
     ' field's width (an 8-byte store into an I32 field overwrote the NEXT field)
     If UCase(Trim(fieldFinalType)) <> "" Then MIRSetLastInstructionMetadata module, fnIdx, blkIdx, UCase(Trim(fieldFinalType))
@@ -1696,7 +1719,7 @@ Private Function MIRLowerTopLevelStmtAssignIncDec(ByRef ps As ParseState, ByVal 
             indexedAssign = 1
             End If
         Else
-            errText = "mir: assign lhs must be ident, field, or indexed array": Return 0
+            errText = IIf(gMIRInlineFlatErr <> "", gMIRInlineFlatErr, "mir: assign lhs must be ident, field, or indexed array"): Return 0
         End If
 
         If lhsKind = "FIELD_EXPR" Then
@@ -1728,7 +1751,7 @@ Private Function MIRLowerTopLevelStmtAssignIncDec(ByRef ps As ParseState, ByVal 
                 If UCase(Trim(indexedElemType2)) <> "" Then MIRSetLastInstructionMetadata module, fnIdx, blkIdx, indexedElemType2
             ElseIf lhsKind = "FIELD_EXPR" Then
                 Dim classStoreEq As Integer
-                classStoreEq = MIRTryEmitClassFieldStore(ps, st.left, assignTarget, rhsName, module, fnIdx, blkIdx, errText)
+                classStoreEq = MIRTryEmitClassFieldStore(ps, st.left, assignTarget, rhsName, module, fnIdx, blkIdx, tempSeed, errText)
                 If classStoreEq = 0 Then Return 0
                 If classStoreEq < 0 Then
                     MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_STORE_VAR, assignTarget, 1, rhsName
@@ -1864,7 +1887,7 @@ Private Function MIRLowerTopLevelStmtAssignIncDec(ByRef ps As ParseState, ByVal 
             ElseIf lhsKind = "FIELD_EXPR" Then
                 ' S-130: a per-object class field is written with MIR_FIELD_STORE like plain `=`
                 Dim classStoreCompound As Integer
-                classStoreCompound = MIRTryEmitClassFieldStore(ps, st.left, assignTarget, compoundTmp, module, fnIdx, blkIdx, errText)
+                classStoreCompound = MIRTryEmitClassFieldStore(ps, st.left, assignTarget, compoundTmp, module, fnIdx, blkIdx, tempSeed, errText)
                 If classStoreCompound = 0 Then Return 0
                 If classStoreCompound < 0 Then MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_STORE_VAR, assignTarget, 1, compoundTmp
             Else

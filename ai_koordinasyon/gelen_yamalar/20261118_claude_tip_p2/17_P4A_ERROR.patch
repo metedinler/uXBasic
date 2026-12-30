@@ -1,0 +1,628 @@
+diff --git a/src/codegen/x64/stmt_emitters/x64_codegen_stmt_try.fbs b/src/codegen/x64/stmt_emitters/x64_codegen_stmt_try.fbs
+index 14bc27e..44fdaa8 100644
+--- a/src/codegen/x64/stmt_emitters/x64_codegen_stmt_try.fbs
++++ b/src/codegen/x64/stmt_emitters/x64_codegen_stmt_try.fbs
+@@ -355,6 +355,19 @@ End Function
+ Private Function X64EmitThrowStmt(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef cg As X64CodegenContext, ByRef errText As String) As Integer
+     Dim valueNode As Integer
+     valueNode = X64ChildAt(ps, nodeIdx, 0)
++    If valueNode = -1 AndAlso UCase(Trim(ps.ast.nodes(nodeIdx).value)) = "RETHROW" Then
++        ' TIP-P4 yeniden firlatma: __uxb_exc_* CATCH girisinden beri yakalanan istisnayi tutar.
++        If gX64TryDepth = 0 And gX64CurrentRoutineNode >= 0 AndAlso X64TaskUsesV2(ps) <> 0 Then
++            X64EmitText cg, "    mov ecx, 1"
++            X64EmitCall0 cg, "__uxb_rt_exc_set_active"
++            X64EmitText cg, "    jmp " & cg.currentEpilogLabel
++            Return 1
++        End If
++        X64EmitComment cg, "RETHROW"
++        X64EmitText cg, "    mov dword [rel __uxb_exc_active], 1"
++        X64EmitExceptionPropagate cg
++        Return 1
++    End If
+     If valueNode = -1 Then
+         errText = "x64-codegen: THROW expression missing"
+         Return 0
+diff --git a/src/common/uxb_error_codes.fbs b/src/common/uxb_error_codes.fbs
+new file mode 100644
+index 0000000..5b15b9b
+--- /dev/null
++++ b/src/common/uxb_error_codes.fbs
+@@ -0,0 +1,40 @@
++#ifndef UXB_ERROR_CODES_FBS
++#define UXB_ERROR_CODES_FBS
++
++' ===========================================================================
++' TIP-P4: uXBasic calisma zamani hata kodlarinin TEK tablosu (61xx ailesi).
++' Tasarim: doc/tasarim/UXB_TIP_P2_P6_TASARIM_VE_UYGULAMA_PLANI_20261118.md, bolum 4.
++'
++' Kodlar THROW yukudur: uretilmis uXBasic yardimcilari (VALT, TipN) "THROW <kod>" yazar,
++' boylece alti motor ayni yakalanabilir yolu kullanir. CATCH e AS ERROR(lo TO hi) bu
++' kodlara gore secer (semantic_error_object.fbs).
++' ===========================================================================
++
++Const UXB_ERR_PARSE_EMPTY As Integer = 6101    ' parse: bos metin
++Const UXB_ERR_PARSE_SYNTAX As Integer = 6102   ' parse: sozdizimi
++Const UXB_ERR_PARSE_RANGE As Integer = 6103    ' parse: hedef tip araligi disi
++Const UXB_ERR_CONV_NAN As Integer = 6104       ' NaN/INF -> NaN tasimayan tip
++Const UXB_ERR_INT_OVERFLOW As Integer = 6105   ' CHECK blogu tamsayi tasmasi
++Const UXB_ERR_CONV_RANGE As Integer = 6106     ' sonlu deger hedef tip araligi disi
++
++Const UXB_ERR_FIRST As Integer = 6101
++Const UXB_ERR_LAST As Integer = 6106
++
++' Kodun kanonik adi; tablo disi kod icin "".
++Private Function UXBErrorCodeName(ByVal code As LongInt) As String
++    Select Case code
++    Case UXB_ERR_PARSE_EMPTY: Return "PARSE_EMPTY"
++    Case UXB_ERR_PARSE_SYNTAX: Return "PARSE_SYNTAX"
++    Case UXB_ERR_PARSE_RANGE: Return "PARSE_RANGE"
++    Case UXB_ERR_CONV_NAN: Return "CONV_NAN"
++    Case UXB_ERR_INT_OVERFLOW: Return "INT_OVERFLOW"
++    Case UXB_ERR_CONV_RANGE: Return "CONV_RANGE"
++    End Select
++    Return ""
++End Function
++
++' Derleme hedefi motorun adi (ERROR.Engine). main_program_entry semantic oncesi yazar:
++' AST, MIR, x64, AST-x64, JS, WASM. Bos ise motor bilinmiyor (yalniz semantic/denetim kosusu).
++Dim Shared gUXBEngineName As String
++
++#endif
+diff --git a/src/common/uxb_parse_family.fbs b/src/common/uxb_parse_family.fbs
+index 33729e0..bf168fb 100644
+--- a/src/common/uxb_parse_family.fbs
++++ b/src/common/uxb_parse_family.fbs
+@@ -1,6 +1,8 @@
+ #ifndef UXB_PARSE_FAMILY_FBS
+ #define UXB_PARSE_FAMILY_FBS
+ 
++#include once "uxb_error_codes.fbs"   ' TIP-P4: 61xx tablosu
++
+ ' ===========================================================================
+ ' TIP-P2b (Claude, 2026-11-19): tipli parse ailesinin TEK tablosu. Parser, semantic, registry ve alti
+ ' motor ad/kind/tip eslemesini yalniz buradan okur; yeni bir tip (P3: I8N..U64N) burada bir satirdir.
+@@ -25,9 +27,9 @@ Const UXB_PARSE_FAMILY_KIND_COUNT = 18
+ Const UXB_PARSE_FAMILY_ENGINE_KIND_COUNT = 10
+ Const UXB_PARSE_FLAG_LAX = 1
+ Const UXB_PARSE_STATUS_OK = 0
+-Const UXB_PARSE_STATUS_EMPTY = 6101
+-Const UXB_PARSE_STATUS_SYNTAX = 6102
+-Const UXB_PARSE_STATUS_RANGE = 6103
++Const UXB_PARSE_STATUS_EMPTY = UXB_ERR_PARSE_EMPTY
++Const UXB_PARSE_STATUS_SYNTAX = UXB_ERR_PARSE_SYNTAX
++Const UXB_PARSE_STATUS_RANGE = UXB_ERR_PARSE_RANGE
+ 
+ ' kind 1..10 -> hedef tipin kanonik adi (bos = gecersiz kind)
+ Function UXBParseFamilyTypeName(ByVal kind As Long) As String
+diff --git a/src/common/uxb_parse_num.fbs b/src/common/uxb_parse_num.fbs
+index 1c4336d..1fb7280 100644
+--- a/src/common/uxb_parse_num.fbs
++++ b/src/common/uxb_parse_num.fbs
+@@ -1,6 +1,7 @@
+ #ifndef UXB_PARSE_NUM_FBS
+ #define UXB_PARSE_NUM_FBS
+ 
++#include once "uxb_error_codes.fbs"   ' TIP-P4: 61xx tablosu
+ #include once "uxb_val_text.fbs"    ' UXBValHexDigit; float_text.fbs: UXBCrtStrtod (ucrtbase, dogru yuvarlamali)
+ 
+ ' ===========================================================================
+@@ -16,9 +17,9 @@
+ ' ===========================================================================
+ 
+ Const UXB_PARSE_OK = 0
+-Const UXB_PARSE_EMPTY = 6101
+-Const UXB_PARSE_SYNTAX = 6102
+-Const UXB_PARSE_RANGE = 6103
++Const UXB_PARSE_EMPTY = UXB_ERR_PARSE_EMPTY
++Const UXB_PARSE_SYNTAX = UXB_ERR_PARSE_SYNTAX
++Const UXB_PARSE_RANGE = UXB_ERR_PARSE_RANGE
+ Const UXB_PARSE_LAX = 1
+ 
+ Private Function UXBParseIsWs(ByVal c As Long) As Long
+diff --git a/src/main_program_entry.fbs b/src/main_program_entry.fbs
+index 61fa4dd..4401ff3 100644
+--- a/src/main_program_entry.fbs
++++ b/src/main_program_entry.fbs
+@@ -65,8 +65,8 @@ UxbInit
+ 
+ Dim As String cliErrText
+ Dim As Integer cliInitOk
+-cliInitOk = UXBCliInitFromCommandLine(cliErrText)
+-gCliCompatInitAttempted = 1
++cliInitOk = UXBCliInitFromCommandLine(cliErrText)
++gCliCompatInitAttempted = 1
+ 
+ If UXBCliIsHelpRequested() <> 0 Then
+     UXBCliPrintHelp
+@@ -904,6 +904,17 @@ If parseOk = 0 Then
+     End 1
+ End If
+ 
++' TIP-P4: ERROR.Engine derleme zamani sabiti (semantic_error_object.fbs) -- test kosucusunun motor adlari
++If wasmBackendMode <> 0 Or watBackendMode <> 0 Then
++    gUXBEngineName = "WASM"
++ElseIf jsBackendMode <> 0 Then
++    gUXBEngineName = "JS"
++ElseIf x64EmitMode <> 0 Or codegenMode <> 0 Or x64BuildMode <> 0 Then
++    gUXBEngineName = IIf(UCase(codegenSourceMode) = "AST", "AST-x64", "x64")
++ElseIf execMemMode <> 0 Then
++    gUXBEngineName = IIf(UCase(interpreterBackend) = "MIR", "MIR", "AST")
++End If
++
+ runSemanticPass = IIf(semanticMode <> 0 Or execMemMode <> 0 Or interopMode <> 0 Or x64EmitMode <> 0 Or codegenMode <> 0 Or x64BuildMode <> 0 Or jsBackendMode <> 0, 1, 0)
+ 
+ If Trim(inventoryJsonOutPath) <> "" Then runSemanticPass = 1
+diff --git a/src/parser/parser/parser_stmt_flow.fbs b/src/parser/parser/parser_stmt_flow.fbs
+index 25fdcf5..6cbc785 100644
+--- a/src/parser/parser/parser_stmt_flow.fbs
++++ b/src/parser/parser/parser_stmt_flow.fbs
+@@ -696,6 +696,49 @@ Function ParseTryStmt(ByRef ps As ParseState, ByRef firstTok As Token) As Intege
+             AdvanceTok ps
+         End If
+ 
++        ' TIP-P4: CATCH [ad] AS ERROR [(kod | alt TO ust {, ...})]. typeName = "ERROR"; kod listesi
++        ' catch dugumunun left alaninda CATCH_FILTER olarak durur (govde cocuklarina karismaz).
++        ' semantic_error_object.fbs bunu motorlardan once tek CATCH + SELECT CASE __ERR_CODE'a indirger.
++        If IsKw(ps, "AS") Then
++            AdvanceTok ps
++            If UCase(CurToken(ps).lexeme) <> "ERROR" Then
++                ps.lastError = "CATCH AS: only ERROR is supported (CATCH e AS ERROR [(code | lo TO hi, ...)])"
++                Return -1
++            End If
++            AdvanceTok ps
++            ps.ast.nodes(catchNode).typeName = "ERROR"
++            If MatchOp(ps, "(") Then
++                Dim filterNode As Integer
++                filterNode = MakeNodeFromToken(ps, "CATCH_FILTER", "", "", catchTok)
++                Do
++                    Dim codeExpr As Integer
++                    codeExpr = ParseExpression(ps)
++                    If codeExpr = -1 Then
++                        ps.lastError = "CATCH AS ERROR: error code expected"
++                        Return -1
++                    End If
++                    If MatchKeyword(ps, "TO") <> 0 Then
++                        Dim codeUpper As Integer = ParseExpression(ps)
++                        If codeUpper = -1 Then
++                            ps.lastError = "CATCH AS ERROR: upper code expected after TO"
++                            Return -1
++                        End If
++                        Dim codeRange As Integer = MakeNodeFromToken(ps, "CASE_RANGE_VALUE", "", "TO", catchTok)
++                        ps.ast.nodes(codeRange).left = codeExpr
++                        ps.ast.nodes(codeRange).right = codeUpper
++                        codeExpr = codeRange
++                    End If
++                    ASTAddChild ps.ast, filterNode, codeExpr
++                    If MatchOp(ps, ",") = 0 Then Exit Do
++                Loop
++                If MatchOp(ps, ")") = 0 Then
++                    ps.lastError = "CATCH AS ERROR: missing )"
++                    Return -1
++                End If
++                ASTSetLeft ps.ast, catchNode, filterNode
++            End If
++        End If
++
+         SkipSeparators ps
+ 
+         Do While CurToken(ps).kind <> "EOF"
+diff --git a/src/runtime/exec/exec_stmt_flow.fbs b/src/runtime/exec/exec_stmt_flow.fbs
+index 83119d7..1edb646 100644
+--- a/src/runtime/exec/exec_stmt_flow.fbs
++++ b/src/runtime/exec/exec_stmt_flow.fbs
+@@ -1362,6 +1362,12 @@ End Function
+ Private Function ExecRunThrowStmt(ByRef ps As ParseState, ByRef es As ExecState, ByVal stmtIdx As Integer, ByRef errText As String) As Integer
+     Dim throwExpr As Integer
+     throwExpr = ExecChildAt(ps, stmtIdx, 0)
++    If throwExpr = -1 AndAlso UCase(Trim(ps.ast.nodes(stmtIdx).value)) = "RETHROW" Then
++        ' TIP-P4 yeniden firlatma: execException CATCH boyunca yakalanan istisnayi tutar.
++        es.runtime.execException.active = 1
++        errText = ExecExceptionBuildMessage(es)
++        Return 0
++    End If
+     If throwExpr = -1 Then
+         errText = "exec: THROW expression missing"
+         Return 0
+diff --git a/src/semantic/mir_lower_stmt.fbs b/src/semantic/mir_lower_stmt.fbs
+index 20758f5..e46b371 100644
+--- a/src/semantic/mir_lower_stmt.fbs
++++ b/src/semantic/mir_lower_stmt.fbs
+@@ -1112,6 +1112,19 @@ Private Function MIRLowerTopLevelStmtErrorFlow(ByRef ps As ParseState, ByVal stm
+     Case "THROW_STMT"
+         Dim throwExprIdx As Integer
+         throwExprIdx = MIRChildAt(ps, stmtIdx, 0)
++        If throwExprIdx = -1 AndAlso UCase(Trim(st.value)) = "RETHROW" Then
++            ' TIP-P4 yeniden firlatma (CATCH govdesinin ilk deyimi): deger ve __mir_exc_info_* hala yakalanan
++            ' istisnanindir; yalniz etkin bayragi acilir ve THROW gibi hedefe gidilir.
++            MIRMarkExceptionActive module, fnIdx, blkIdx, tempSeed
++            Dim rethrowTarget As Integer
++            If MIRCurrentTryTarget(rethrowTarget) <> 0 Then
++                MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_JMP, "", 1, LTrim(Str(rethrowTarget))
++                Return 1
++            End If
++            MIRAppendManagedFunctionDrops module, fnIdx, blkIdx
++            MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_RET, "", 1, "__result__"
++            Return 1
++        End If
+         If throwExprIdx = -1 Then errText = "mir: THROW expression missing": Return 0
+ 
+         Dim throwName As String
+diff --git a/src/semantic/semantic_error_object.fbs b/src/semantic/semantic_error_object.fbs
+new file mode 100644
+index 0000000..ed5ec42
+--- /dev/null
++++ b/src/semantic/semantic_error_object.fbs
+@@ -0,0 +1,338 @@
++#ifndef UXB_SEMANTIC_ERROR_OBJECT_FBS
++#define UXB_SEMANTIC_ERROR_OBJECT_FBS
++
++#include once "../common/uxb_error_codes.fbs"
++#include once "../mir/mir_exc_fields.fbs"
++
++' ===========================================================================
++' TIP-P4: ERROR nesnesi ve kod araligina gore coklu CATCH.
++' Tasarim: doc/tasarim/UXB_TIP_P2_P6_TASARIM_VE_UYGULAMA_PLANI_20261118.md, bolum 4.
++'
++' Yuzey:
++'   TRY ... CATCH e AS ERROR(6101 TO 6103) ... CATCH e AS ERROR(6104, 6106) ... CATCH e AS ERROR ... END TRY
++'   e.Code e.Message e.Line e.Col e.Source (rutin) e.Kind e.Value e.ValueText e.ValueType e.IsString
++'   e.File e.Engine (derleme zamani sabitleri)
++'
++' Indirgeme (motorlardan ONCE, tek yerde; alti motor yeni bir sey ogrenmez):
++'   e.Alan          -> mevcut CATCH sistem degiskeni __ERR_<ALAN> (S-732 tablosu: mir_exc_fields.fbs)
++'   e.File/e.Engine -> metin sabiti
++'   coklu/filtreli  -> tek CATCH_PART + SELECT CASE __ERR_CODE; filtresiz CATCH = CASE ELSE;
++'                      hicbiri eslesmezse CASE ELSE: yeniden firlatma (THROW_STMT value=RETHROW, cocuksuz).
++' Yeniden firlatma yalniz bu indirgemenin urettigi, CATCH govdesinin ILK deyimi olarak calisir: yakalanan
++' istisnanin durumu (AST execException, MIR __mir_exc_value/__mir_exc_info_*, legacy __uxb_exc_*) henuz
++' hicbir ic istisnayla ezilmemistir; yeniden firlatma yalnizca "etkin" bayragini geri acar. Kullanici
++' yuzeyinde ciplak THROW yoktur (govde ortasinda bu garanti tutmaz).
++' Gizli tahsis yok: yeni dugum sayisi TRY basina sabit (SELECT + selector + CASE ELSE + THROW).
++' ===========================================================================
++
++Private Function SemErrFieldSpecial(ByRef fieldUpper As String) As String
++    Select Case fieldUpper
++    Case "CODE": Return "__ERR_CODE"
++    Case "MESSAGE": Return "__ERR_MESSAGE"
++    Case "LINE": Return "__ERR_LINE"
++    Case "COL": Return "__ERR_COL"
++    Case "SOURCE", "ROUTINE": Return "__ERR_ROUTINE"
++    Case "KIND": Return "__ERR_KIND"
++    Case "VALUE": Return "__ERR_VALUE"
++    Case "VALUETEXT": Return "__ERR_VALUE_TEXT"
++    Case "VALUETYPE": Return "__ERR_VALUE_TYPE"
++    Case "ISSTRING": Return "__ERR_IS_STRING"
++    End Select
++    Return ""
++End Function
++
++Private Function SemErrFieldList() As String
++    Return "Code, Message, Line, Col, Source, Kind, Value, ValueText, ValueType, IsString, File, Engine"
++End Function
++
++Private Function SemErrIsIdent(ByRef ps As ParseState, ByVal nodeIdx As Integer) As Integer
++    If nodeIdx < 0 Then Return 0
++    Select Case UCase(Trim(ps.ast.nodes(nodeIdx).kind))
++    Case "IDENT", "IDENTIFIER": Return 1
++    End Select
++    Return 0
++End Function
++
++Private Function SemErrIsWriteTarget(ByRef ps As ParseState, ByVal nodeIdx As Integer) As Integer
++    Dim p As Integer = ps.ast.nodes(nodeIdx).parent
++    If p < 0 Then Return 0
++    Dim pk As String = UCase(Trim(ps.ast.nodes(p).kind))
++    If InStr(pk, "ASSIGN") = 0 AndAlso InStr(pk, "INCDEC") = 0 Then Return 0
++    Return IIf(ps.ast.nodes(p).firstChild = nodeIdx Or ps.ast.nodes(p).left = nodeIdx, 1, 0)
++End Function
++
++Private Function SemErrWhere(ByRef ps As ParseState, ByVal nodeIdx As Integer) As String
++    Return " (satir " & LTrim(Str(ps.ast.nodes(nodeIdx).lineNo)) & ")"
++End Function
++
++' e.Alan -> __ERR_<ALAN> / sabit. Dugum yerinde degisir (ebeveyn baglari korunur); alici IDENT sahipsiz,
++' zararsiz bir NUMBER'a doner (genel AST taramalari bilinmeyen "e" adini gormez).
++Private Function SemErrRewriteField(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef fieldUpper As String, ByVal catchNode As Integer, ByRef snapPrefix As String, ByRef usedList As String, ByRef errText As String) As Integer
++    If SemErrIsWriteTarget(ps, nodeIdx) <> 0 Then
++        errText = "semantic: ERROR alanlari salt okunurdur: " & fieldUpper & SemErrWhere(ps, nodeIdx)
++        Return 0
++    End If
++    Dim recv As Integer = ps.ast.nodes(nodeIdx).left
++    If recv >= 0 Then
++        ps.ast.nodes(recv).kind = "NUMBER"
++        ps.ast.nodes(recv).value = "0"
++        ps.ast.nodes(recv).parent = -1
++    End If
++    ps.ast.nodes(nodeIdx).left = -1
++    ps.ast.nodes(nodeIdx).op = ""
++    Select Case fieldUpper
++    Case "FILE"
++        ps.ast.nodes(nodeIdx).kind = "STRING"
++        ps.ast.nodes(nodeIdx).value = ps.ast.nodes(catchNode).sourceFile
++    Case "ENGINE"
++        ps.ast.nodes(nodeIdx).kind = "STRING"
++        ps.ast.nodes(nodeIdx).value = gUXBEngineName
++    Case Else
++        Dim special As String = SemErrFieldSpecial(fieldUpper)
++        If special = "" Then
++            errText = "semantic: ERROR alani yok: " & fieldUpper & SemErrWhere(ps, nodeIdx) & "; alanlar: " & SemErrFieldList()
++            Return 0
++        End If
++        ps.ast.nodes(nodeIdx).kind = "IDENT"
++        If snapPrefix = "" Then
++            ps.ast.nodes(nodeIdx).value = special
++        Else
++            ps.ast.nodes(nodeIdx).value = snapPrefix & Mid(special, 7)
++            If InStr(usedList, "|" & special & "|") = 0 Then usedList &= special & "|"
++        End If
++    End Select
++    Return 1
++End Function
++
++' CATCH govdesinde e kullanimlarini indirger. Ayni adi tanimlayan ic CATCH ve ic rutin golgeler (inilmez).
++' visited: left/right ve cocuk listesi ayni dugume iki yoldan ulasirsa tek ziyaret.
++Private Function SemErrRewriteTree(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef varUpper As String, ByVal catchNode As Integer, visited() As Byte, ByRef snapPrefix As String, ByRef usedList As String, ByRef errText As String) As Integer
++    If nodeIdx < 0 Or nodeIdx > UBound(visited) Then Return 1
++    If visited(nodeIdx) <> 0 Then Return 1
++    visited(nodeIdx) = 1
++    Dim k As String = UCase(Trim(ps.ast.nodes(nodeIdx).kind))
++    If SemStaticRoutineKind(k) <> 0 Then Return 1
++    If k = "CATCH_PART" AndAlso UCase(Trim(ps.ast.nodes(nodeIdx).value)) = varUpper Then Return 1
++
++    Select Case k
++    Case "FIELD_EXPR"
++        Dim recv As Integer = ps.ast.nodes(nodeIdx).left
++        If SemErrIsIdent(ps, recv) <> 0 AndAlso UCase(Trim(ps.ast.nodes(recv).value)) = varUpper Then
++            Return SemErrRewriteField(ps, nodeIdx, UCase(Trim(ps.ast.nodes(nodeIdx).value)), catchNode, snapPrefix, usedList, errText)
++        End If
++    Case "CALL_EXPR"
++        Dim callRecv As Integer = ps.ast.nodes(nodeIdx).left
++        If Trim(ps.ast.nodes(nodeIdx).op) = "." AndAlso SemErrIsIdent(ps, callRecv) <> 0 AndAlso UCase(Trim(ps.ast.nodes(callRecv).value)) = varUpper Then
++            errText = "semantic: ERROR nesnesinin metodu yok: " & ps.ast.nodes(nodeIdx).value & SemErrWhere(ps, nodeIdx) & "; alanlar: " & SemErrFieldList()
++            Return 0
++        End If
++    Case "IDENT", "IDENTIFIER"
++        Dim nameUpper As String = UCase(Trim(ps.ast.nodes(nodeIdx).value))
++        If nameUpper = varUpper Then
++            errText = "semantic: " & ps.ast.nodes(nodeIdx).value & " bir ERROR nesnesidir, yalniz alanlariyla kullanilir" & SemErrWhere(ps, nodeIdx) & "; alanlar: " & SemErrFieldList()
++            Return 0
++        End If
++        ' Nokta yazimi tek ad olarak gelirse (e.Code)
++        If Left(nameUpper, Len(varUpper) + 1) = varUpper & "." Then
++            Dim fieldUpper As String = Mid(nameUpper, Len(varUpper) + 2)
++            If InStr(fieldUpper, ".") = 0 Then
++                If SemErrIsWriteTarget(ps, nodeIdx) <> 0 Then
++                    errText = "semantic: ERROR alanlari salt okunurdur: " & fieldUpper & SemErrWhere(ps, nodeIdx)
++                    Return 0
++                End If
++                Return SemErrRewriteField(ps, nodeIdx, fieldUpper, catchNode, snapPrefix, usedList, errText)
++            End If
++        End If
++    End Select
++
++    If SemErrRewriteTree(ps, ps.ast.nodes(nodeIdx).left, varUpper, catchNode, visited(), snapPrefix, usedList, errText) = 0 Then Return 0
++    If SemErrRewriteTree(ps, ps.ast.nodes(nodeIdx).right, varUpper, catchNode, visited(), snapPrefix, usedList, errText) = 0 Then Return 0
++    Dim c As Integer = ps.ast.nodes(nodeIdx).firstChild
++    Do While c >= 0
++        If SemErrRewriteTree(ps, c, varUpper, catchNode, visited(), snapPrefix, usedList, errText) = 0 Then Return 0
++        c = ps.ast.nodes(c).nextSibling
++    Loop
++    Return 1
++End Function
++
++' CATCH govdesinde (ic rutinler haric) ic TRY var mi: varsa __ERR_* ic CATCH'te ezilir, e anlik goruntuye alinir.
++Private Function SemErrHasNestedTry(ByRef ps As ParseState, ByVal nodeIdx As Integer) As Integer
++    Dim c As Integer = ps.ast.nodes(nodeIdx).firstChild
++    Do While c >= 0
++        Dim k As String = UCase(Trim(ps.ast.nodes(c).kind))
++        If k = "TRY_STMT" Then Return 1
++        If SemStaticRoutineKind(k) = 0 AndAlso SemErrHasNestedTry(ps, c) <> 0 Then Return 1
++        c = ps.ast.nodes(c).nextSibling
++    Loop
++    Return 0
++End Function
++
++' Anlik goruntu: govde basina, kullanilan her alan icin  DIM <onek><ALAN> AS I64|STRING : <onek><ALAN> = __ERR_<ALAN>
++' (SemMidCapture ile ayni dugum bicimi). Yalniz ic TRY iceren CATCH'te; aksi halde e.Alan dogrudan __ERR_<ALAN>.
++Private Sub SemErrEmitSnapshot(ByRef ps As ParseState, ByVal cp As Integer, ByRef snapPrefix As String, ByRef usedList As String)
++    Dim oldFirst As Integer = ps.ast.nodes(cp).firstChild
++    ps.ast.nodes(cp).firstChild = -1
++    Dim rest As String = usedList
++    Do While rest <> ""
++        Dim bar As Integer = InStr(rest, "|")
++        Dim special As String = Left(rest, bar - 1)
++        rest = Mid(rest, bar + 1)
++        If special = "" Then Continue Do
++        Dim fieldId As Integer = UXBExcFieldFromSpecialName(special)
++        Dim nameText As String = snapPrefix & Mid(special, 7)
++        Dim dimNode As Integer = SemStaticNode(ps, cp, "DIM_STMT")
++        Dim declNode As Integer = SemStaticNode(ps, cp, "DIM_DECL", nameText)
++        ASTAddChild ps.ast, declNode, SemStaticNode(ps, cp, "TYPE_REF", IIf(UXBExcFieldIsText(fieldId) <> 0, "STRING", "I64"))
++        ASTAddChild ps.ast, dimNode, declNode
++        ASTAddChild ps.ast, cp, dimNode
++        Dim assignment As Integer = SemStaticNode(ps, cp, "ASSIGN_STMT", "", "=")
++        ASTSetLeft ps.ast, assignment, SemStaticNode(ps, cp, "IDENT", nameText)
++        ASTSetRight ps.ast, assignment, SemStaticNode(ps, cp, "IDENT", special)
++        ASTAddChild ps.ast, cp, assignment
++    Loop
++    If oldFirst < 0 Then Exit Sub
++    If ps.ast.nodes(cp).firstChild < 0 Then
++        ps.ast.nodes(cp).firstChild = oldFirst
++        Exit Sub
++    End If
++    Dim tail As Integer = ps.ast.nodes(cp).firstChild
++    Do While ps.ast.nodes(tail).nextSibling >= 0
++        tail = ps.ast.nodes(tail).nextSibling
++    Loop
++    ps.ast.nodes(tail).nextSibling = oldFirst
++End Sub
++
++' Govde deyimlerini sirayla hedefe tasir (eski kardes baglari kesilir).
++Private Sub SemErrMoveBody(ByRef ps As ParseState, ByVal fromNode As Integer, ByVal toNode As Integer)
++    Dim c As Integer = ps.ast.nodes(fromNode).firstChild
++    ps.ast.nodes(fromNode).firstChild = -1
++    Do While c >= 0
++        Dim nx As Integer = ps.ast.nodes(c).nextSibling
++        ps.ast.nodes(c).nextSibling = -1
++        ASTAddChild ps.ast, toNode, c
++        c = nx
++    Loop
++End Sub
++
++Private Function SemErrNewNode(ByRef ps As ParseState, ByVal origin As Integer, ByRef kindText As String, ByRef valueText As String) As Integer
++    Dim n As Integer = ASTNewNode(ps.ast, kindText, valueText, "", ps.ast.nodes(origin).lineNo, ps.ast.nodes(origin).colNo)
++    ps.ast.nodes(n).sourceFile = ps.ast.nodes(origin).sourceFile
++    Return n
++End Function
++
++Private Function SemErrLowerTry(ByRef ps As ParseState, ByVal tryNode As Integer, ByRef errText As String) As Integer
++    Dim parts(0 To 63) As Integer
++    Dim count As Integer = 0
++    Dim typed As Integer = 0
++    Dim c As Integer = ps.ast.nodes(tryNode).firstChild
++    Do While c >= 0
++        If UCase(Trim(ps.ast.nodes(c).kind)) = "CATCH_PART" Then
++            If count > UBound(parts) Then
++                errText = "semantic: TRY en fazla 64 CATCH" & SemErrWhere(ps, c)
++                Return 0
++            End If
++            parts(count) = c
++            count += 1
++            If UCase(Trim(ps.ast.nodes(c).typeName)) = "ERROR" Then typed += 1
++        End If
++        c = ps.ast.nodes(c).nextSibling
++    Loop
++    If typed = 0 Then Return 1   ' eski yuzey: degismez (coklu duz CATCH semantic_pass'ta reddedilir)
++
++    ' 1) e.Alan indirgemesi (her CATCH kendi adiyla)
++    Dim i As Integer
++    For i = 0 To count - 1
++        Dim cp As Integer = parts(i)
++        Dim varUpper As String = UCase(Trim(ps.ast.nodes(cp).value))
++        If UCase(Trim(ps.ast.nodes(cp).typeName)) <> "ERROR" Then
++            If varUpper <> "" Then
++                errText = "semantic: AS ERROR iceren TRY'da CATCH adi yalniz AS ERROR ile kullanilir: CATCH " & ps.ast.nodes(cp).value & " AS ERROR" & SemErrWhere(ps, cp)
++                Return 0
++            End If
++            Continue For
++        End If
++        If varUpper <> "" Then
++            Dim snapPrefix As String = ""
++            Dim usedList As String = "|"
++            If SemErrHasNestedTry(ps, cp) <> 0 Then snapPrefix = "_UXB_ERR" & LTrim(Str(cp)) & "_"
++            Dim visited(0 To ps.ast.count - 1) As Byte
++            Dim b As Integer = ps.ast.nodes(cp).firstChild
++            Do While b >= 0
++                If SemErrRewriteTree(ps, b, varUpper, cp, visited(), snapPrefix, usedList, errText) = 0 Then Return 0
++                b = ps.ast.nodes(b).nextSibling
++            Loop
++            If snapPrefix <> "" Then SemErrEmitSnapshot ps, cp, snapPrefix, usedList
++        End If
++        ps.ast.nodes(cp).value = ""
++        ps.ast.nodes(cp).typeName = ""
++    Next i
++
++    ' 2) Tek filtresiz CATCH: secim gerekmez
++    If count = 1 AndAlso ps.ast.nodes(parts(0)).left < 0 Then Return 1
++
++    ' 3) SELECT CASE __ERR_CODE
++    Dim first As Integer = parts(0)
++    Dim sel As Integer = SemErrNewNode(ps, first, "SELECT_STMT", "")
++    ASTAddChild ps.ast, sel, SemErrNewNode(ps, first, "IDENT", "__ERR_CODE")
++    Dim hasElse As Integer = 0
++    For i = 0 To count - 1
++        Dim part As Integer = parts(i)
++        Dim filterNode As Integer = ps.ast.nodes(part).left
++        Dim caseNode As Integer
++        If filterNode < 0 Then
++            If i <> count - 1 Then
++                errText = "semantic: filtresiz CATCH son CATCH olmalidir (sonrakiler erisilemez)" & SemErrWhere(ps, part)
++                Return 0
++            End If
++            caseNode = SemErrNewNode(ps, part, "CASE_ELSE", "")
++            hasElse = 1
++        Else
++            caseNode = filterNode           ' parser kod listesini CASE_BLOCK degerleri olarak kurdu
++            ps.ast.nodes(caseNode).kind = "CASE_BLOCK"
++            ps.ast.nodes(part).left = -1
++            ps.ast.nodes(caseNode).nextSibling = -1
++        End If
++        SemErrMoveBody ps, part, caseNode
++        ASTAddChild ps.ast, sel, caseNode
++    Next i
++    If hasElse = 0 Then
++        Dim elseNode As Integer = SemErrNewNode(ps, first, "CASE_ELSE", "")
++        ASTAddChild ps.ast, elseNode, SemErrNewNode(ps, first, "THROW_STMT", "RETHROW")
++        ASTAddChild ps.ast, sel, elseNode
++    End If
++
++    ' 4) TRY: ilk CATCH tek CATCH olur, digerleri agactan cikar (sahipsiz, cocuksuz CATCH_PART kalir)
++    ASTAddChild ps.ast, first, sel
++    Dim prev As Integer = -1
++    c = ps.ast.nodes(tryNode).firstChild
++    Do While c >= 0
++        Dim nx As Integer = ps.ast.nodes(c).nextSibling
++        Dim drop As Integer = 0
++        For i = 1 To count - 1
++            If parts(i) = c Then drop = 1: Exit For
++        Next i
++        If drop <> 0 Then
++            If prev < 0 Then ps.ast.nodes(tryNode).firstChild = nx Else ps.ast.nodes(prev).nextSibling = nx
++            ps.ast.nodes(c).nextSibling = -1
++            ps.ast.nodes(c).parent = -1
++            ps.ast.nodes(c).firstChild = -1
++        Else
++            prev = c
++        End If
++        c = nx
++    Loop
++    Return 1
++End Function
++
++Private Function SemNormalizeErrorCatch(ByRef ps As ParseState, ByRef errText As String) As Integer
++    Dim originalCount As Integer = ps.ast.count
++    Dim i As Integer
++    For i = 0 To originalCount - 1
++        If UCase(Trim(ps.ast.nodes(i).kind)) = "TRY_STMT" Then
++            If SemErrLowerTry(ps, i, errText) = 0 Then Return 0
++        End If
++    Next i
++    Return 1
++End Function
++
++#endif
+diff --git a/src/semantic/semantic_pass.fbs b/src/semantic/semantic_pass.fbs
+index a2ce887..7e6fc6e 100644
+--- a/src/semantic/semantic_pass.fbs
++++ b/src/semantic/semantic_pass.fbs
+@@ -887,6 +887,8 @@ Private Function SemValidateErrorFlowNodes(ByRef ps As ParseState, ByRef errText
+             If SemValidateTryNode(ps, i, errText) = 0 Then Return 0
+ 
+         Case "THROW_STMT"
++            ' TIP-P4: yeniden firlatma (yalniz semantic_error_object uretir: CASE ELSE, cocuksuz)
++            If SemChildCount(ps, i) = 0 AndAlso UCase(Trim(ps.ast.nodes(i).value)) = "RETHROW" Then Continue For
+             If SemChildCount(ps, i) <> 1 Then
+                 errText = "semantic: THROW tek bir ifade ister"
+                 Return 0
+diff --git a/src/semantic/semantic_pass_tail.fbs b/src/semantic/semantic_pass_tail.fbs
+index ed83a1b..3202689 100644
+--- a/src/semantic/semantic_pass_tail.fbs
++++ b/src/semantic/semantic_pass_tail.fbs
+@@ -1922,6 +1922,7 @@ End Function
+ #include once "semantic_class_array_dynamic.fbs"
+ #include once "semantic_file_handle.fbs"
+ #include once "semantic_tipn.fbs"
++#include once "semantic_error_object.fbs"
+ #include once "semantic_base_ctor.fbs"
+ #include once "semantic_declare.fbs"
+ #include once "semantic_using_ambiguity.fbs"
+@@ -1936,6 +1937,9 @@ Function SemanticAnalyze(ByRef ps As ParseState, ByRef errText As String, ByRef
+         Return 0
+     End If
+ 
++    ' TIP-P4: CATCH e AS ERROR(...) -> __ERR_* + tek CATCH/SELECT CASE (semantic_error_object.fbs); ilk adim:
++    ' sonraki gecisler (IIF, implicit THIS, TipN) indirgenmis govdeyi gorur.
++    If SemNormalizeErrorCatch(ps, errText) = 0 Then Return 0
+     If SemNormalizeStaticLocals(ps, errText) = 0 Then Return 0
+     If SemNormalizeMidAssignments(ps, errText) = 0 Then Return 0
+     ' S-228: butun-dizi atamasi `b = a` -> sinir denetimli oge kopyasi (semantic_value_copy.fbs)

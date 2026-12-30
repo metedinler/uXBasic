@@ -11,8 +11,10 @@ Ne yapar:
 
 Kullanim:
   python tools/claude/uxb_yedek_github.py --kok <uxb klasoru> [--dal yedek/claude-yerel]
-         [--taban <commit>] [--mesaj "..."] [--gonder] [--kuru]
+         [--taban <commit>] [--mesaj "..."] [--gonder] [--kuru] [--genis]
   --kuru : yalniz ne yedeklenecegini ve tarama sonucunu yazar, commit olusturmaz.
+  --genis: en genis yedek (Mete 2026-12-30): GENIS_KOKLER de alinir ve .gitignore'un
+           gizledigi dosyalar da yedeklenir (ikili/derleme ciktisi kurali DISLA yine gecerli).
 """
 import argparse
 import os
@@ -23,6 +25,10 @@ import tempfile
 
 KOKLER = ["src", "runtime", "native", "tools", "tests", "xtestx", "include", "docs", "doc",
           "ai_koordinasyon", "i18n", "config", "examples", "libs", "manifests"]
+# --genis: kaynak niteligindeki ek kok klasorler (eski kopyalar uxb/, tekdosyaklsoru/ ve derleme ciktilari haric)
+GENIS_KOKLER = ["libsx", "tool_py", "compiler", "interop", "spec", "snippets", "vscode-extension", "extras",
+                ".github", "planyap", "patches", "uxotcc_dual_target", "uxr_runner_package",
+                "UXB_010_UXPYTHON_SYSTEM", "frontend", "ide", "products", "distribution", ".claude"]
 DISLA = re.compile(
     r"^tools/(third_party|FreeBASIC-[^/]*|wabt|uxotcc_final_release/build)/"
     r"|/(out|__pycache__|node_modules|obj)/"
@@ -59,6 +65,7 @@ def main():
     ap.add_argument("--mesaj", default="")
     ap.add_argument("--gonder", action="store_true")
     ap.add_argument("--kuru", action="store_true")
+    ap.add_argument("--genis", action="store_true")
     a = ap.parse_args()
     kok = os.path.abspath(a.kok)
 
@@ -74,10 +81,18 @@ def main():
     print("taban:", taban[:10], " dal:", a.dal)
 
     # Aday dosyalar: tabana gore degisen/yeni/silinen (yalniz secili kokler).
-    var = [k for k in KOKLER if os.path.isdir(os.path.join(kok, k))]
+    kokler = KOKLER + (GENIS_KOKLER if a.genis else [])
+    var = [k for k in kokler if os.path.isdir(os.path.join(kok, k))]
     fark = git(["diff", "--name-only", "--no-renames", taban, "--"] + var, kok).splitlines()
     yeni = git(["ls-files", "-o", "--exclude-standard", "--"] + var, kok).splitlines()
-    adaylar = sorted(set(fark) | set(yeni))
+    gizli_yeni = []
+    if a.genis:
+        gizli_yeni = git(["ls-files", "-o", "-i", "--exclude-standard", "--"] + var, kok).splitlines()
+        # tabanda olup degismeyenleri ayirmak icin: hash-object farki pahali; yalniz tabanda OLMAYAN ya da farkli olanlar
+        tabanda = set(git(["ls-tree", "-r", "--name-only", taban, "--"] + var, kok).splitlines())
+        gizli_yeni = [p for p in gizli_yeni if p not in tabanda] + [p for p in gizli_yeni if p in tabanda]
+    print("kokler:", len(var), " .gitignore ile gizli aday:", len(gizli_yeni))
+    adaylar = sorted(set(fark) | set(yeni) | set(gizli_yeni))
     al, sil, atlanan = [], [], 0
     for p in adaylar:
         if DISLA.search(p):
@@ -87,7 +102,7 @@ def main():
         if not os.path.exists(tam):
             sil.append(p)
         elif os.path.isfile(tam):
-            if os.path.getsize(tam) > AZAMI_BOYUT:
+            if os.path.getsize(tam) > AZAMI_BOYUT or (".claude/" in p and ("settings.local" in p or "/projects/" in p)):
                 atlanan += 1
                 continue
             al.append(p)

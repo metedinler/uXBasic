@@ -1,0 +1,82 @@
+#ifndef UXB_SEMANTIC_CLASS_CONST_FBS
+#define UXB_SEMANTIC_CLASS_CONST_FBS
+
+' S-558: sinif sabiti. `CLASS K / CONST SINIR = 10` ->
+'   CONST UXBKC_K_SINIR = 10          (sinifin hemen onunde, genel sabit)
+'   sinif uyelerinde cplak `SINIR` ve her yerde `K.SINIR` -> UXBKC_K_SINIR
+' Yerel DIM/parametre ayni adi golgeler (sabit kurali, S-441). Sabit yazilamaz kurali genel sabitinkiyle aynidir.
+' Motorlar duz genel sabit gorur; indirgeme ortak on uctadir.
+
+Private Function SemKcEnclosingClass(ByRef ps As ParseState, ByVal nodeIdx As Integer) As Integer
+    Dim p As Integer = nodeIdx, guard As Integer = 0
+    Do While p >= 0 AndAlso guard < 100000
+        If UCase(Trim(ps.ast.nodes(p).kind)) = "CLASS_STMT" Then Return p
+        p = ps.ast.nodes(p).parent
+        guard += 1
+    Loop
+    Return -1
+End Function
+
+Private Function SemNormalizeClassConsts(ByRef ps As ParseState, ByRef errText As String) As Integer
+    Dim original As Integer = ps.ast.count
+    For ci As Integer = 0 To original - 1
+        If UCase(Trim(ps.ast.nodes(ci).kind)) <> "CLASS_STMT" Then Continue For
+        Dim clsU As String = UCase(Trim(ps.ast.nodes(ci).value))
+        Dim c As Integer = ps.ast.nodes(ci).firstChild
+        Do While c >= 0
+            Dim nx As Integer = ps.ast.nodes(c).nextSibling
+            If UCase(Trim(ps.ast.nodes(c).kind)) = "CONST_STMT" Then
+                Dim d As Integer = ps.ast.nodes(c).firstChild
+                Do While d >= 0
+                    If UCase(Trim(ps.ast.nodes(d).kind)) = "CONST_DECL" Then
+                        Dim nameU As String = UCase(Trim(ps.ast.nodes(d).value))
+                        Dim hidden As String = "UXBKC_" & clsU & "_" & nameU
+                        For n As Integer = 0 To ps.ast.count - 1
+                            Dim k As String = UCase(Trim(ps.ast.nodes(n).kind))
+                            If (k = "IDENT" Or k = "IDENTIFIER") AndAlso UCase(Trim(ps.ast.nodes(n).value)) = nameU Then
+                                If ps.ast.nodes(n).left >= 0 Then Continue For
+                                If SemKcEnclosingClass(ps, n) <> ci Then Continue For
+                                Dim owner As Integer = SemStaticRoutineOwner(ps, n)
+                                If owner >= 0 AndAlso SemFfcHasLocal(ps, owner, nameU) <> 0 Then Continue For
+                                ps.ast.nodes(n).value = hidden
+                            ElseIf k = "FIELD_EXPR" AndAlso UCase(Trim(ps.ast.nodes(n).value)) = nameU Then
+                                Dim b As Integer = ps.ast.nodes(n).left
+                                If b < 0 Then Continue For
+                                Dim bk As String = UCase(Trim(ps.ast.nodes(b).kind))
+                                If (bk <> "IDENT" And bk <> "IDENTIFIER") OrElse UCase(Trim(ps.ast.nodes(b).value)) <> clsU Then Continue For
+                                ps.ast.nodes(n).kind = "IDENT"
+                                ps.ast.nodes(n).value = hidden
+                                ps.ast.nodes(n).op = ""
+                                ps.ast.nodes(n).left = -1
+                            End If
+                        Next n
+                        ps.ast.nodes(d).value = hidden
+                    End If
+                    d = ps.ast.nodes(d).nextSibling
+                Loop
+                ' CONST_STMT sinifin onune tasinir
+                If ps.ast.nodes(ci).firstChild = c Then
+                    ps.ast.nodes(ci).firstChild = nx
+                Else
+                    Dim pv As Integer = ps.ast.nodes(ci).firstChild
+                    Do While pv >= 0 AndAlso ps.ast.nodes(pv).nextSibling <> c
+                        pv = ps.ast.nodes(pv).nextSibling
+                    Loop
+                    If pv >= 0 Then ps.ast.nodes(pv).nextSibling = nx
+                End If
+                ps.ast.nodes(c).nextSibling = -1
+                If ps.ast.nodes(ci).parent >= 0 Then
+                    SemFfcInsertBefore ps, ci, c
+                Else
+                    errText = "semantic: class " & clsU & " CONST could not be placed (class has no parent block)"
+                    Return 0
+                End If
+            End If
+            c = nx
+        Loop
+    Next ci
+    gUxbAstEpoch += 1
+    Return 1
+End Function
+
+#endif

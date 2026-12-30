@@ -1,0 +1,119 @@
+diff --git a/src/codegen/wasm/wasm_emitter.fbs b/src/codegen/wasm/wasm_emitter.fbs
+index ea31d7d..2f46074 100644
+--- a/src/codegen/wasm/wasm_emitter.fbs
++++ b/src/codegen/wasm/wasm_emitter.fbs
+@@ -385,6 +385,7 @@ Private Function UXBWasmEmitOneInstruction(ByRef module As MIRModule, ByRef ins
+                 outText &= UXBWasmEmitValue(ins.operands(wasmArgIdx))
+             Next wasmArgIdx
+             outText &= "      call $" & UXBWasmSafeName(wasmCallTarget) & Chr(10)
++            outText &= UXBWasmEmitByRefStoreBack(module.functions(wasmCallFnIdx), ins, 1)
+             If Trim(ins.result) <> "" Then
+                 outText &= UXBWasmEmitVarSet(ins.result)
+             Else
+@@ -616,6 +617,8 @@ Private Function UXBWasmEmitOneInstruction(ByRef module As MIRModule, ByRef ins
+             outText &= UXBWasmTypedValue(ins.operands(ai), module.functions(directFn).paramVarTypes(ai - 4 + paramOffset))
+         Next ai
+         outText &= "      call $" & UXBWasmSafeName(targetName) & Chr(10)
++        Dim methodFn As Integer = UXBWasmFindFunctionIndex(module, targetName)
++        If methodFn >= 0 Then outText &= UXBWasmEmitByRefStoreBack(module.functions(methodFn), ins, 4 - IIf(Trim(ins.operands(1)) <> "", 1, 0))
+         If Trim(ins.result) <> "" Then
+             Dim resultFn As Integer = UXBWasmFindFunctionIndex(module, targetName)
+             outText &= UXBWasmConvert(module.functions(resultFn).returnType, UXBWasmValueType(ins.result)) & UXBWasmEmitVarSet(ins.result)
+@@ -860,11 +863,10 @@ Private Function UXBWasmEmitFunction(ByRef module As MIRModule, ByRef originalFn
+     outText &= "  (func $" & fnName
+ 
+     For p = 0 To fn.paramVarCount - 1
+-        ' S-122: a BYREF parameter would be compiled BY VALUE here (the caller's variable is
+-        ' never updated) -- a silent wrong result. Fail closed until BYREF cells in linear
+-        ' memory are implemented.
+-        If p <= UBound(fn.paramByRef) AndAlso fn.paramByRef(p) <> 0 Then
+-            errText = "WASM backend does not support BYREF parameter " & UXBWasmSafeName(fn.paramVars(p)) & " of " & fnName & " (WAT parameters are i32 by value)"
++        ' B4: BYREF skaler parametre deger-sonuc ile tasinir (UXBWasmByRefParamCount). Sinif/ad alani metodu
++        ' (adinda ".") ana bilgisayar uzerinden (id 94, tek donus degeri) de cagrilabildigi icin kapali kalir.
++        If UXBWasmParamIsScalarByRef(fn, p) <> 0 AndAlso InStr(fn.name, ".") > 0 Then
++            errText = "WASM backend does not support BYREF parameter " & UXBWasmSafeName(fn.paramVars(p)) & " of method " & fnName & " (host-dispatched methods return one value)"
+             Return ""
+         End If
+         safeName = UXBWasmSafeName(fn.paramVars(p))
+@@ -872,7 +874,11 @@ Private Function UXBWasmEmitFunction(ByRef module As MIRModule, ByRef originalFn
+         outText &= " (param $" & safeName & " " & UXBWasmCarrier(fn.paramVarTypes(p)) & ")"
+     Next p
+ 
+-    outText &= " (result " & UXBWasmCarrier(fn.returnType) & ")" & Chr(10)
++    outText &= " (result " & UXBWasmCarrier(fn.returnType)
++    For p = 0 To fn.paramVarCount - 1
++        If UXBWasmParamIsScalarByRef(fn, p) <> 0 Then outText &= " " & UXBWasmCarrier(fn.paramVarTypes(p))
++    Next p
++    outText &= ")" & Chr(10)
+     outText &= "    (local $__pc i32)" & Chr(10)
+     outText &= "    (local $__result " & UXBWasmCarrier(fn.returnType) & ")" & Chr(10)
+     If gUxbWasmHasGosub <> 0 Then outText &= "    (local $__gosub_base i32)" & Chr(10)
+@@ -944,6 +950,9 @@ Private Function UXBWasmEmitFunction(ByRef module As MIRModule, ByRef originalFn
+     outText &= "      end" & Chr(10)
+     outText &= "    end" & Chr(10)
+     outText &= "    local.get $__result" & Chr(10)
++    For p = 0 To fn.paramVarCount - 1
++        If UXBWasmParamIsScalarByRef(fn, p) <> 0 Then outText &= UXBWasmEmitVarGet(fn.paramVars(p))
++    Next p
+     If gUxbWasmHasGosub <> 0 Then outText &= "    (global.set $__gosub_sp (local.get $__gosub_base))" & Chr(10)
+     outText &= "  )" & Chr(10)
+     Return outText
+diff --git a/src/codegen/wasm/wasm_typed_instructions.fbs b/src/codegen/wasm/wasm_typed_instructions.fbs
+index 6259393..e06234d 100644
+--- a/src/codegen/wasm/wasm_typed_instructions.fbs
++++ b/src/codegen/wasm/wasm_typed_instructions.fbs
+@@ -95,6 +95,46 @@ Public Function UXBWasmIpow64Wat() As String
+     Return s
+ End Function
+ 
++' B4 (2026-11-19): WASM BYREF = deger-sonuc, cok degerli donus. BYREF skaler parametreli islevin imzasi
++' (result <donus> <byref1> ... <byrefN>); cikista $__result ardindan BYREF parametrelerin son degerleri yigina
++' konur, cagiran ters sirayla arguman degiskenlerine yazar. Dogrusal bellekte hucre/tahsis yok. Dizi ("[]")
++' parametresi tutamac oldugu icin sayilmaz. Bilesik sol-deger argumani MIR'de geciciye iner (B1) ve geri yazilir.
++Private Function UXBWasmParamIsScalarByRef(ByRef fn As MIRFunction, ByVal p As Integer) As Integer
++    If p < 0 Or p >= fn.paramVarCount Then Return 0
++    If p > UBound(fn.paramByRef) Then Return 0
++    If fn.paramByRef(p) = 0 Then Return 0
++    Dim t As String = UCase(Trim(fn.paramVarTypes(p)))
++    If Len(t) > 2 AndAlso Right(t, 2) = "[]" Then Return 0
++    Return 1
++End Function
++
++Private Function UXBWasmByRefParamCount(ByRef fn As MIRFunction) As Integer
++    Dim n As Integer = 0
++    For p As Integer = 0 To fn.paramVarCount - 1
++        If UXBWasmParamIsScalarByRef(fn, p) <> 0 Then n += 1
++    Next p
++    Return n
++End Function
++
++' Cagri sonrasi yigin: [sonuc, b1..bN]. BYREF degerleri ters sirayla argumana yazilir; argumansiz (varsayilan)
++' veya degisken olmayan arguman (sabit) icin deger atilir.
++Private Function UXBWasmEmitByRefStoreBack(ByRef fn As MIRFunction, ByRef ins As MIRIRInstruction, ByVal argBase As Integer) As String
++    Dim s As String
++    For p As Integer = fn.paramVarCount - 1 To 0 Step -1
++        If UXBWasmParamIsScalarByRef(fn, p) = 0 Then Continue For
++        Dim ai As Integer = argBase + p
++        Dim argText As String = ""
++        If ai < ins.operandCount Then argText = Trim(ins.operands(ai))
++        Dim c0 As String = Left(argText, 1)
++        If argText <> "" AndAlso ((c0 >= "A" And c0 <= "Z") Or (c0 >= "a" And c0 <= "z") Or c0 = "_") Then
++            s &= UXBWasmConvert(fn.paramVarTypes(p), UXBWasmValueType(argText)) & UXBWasmEmitVarSet(argText)
++        Else
++            s &= "      drop" & Chr(10)
++        End If
++    Next p
++    Return s
++End Function
++
+ Private Function UXBWasmTypedInstruction(ByRef m As MIRModule, ByRef ins As MIRIRInstruction, ByRef handled As Integer, ByRef errText As String) As String
+     Dim op As String = UXBWasmCanonicalOpcode(ins.opcode)
+     If op = "HOST_IMPORT" And ins.operandCount >= 1 Then
+@@ -142,6 +182,7 @@ Private Function UXBWasmTypedInstruction(ByRef m As MIRModule, ByRef ins As MIRI
+                 s &= UXBWasmTypedValue(ins.operands(i), m.functions(target).paramVarTypes(i - 1))
+             Next i
+             s &= "      call $" & UXBWasmSafeName(ins.operands(0)) & Chr(10)
++            s &= UXBWasmEmitByRefStoreBack(m.functions(target), ins, 1)
+             If ins.result <> "" Then
+                 s &= UXBWasmConvert(m.functions(target).returnType, resultType) & UXBWasmEmitVarSet(ins.result)
+             Else

@@ -1,0 +1,1261 @@
+' ============================================================================
+' uX-OTCC Dual-Target Stream Compiler
+' Tiny C -> flat per-function MIR -> Win64 NASM + WAT
+'
+' Design rules:
+'   * No whole-program AST.
+'   * Only the current function MIR is kept in memory.
+'   * The completed function is emitted to both targets immediately.
+'   * PIPE drives source normalization and compilation.
+'   * EVENT reports progress/diagnostics.
+'   * PARALEL is reserved for optional post-generation validators.
+' ============================================================================
+
+INCLUDE "uxotcc_config.uxbh"
+
+' ---------------------------------------------------------------------------
+' Limits: deliberately small and deterministic, in the OTCC spirit.
+' ---------------------------------------------------------------------------
+CONST MAX_MIR AS I32 = 4096
+CONST MAX_LOCALS AS I32 = 64
+CONST MAX_LOOPS AS I32 = 64
+CONST MAX_FUNCTION_NAME AS I32 = 63
+
+' ---------------------------------------------------------------------------
+' Token kinds. ASCII codes are used for one-character punctuation/operators.
+' ---------------------------------------------------------------------------
+CONST TK_EOF AS I32 = 0
+CONST TK_IDENT AS I32 = 256
+CONST TK_NUMBER AS I32 = 257
+CONST TK_INT AS I32 = 258
+CONST TK_RETURN AS I32 = 259
+CONST TK_IF AS I32 = 260
+CONST TK_ELSE AS I32 = 261
+CONST TK_WHILE AS I32 = 262
+CONST TK_BREAK AS I32 = 263
+CONST TK_EQ AS I32 = 264
+CONST TK_NE AS I32 = 265
+CONST TK_LE AS I32 = 266
+CONST TK_GE AS I32 = 267
+
+' ---------------------------------------------------------------------------
+' MIR operations: stack-based expressions plus structured control records.
+' ---------------------------------------------------------------------------
+CONST OP_CONST AS I32 = 1
+CONST OP_LOAD AS I32 = 2
+CONST OP_STORE AS I32 = 3
+CONST OP_ADD AS I32 = 4
+CONST OP_SUB AS I32 = 5
+CONST OP_MUL AS I32 = 6
+CONST OP_DIV AS I32 = 7
+CONST OP_MOD AS I32 = 8
+CONST OP_NEG AS I32 = 9
+CONST OP_NOT AS I32 = 10
+CONST OP_EQ AS I32 = 11
+CONST OP_NE AS I32 = 12
+CONST OP_LT AS I32 = 13
+CONST OP_LE AS I32 = 14
+CONST OP_GT AS I32 = 15
+CONST OP_GE AS I32 = 16
+CONST OP_CALL AS I32 = 17
+CONST OP_DROP AS I32 = 18
+CONST OP_RET AS I32 = 19
+CONST OP_IF_BEGIN AS I32 = 20
+CONST OP_ELSE AS I32 = 21
+CONST OP_IF_END AS I32 = 22
+CONST OP_WHILE_BEGIN AS I32 = 23
+CONST OP_WHILE_TEST AS I32 = 24
+CONST OP_WHILE_END AS I32 = 25
+CONST OP_BREAK AS I32 = 26
+
+' ---------------------------------------------------------------------------
+' Compiler source and lexer state.
+' MID is 1-based, therefore sourcePos also starts at 1.
+' ---------------------------------------------------------------------------
+DIM SHARED sourceText AS STRING
+DIM SHARED sourcePos AS I32
+DIM SHARED sourceLine AS I32
+DIM SHARED sourceCol AS I32
+
+DIM SHARED tokKind AS I32
+DIM SHARED tokText AS STRING
+DIM SHARED tokValue AS I32
+DIM SHARED tokLine AS I32
+DIM SHARED tokCol AS I32
+
+DIM SHARED peekReady AS I32
+DIM SHARED peekKindValue AS I32
+DIM SHARED peekTextValue AS STRING
+DIM SHARED peekNumberValue AS I32
+DIM SHARED peekLineValue AS I32
+DIM SHARED peekColValue AS I32
+
+DIM SHARED rawKind AS I32
+DIM SHARED rawText AS STRING
+DIM SHARED rawValue AS I32
+DIM SHARED rawLine AS I32
+DIM SHARED rawCol AS I32
+
+' ---------------------------------------------------------------------------
+' Per-function state. MIR is cleared after each function is emitted.
+' ---------------------------------------------------------------------------
+DIM SHARED mirOp(MAX_MIR - 1) AS I32
+DIM SHARED mirA(MAX_MIR - 1) AS I32
+DIM SHARED mirB(MAX_MIR - 1) AS I32
+DIM SHARED mirText(MAX_MIR - 1) AS STRING
+DIM SHARED mirCount AS I32
+
+DIM SHARED localName(MAX_LOCALS - 1) AS STRING
+DIM SHARED localCount AS I32
+DIM SHARED parameterCount AS I32
+DIM SHARED functionName AS STRING
+DIM SHARED parameterName AS STRING
+
+DIM SHARED loopIdStack(MAX_LOOPS - 1) AS I32
+DIM SHARED loopDepth AS I32
+DIM SHARED nextControlId AS I32
+
+DIM SHARED compilerFailed AS I32
+DIM SHARED compilerMessage AS STRING
+DIM SHARED functionCount AS I32
+DIM SHARED foundMain AS I32
+
+' Optional asynchronous validation flags.
+DIM SHARED asyncX64Done AS I32
+DIM SHARED asyncWatDone AS I32
+
+' ---------------------------------------------------------------------------
+' Events and task model.
+' ---------------------------------------------------------------------------
+EVENT CompilerEvent
+    PRINT "[uX-OTCC] " + INPUT
+END EVENT
+
+EVENT TargetEvent
+    PRINT "[uX-OTCC:TARGET] " + INPUT
+END EVENT
+
+EVENT DiagnosticEvent
+    PRINT "[uX-OTCC:ERROR] " + INPUT
+END EVENT
+
+PARALEL ValidateX64
+    DIM path AS STRING
+    DIM commandText AS STRING
+    DIM shellOut AS STRING
+    DIM shellErr AS STRING
+    DIM shellCode AS I32
+
+    path = INPUT
+    commandText = "nasm -f win64 " + path + " -o build\\program.obj"
+    SHELL commandText TIMEOUT 30000 OUTVAR shellOut ERRVAR shellErr CODEVAR shellCode
+
+    IF shellCode == 0 THEN
+        TRIGGER TargetEvent, "NASM_VALIDATE_PASS"
+    ELSE
+        TRIGGER DiagnosticEvent, "NASM_VALIDATE_FAIL: " + shellErr
+    END IF
+    asyncX64Done = 1
+END PARALEL
+
+PARALEL ValidateWat
+    DIM path AS STRING
+    DIM commandText AS STRING
+    DIM shellOut AS STRING
+    DIM shellErr AS STRING
+    DIM shellCode AS I32
+
+    path = INPUT
+    commandText = "wat2wasm " + path + " -o build\\program.wasm"
+    SHELL commandText TIMEOUT 30000 OUTVAR shellOut ERRVAR shellErr CODEVAR shellCode
+
+    IF shellCode == 0 THEN
+        TRIGGER TargetEvent, "WAT_VALIDATE_PASS"
+    ELSE
+        TRIGGER DiagnosticEvent, "WAT_VALIDATE_FAIL: " + shellErr
+    END IF
+    asyncWatDone = 1
+END PARALEL
+
+' ---------------------------------------------------------------------------
+' Diagnostics.
+' ---------------------------------------------------------------------------
+SUB Fail(message AS STRING)
+    IF compilerFailed == 0 THEN
+        compilerFailed = 1
+        compilerMessage = "line=" + STR(tokLine) + ", col=" + STR(tokCol) + ": " + message
+        TRIGGER DiagnosticEvent, compilerMessage
+    END IF
+END SUB
+
+' ---------------------------------------------------------------------------
+' Character stream helpers.
+' ---------------------------------------------------------------------------
+FUNCTION CharAt(position AS I32) AS I32
+    IF position < 1 THEN RETURN 0
+    IF position > LEN(sourceText) THEN RETURN 0
+    RETURN ASC(MID(sourceText, position, 1))
+END FUNCTION
+
+FUNCTION CurrentChar() AS I32
+    RETURN CharAt(sourcePos)
+END FUNCTION
+
+FUNCTION NextCharCode() AS I32
+    RETURN CharAt(sourcePos + 1)
+END FUNCTION
+
+SUB AdvanceChar()
+    DIM c AS I32
+
+    c = CurrentChar()
+    IF c == 0 THEN RETURN
+
+    sourcePos = sourcePos + 1
+    IF c == 10 THEN
+        sourceLine = sourceLine + 1
+        sourceCol = 1
+    ELSE
+        sourceCol = sourceCol + 1
+    END IF
+END SUB
+
+FUNCTION IsDigit(c AS I32) AS I32
+    IF c >= 48 ANDALSO c <= 57 THEN RETURN 1
+    RETURN 0
+END FUNCTION
+
+FUNCTION IsAlpha(c AS I32) AS I32
+    IF c >= 65 ANDALSO c <= 90 THEN RETURN 1
+    IF c >= 97 ANDALSO c <= 122 THEN RETURN 1
+    IF c == 95 THEN RETURN 1
+    RETURN 0
+END FUNCTION
+
+FUNCTION IsAlphaNumeric(c AS I32) AS I32
+    IF IsAlpha(c) <> 0 THEN RETURN 1
+    IF IsDigit(c) <> 0 THEN RETURN 1
+    RETURN 0
+END FUNCTION
+
+SUB SkipSpaceAndComments()
+    DIM c AS I32
+    DIM n AS I32
+
+    IF compilerFailed <> 0 THEN RETURN
+
+    DO
+        c = CurrentChar()
+
+        WHILE c == 9 ORELSE c == 10 ORELSE c == 13 ORELSE c == 32
+            AdvanceChar()
+            c = CurrentChar()
+        WEND
+
+        n = NextCharCode()
+        IF c == 47 ANDALSO n == 47 THEN
+            WHILE CurrentChar() <> 10 ANDALSO CurrentChar() <> 0
+                AdvanceChar()
+            WEND
+        ELSEIF c == 47 ANDALSO n == 42 THEN
+            AdvanceChar()
+            AdvanceChar()
+            WHILE NOT (CurrentChar() == 42 ANDALSO NextCharCode() == 47)
+                IF CurrentChar() == 0 THEN
+                    Fail("unterminated block comment")
+                    RETURN
+                END IF
+                AdvanceChar()
+            WEND
+            AdvanceChar()
+            AdvanceChar()
+        ELSE
+            RETURN
+        END IF
+    LOOP
+END SUB
+
+FUNCTION KeywordKind(text AS STRING) AS I32
+    IF text == "int" THEN RETURN TK_INT
+    IF text == "return" THEN RETURN TK_RETURN
+    IF text == "if" THEN RETURN TK_IF
+    IF text == "else" THEN RETURN TK_ELSE
+    IF text == "while" THEN RETURN TK_WHILE
+    IF text == "break" THEN RETURN TK_BREAK
+    RETURN TK_IDENT
+END FUNCTION
+
+SUB LexRaw()
+    DIM c AS I32
+    DIM n AS I32
+    DIM text AS STRING
+    DIM value AS I32
+
+    rawKind = TK_EOF
+    rawText = ""
+    rawValue = 0
+    rawLine = sourceLine
+    rawCol = sourceCol
+
+    IF compilerFailed <> 0 THEN RETURN
+
+    SkipSpaceAndComments()
+    IF compilerFailed <> 0 THEN RETURN
+
+    rawLine = sourceLine
+    rawCol = sourceCol
+    c = CurrentChar()
+
+    IF c == 0 THEN
+        rawKind = TK_EOF
+        RETURN
+    END IF
+
+    IF IsAlpha(c) <> 0 THEN
+        text = ""
+        WHILE IsAlphaNumeric(CurrentChar()) <> 0
+            text = text + CHR(CurrentChar())
+            AdvanceChar()
+        WEND
+        rawText = text
+        rawKind = KeywordKind(text)
+        RETURN
+    END IF
+
+    IF IsDigit(c) <> 0 THEN
+        value = 0
+        text = ""
+        WHILE IsDigit(CurrentChar()) <> 0
+            value = value * 10 + CurrentChar() - 48
+            text = text + CHR(CurrentChar())
+            AdvanceChar()
+        WEND
+        rawKind = TK_NUMBER
+        rawText = text
+        rawValue = value
+        RETURN
+    END IF
+
+    n = NextCharCode()
+    IF c == 61 ANDALSO n == 61 THEN
+        AdvanceChar()
+        AdvanceChar()
+        rawKind = TK_EQ
+        rawText = "=="
+        RETURN
+    END IF
+    IF c == 33 ANDALSO n == 61 THEN
+        AdvanceChar()
+        AdvanceChar()
+        rawKind = TK_NE
+        rawText = "!="
+        RETURN
+    END IF
+    IF c == 60 ANDALSO n == 61 THEN
+        AdvanceChar()
+        AdvanceChar()
+        rawKind = TK_LE
+        rawText = "<="
+        RETURN
+    END IF
+    IF c == 62 ANDALSO n == 61 THEN
+        AdvanceChar()
+        AdvanceChar()
+        rawKind = TK_GE
+        rawText = ">="
+        RETURN
+    END IF
+
+    IF INSTR("+-*/%(){};,=<>!", CHR(c)) > 0 THEN
+        rawKind = c
+        rawText = CHR(c)
+        AdvanceChar()
+        RETURN
+    END IF
+
+    rawText = CHR(c)
+    Fail("unexpected source character: " + rawText)
+END SUB
+
+SUB CopyRawToCurrent()
+    tokKind = rawKind
+    tokText = rawText
+    tokValue = rawValue
+    tokLine = rawLine
+    tokCol = rawCol
+END SUB
+
+SUB AdvanceToken()
+    IF compilerFailed <> 0 THEN RETURN
+
+    IF peekReady <> 0 THEN
+        tokKind = peekKindValue
+        tokText = peekTextValue
+        tokValue = peekNumberValue
+        tokLine = peekLineValue
+        tokCol = peekColValue
+        peekReady = 0
+    ELSE
+        LexRaw()
+        CopyRawToCurrent()
+    END IF
+END SUB
+
+FUNCTION PeekTokenKind() AS I32
+    IF compilerFailed <> 0 THEN RETURN TK_EOF
+
+    IF peekReady == 0 THEN
+        LexRaw()
+        peekKindValue = rawKind
+        peekTextValue = rawText
+        peekNumberValue = rawValue
+        peekLineValue = rawLine
+        peekColValue = rawCol
+        peekReady = 1
+    END IF
+    RETURN peekKindValue
+END FUNCTION
+
+SUB ExpectToken(expectedKind AS I32, description AS STRING)
+    IF compilerFailed <> 0 THEN RETURN
+
+    IF tokKind <> expectedKind THEN
+        Fail("expected " + description + ", got '" + tokText + "'")
+        RETURN
+    END IF
+    AdvanceToken()
+END SUB
+
+' ---------------------------------------------------------------------------
+' MIR and local table helpers.
+' ---------------------------------------------------------------------------
+SUB ResetFunctionState()
+    DIM i AS I32
+
+    mirCount = 0
+    localCount = 0
+    parameterCount = 0
+    parameterName = ""
+    loopDepth = 0
+
+    FOR i = 0 TO MAX_LOCALS - 1
+        localName(i) = ""
+    NEXT i
+END SUB
+
+FUNCTION EmitMir(opCode AS I32, aValue AS I32, bValue AS I32, textValue AS STRING) AS I32
+    DIM index AS I32
+
+    IF compilerFailed <> 0 THEN RETURN -1
+    IF mirCount >= MAX_MIR THEN
+        Fail("MIR buffer full; split the function or raise MAX_MIR")
+        RETURN -1
+    END IF
+
+    index = mirCount
+    mirOp(index) = opCode
+    mirA(index) = aValue
+    mirB(index) = bValue
+    mirText(index) = textValue
+    mirCount = mirCount + 1
+    RETURN index
+END FUNCTION
+
+FUNCTION FindLocal(name AS STRING) AS I32
+    DIM i AS I32
+
+    FOR i = 0 TO localCount - 1
+        IF localName(i) == name THEN RETURN i
+    NEXT i
+    RETURN -1
+END FUNCTION
+
+FUNCTION AddLocal(name AS STRING) AS I32
+    DIM existing AS I32
+    DIM index AS I32
+
+    existing = FindLocal(name)
+    IF existing >= 0 THEN
+        Fail("duplicate local: " + name)
+        RETURN -1
+    END IF
+
+    IF localCount >= MAX_LOCALS THEN
+        Fail("local table full")
+        RETURN -1
+    END IF
+
+    index = localCount
+    localName(index) = name
+    localCount = localCount + 1
+    RETURN index
+END FUNCTION
+
+FUNCTION RequireLocal(name AS STRING) AS I32
+    DIM index AS I32
+
+    index = FindLocal(name)
+    IF index < 0 THEN
+        Fail("unknown local: " + name)
+        RETURN 0
+    END IF
+    RETURN index
+END FUNCTION
+
+FUNCTION NewControlId() AS I32
+    DIM id AS I32
+    id = nextControlId
+    nextControlId = nextControlId + 1
+    RETURN id
+END FUNCTION
+
+' ---------------------------------------------------------------------------
+' Recursive-descent parser declarations.
+' ---------------------------------------------------------------------------
+DECLARE SUB ParseExpression()
+DECLARE SUB ParseEquality()
+DECLARE SUB ParseRelational()
+DECLARE SUB ParseAdditive()
+DECLARE SUB ParseMultiplicative()
+DECLARE SUB ParseUnary()
+DECLARE SUB ParsePrimary()
+DECLARE SUB ParseStatement()
+DECLARE SUB ParseFunction()
+DECLARE SUB ParseProgram()
+
+SUB ParsePrimary()
+    DIM name AS STRING
+    DIM index AS I32
+    DIM argumentCount AS I32
+
+    IF compilerFailed <> 0 THEN RETURN
+
+    IF tokKind == TK_NUMBER THEN
+        EmitMir(OP_CONST, tokValue, 0, "")
+        AdvanceToken()
+        RETURN
+    END IF
+
+    IF tokKind == TK_IDENT THEN
+        name = tokText
+
+        IF PeekTokenKind() == 40 THEN
+            AdvanceToken()
+            ExpectToken(40, "'('")
+            argumentCount = 0
+
+            IF tokKind <> 41 THEN
+                ParseExpression()
+                argumentCount = 1
+                IF tokKind == 44 THEN
+                    Fail("only zero or one function argument is supported")
+                    RETURN
+                END IF
+            END IF
+
+            ExpectToken(41, "')'")
+            EmitMir(OP_CALL, argumentCount, 0, name)
+            RETURN
+        END IF
+
+        index = RequireLocal(name)
+        EmitMir(OP_LOAD, index, 0, "")
+        AdvanceToken()
+        RETURN
+    END IF
+
+    IF tokKind == 40 THEN
+        AdvanceToken()
+        ParseExpression()
+        ExpectToken(41, "')'")
+        RETURN
+    END IF
+
+    Fail("expected expression")
+END SUB
+
+SUB ParseUnary()
+    IF compilerFailed <> 0 THEN RETURN
+
+    IF tokKind == 45 THEN
+        AdvanceToken()
+        ParseUnary()
+        EmitMir(OP_NEG, 0, 0, "")
+        RETURN
+    END IF
+
+    IF tokKind == 33 THEN
+        AdvanceToken()
+        ParseUnary()
+        EmitMir(OP_NOT, 0, 0, "")
+        RETURN
+    END IF
+
+    ParsePrimary()
+END SUB
+
+SUB ParseMultiplicative()
+    DIM op AS I32
+
+    ParseUnary()
+    WHILE compilerFailed == 0 ANDALSO (tokKind == 42 ORELSE tokKind == 47 ORELSE tokKind == 37)
+        op = tokKind
+        AdvanceToken()
+        ParseUnary()
+
+        IF op == 42 THEN
+            EmitMir(OP_MUL, 0, 0, "")
+        ELSEIF op == 47 THEN
+            EmitMir(OP_DIV, 0, 0, "")
+        ELSE
+            EmitMir(OP_MOD, 0, 0, "")
+        END IF
+    WEND
+END SUB
+
+SUB ParseAdditive()
+    DIM op AS I32
+
+    ParseMultiplicative()
+    WHILE compilerFailed == 0 ANDALSO (tokKind == 43 ORELSE tokKind == 45)
+        op = tokKind
+        AdvanceToken()
+        ParseMultiplicative()
+
+        IF op == 43 THEN
+            EmitMir(OP_ADD, 0, 0, "")
+        ELSE
+            EmitMir(OP_SUB, 0, 0, "")
+        END IF
+    WEND
+END SUB
+
+SUB ParseRelational()
+    DIM op AS I32
+
+    ParseAdditive()
+    WHILE compilerFailed == 0 ANDALSO (tokKind == 60 ORELSE tokKind == 62 ORELSE tokKind == TK_LE ORELSE tokKind == TK_GE)
+        op = tokKind
+        AdvanceToken()
+        ParseAdditive()
+
+        IF op == 60 THEN
+            EmitMir(OP_LT, 0, 0, "")
+        ELSEIF op == 62 THEN
+            EmitMir(OP_GT, 0, 0, "")
+        ELSEIF op == TK_LE THEN
+            EmitMir(OP_LE, 0, 0, "")
+        ELSE
+            EmitMir(OP_GE, 0, 0, "")
+        END IF
+    WEND
+END SUB
+
+SUB ParseEquality()
+    DIM op AS I32
+
+    ParseRelational()
+    WHILE compilerFailed == 0 ANDALSO (tokKind == TK_EQ ORELSE tokKind == TK_NE)
+        op = tokKind
+        AdvanceToken()
+        ParseRelational()
+
+        IF op == TK_EQ THEN
+            EmitMir(OP_EQ, 0, 0, "")
+        ELSE
+            EmitMir(OP_NE, 0, 0, "")
+        END IF
+    WEND
+END SUB
+
+SUB ParseExpression()
+    ParseEquality()
+END SUB
+
+SUB ParseBlock()
+    ExpectToken(123, "'{'")
+    WHILE compilerFailed == 0 ANDALSO tokKind <> 125 ANDALSO tokKind <> TK_EOF
+        ParseStatement()
+    WEND
+    ExpectToken(125, "'}'")
+END SUB
+
+SUB ParseStatement()
+    DIM name AS STRING
+    DIM localIndex AS I32
+    DIM controlId AS I32
+    DIM beginIndex AS I32
+
+    IF compilerFailed <> 0 THEN RETURN
+
+    IF tokKind == TK_RETURN THEN
+        AdvanceToken()
+        ParseExpression()
+        ExpectToken(59, "';'")
+        EmitMir(OP_RET, 0, 0, "")
+        RETURN
+    END IF
+
+    IF tokKind == TK_INT THEN
+        AdvanceToken()
+        IF tokKind <> TK_IDENT THEN
+            Fail("expected local name")
+            RETURN
+        END IF
+
+        name = tokText
+        AdvanceToken()
+        localIndex = AddLocal(name)
+
+        IF tokKind == 61 THEN
+            AdvanceToken()
+            ParseExpression()
+        ELSE
+            EmitMir(OP_CONST, 0, 0, "")
+        END IF
+
+        ExpectToken(59, "';'")
+        EmitMir(OP_STORE, localIndex, 0, "")
+        RETURN
+    END IF
+
+    IF tokKind == TK_IF THEN
+        AdvanceToken()
+        ExpectToken(40, "'('")
+        ParseExpression()
+        ExpectToken(41, "')'")
+
+        controlId = NewControlId()
+        beginIndex = EmitMir(OP_IF_BEGIN, controlId, 0, "")
+        ParseStatement()
+
+        IF tokKind == TK_ELSE THEN
+            mirB(beginIndex) = 1
+            EmitMir(OP_ELSE, controlId, 0, "")
+            AdvanceToken()
+            ParseStatement()
+        END IF
+
+        EmitMir(OP_IF_END, controlId, mirB(beginIndex), "")
+        RETURN
+    END IF
+
+    IF tokKind == TK_WHILE THEN
+        AdvanceToken()
+        controlId = NewControlId()
+        EmitMir(OP_WHILE_BEGIN, controlId, 0, "")
+
+        ExpectToken(40, "'('")
+        ParseExpression()
+        ExpectToken(41, "')'")
+        EmitMir(OP_WHILE_TEST, controlId, 0, "")
+
+        IF loopDepth >= MAX_LOOPS THEN
+            Fail("loop nesting limit exceeded")
+            RETURN
+        END IF
+        loopIdStack(loopDepth) = controlId
+        loopDepth = loopDepth + 1
+
+        ParseStatement()
+
+        loopDepth = loopDepth - 1
+        EmitMir(OP_WHILE_END, controlId, 0, "")
+        RETURN
+    END IF
+
+    IF tokKind == TK_BREAK THEN
+        IF loopDepth <= 0 THEN
+            Fail("break outside while")
+            RETURN
+        END IF
+        AdvanceToken()
+        ExpectToken(59, "';'")
+        EmitMir(OP_BREAK, loopIdStack(loopDepth - 1), 0, "")
+        RETURN
+    END IF
+
+    IF tokKind == 123 THEN
+        ParseBlock()
+        RETURN
+    END IF
+
+    IF tokKind == TK_IDENT ANDALSO PeekTokenKind() == 61 THEN
+        name = tokText
+        AdvanceToken()
+        ExpectToken(61, "'='")
+        ParseExpression()
+        ExpectToken(59, "';'")
+        localIndex = RequireLocal(name)
+        EmitMir(OP_STORE, localIndex, 0, "")
+        RETURN
+    END IF
+
+    ParseExpression()
+    ExpectToken(59, "';'")
+    EmitMir(OP_DROP, 0, 0, "")
+END SUB
+
+' ---------------------------------------------------------------------------
+' Output helpers.
+' ---------------------------------------------------------------------------
+SUB AsmLine(text AS STRING)
+    PRINT #1, text
+END SUB
+
+SUB WatLine(indentLevel AS I32, text AS STRING)
+    PRINT #2, SPACE(indentLevel * 2) + text
+END SUB
+
+FUNCTION LocalOffset(index AS I32) AS I32
+    RETURN (index + 1) * 4
+END FUNCTION
+
+FUNCTION RoundFrameSize(byteCount AS I32) AS I32
+    IF byteCount <= 0 THEN RETURN 0
+    RETURN ((byteCount + 15) \ 16) * 16
+END FUNCTION
+
+SUB EmitX64Function()
+    DIM i AS I32
+    DIM op AS I32
+    DIM frameSize AS I32
+    DIM evalDepth AS I32
+    DIM shadowSize AS I32
+    DIM labelText AS STRING
+    DIM conditionCode AS STRING
+
+    frameSize = RoundFrameSize(localCount * 4)
+    evalDepth = 0
+
+    AsmLine("")
+    AsmLine("global " + functionName)
+    AsmLine(functionName + ":")
+    AsmLine("    push rbp")
+    AsmLine("    mov rbp, rsp")
+    IF frameSize > 0 THEN AsmLine("    sub rsp, " + STR(frameSize))
+    IF parameterCount == 1 THEN AsmLine("    mov dword [rbp-4], ecx")
+
+    FOR i = 0 TO mirCount - 1
+        op = mirOp(i)
+
+        IF op == OP_CONST THEN
+            AsmLine("    mov eax, " + STR(mirA(i)))
+            AsmLine("    push rax")
+            evalDepth = evalDepth + 1
+
+        ELSEIF op == OP_LOAD THEN
+            AsmLine("    mov eax, dword [rbp-" + STR(LocalOffset(mirA(i))) + "]")
+            AsmLine("    push rax")
+            evalDepth = evalDepth + 1
+
+        ELSEIF op == OP_STORE THEN
+            AsmLine("    pop rax")
+            AsmLine("    mov dword [rbp-" + STR(LocalOffset(mirA(i))) + "], eax")
+            evalDepth = evalDepth - 1
+
+        ELSEIF op == OP_ADD ORELSE op == OP_SUB ORELSE op == OP_MUL ORELSE op == OP_DIV ORELSE op == OP_MOD THEN
+            AsmLine("    pop r10")
+            AsmLine("    pop rax")
+            evalDepth = evalDepth - 2
+
+            IF op == OP_ADD THEN
+                AsmLine("    add eax, r10d")
+            ELSEIF op == OP_SUB THEN
+                AsmLine("    sub eax, r10d")
+            ELSEIF op == OP_MUL THEN
+                AsmLine("    imul eax, r10d")
+            ELSE
+                AsmLine("    cdq")
+                AsmLine("    idiv r10d")
+                IF op == OP_MOD THEN AsmLine("    mov eax, edx")
+            END IF
+
+            AsmLine("    push rax")
+            evalDepth = evalDepth + 1
+
+        ELSEIF op == OP_NEG THEN
+            AsmLine("    pop rax")
+            AsmLine("    neg eax")
+            AsmLine("    push rax")
+
+        ELSEIF op == OP_NOT THEN
+            AsmLine("    pop rax")
+            AsmLine("    test eax, eax")
+            AsmLine("    sete al")
+            AsmLine("    movzx eax, al")
+            AsmLine("    push rax")
+
+        ELSEIF op == OP_EQ ORELSE op == OP_NE ORELSE op == OP_LT ORELSE op == OP_LE ORELSE op == OP_GT ORELSE op == OP_GE THEN
+            conditionCode = "e"
+            IF op == OP_NE THEN conditionCode = "ne"
+            IF op == OP_LT THEN conditionCode = "l"
+            IF op == OP_LE THEN conditionCode = "le"
+            IF op == OP_GT THEN conditionCode = "g"
+            IF op == OP_GE THEN conditionCode = "ge"
+
+            AsmLine("    pop r10")
+            AsmLine("    pop rax")
+            AsmLine("    cmp eax, r10d")
+            AsmLine("    set" + conditionCode + " al")
+            AsmLine("    movzx eax, al")
+            AsmLine("    push rax")
+            evalDepth = evalDepth - 1
+
+        ELSEIF op == OP_CALL THEN
+            IF mirA(i) == 1 THEN
+                AsmLine("    pop rcx")
+                evalDepth = evalDepth - 1
+            END IF
+
+            IF (evalDepth MOD 2) == 0 THEN
+                shadowSize = 32
+            ELSE
+                shadowSize = 40
+            END IF
+
+            AsmLine("    sub rsp, " + STR(shadowSize))
+            AsmLine("    call " + mirText(i))
+            AsmLine("    add rsp, " + STR(shadowSize))
+            AsmLine("    push rax")
+            evalDepth = evalDepth + 1
+
+        ELSEIF op == OP_DROP THEN
+            AsmLine("    add rsp, 8")
+            evalDepth = evalDepth - 1
+
+        ELSEIF op == OP_RET THEN
+            AsmLine("    pop rax")
+            AsmLine("    jmp .L_" + functionName + "_return")
+            evalDepth = evalDepth - 1
+
+        ELSEIF op == OP_IF_BEGIN THEN
+            AsmLine("    pop rax")
+            AsmLine("    test eax, eax")
+            AsmLine("    jz .L_" + functionName + "_else_" + STR(mirA(i)))
+            evalDepth = evalDepth - 1
+
+        ELSEIF op == OP_ELSE THEN
+            AsmLine("    jmp .L_" + functionName + "_ifend_" + STR(mirA(i)))
+            AsmLine(".L_" + functionName + "_else_" + STR(mirA(i)) + ":")
+
+        ELSEIF op == OP_IF_END THEN
+            IF mirB(i) <> 0 THEN
+                labelText = ".L_" + functionName + "_ifend_" + STR(mirA(i)) + ":"
+            ELSE
+                labelText = ".L_" + functionName + "_else_" + STR(mirA(i)) + ":"
+            END IF
+            AsmLine(labelText)
+
+        ELSEIF op == OP_WHILE_BEGIN THEN
+            AsmLine(".L_" + functionName + "_loop_" + STR(mirA(i)) + ":")
+
+        ELSEIF op == OP_WHILE_TEST THEN
+            AsmLine("    pop rax")
+            AsmLine("    test eax, eax")
+            AsmLine("    jz .L_" + functionName + "_break_" + STR(mirA(i)))
+            evalDepth = evalDepth - 1
+
+        ELSEIF op == OP_WHILE_END THEN
+            AsmLine("    jmp .L_" + functionName + "_loop_" + STR(mirA(i)))
+            AsmLine(".L_" + functionName + "_break_" + STR(mirA(i)) + ":")
+
+        ELSEIF op == OP_BREAK THEN
+            AsmLine("    jmp .L_" + functionName + "_break_" + STR(mirA(i)))
+        END IF
+    NEXT i
+
+    IF evalDepth <> 0 THEN
+        Fail("internal x64 expression stack imbalance in " + functionName + ": " + STR(evalDepth))
+    END IF
+
+    AsmLine("    xor eax, eax")
+    AsmLine(".L_" + functionName + "_return:")
+    AsmLine("    mov rsp, rbp")
+    AsmLine("    pop rbp")
+    AsmLine("    ret")
+END SUB
+
+SUB EmitWatFunction()
+    DIM i AS I32
+    DIM op AS I32
+    DIM indentLevel AS I32
+    DIM startLocal AS I32
+    DIM header AS STRING
+
+    header = "(func $" + functionName
+    IF functionName == "main" THEN header = header + " (export ""main"")"
+    IF parameterCount == 1 THEN header = header + " (param $" + parameterName + " i32)"
+    header = header + " (result i32)"
+
+    WatLine(1, header)
+    indentLevel = 2
+
+    startLocal = parameterCount
+    FOR i = startLocal TO localCount - 1
+        WatLine(indentLevel, "(local $" + localName(i) + " i32)")
+    NEXT i
+
+    FOR i = 0 TO mirCount - 1
+        op = mirOp(i)
+
+        IF op == OP_CONST THEN
+            WatLine(indentLevel, "i32.const " + STR(mirA(i)))
+        ELSEIF op == OP_LOAD THEN
+            WatLine(indentLevel, "local.get $" + localName(mirA(i)))
+        ELSEIF op == OP_STORE THEN
+            WatLine(indentLevel, "local.set $" + localName(mirA(i)))
+        ELSEIF op == OP_ADD THEN
+            WatLine(indentLevel, "i32.add")
+        ELSEIF op == OP_SUB THEN
+            WatLine(indentLevel, "i32.sub")
+        ELSEIF op == OP_MUL THEN
+            WatLine(indentLevel, "i32.mul")
+        ELSEIF op == OP_DIV THEN
+            WatLine(indentLevel, "i32.div_s")
+        ELSEIF op == OP_MOD THEN
+            WatLine(indentLevel, "i32.rem_s")
+        ELSEIF op == OP_NEG THEN
+            WatLine(indentLevel, "i32.const -1")
+            WatLine(indentLevel, "i32.mul")
+        ELSEIF op == OP_NOT THEN
+            WatLine(indentLevel, "i32.eqz")
+        ELSEIF op == OP_EQ THEN
+            WatLine(indentLevel, "i32.eq")
+        ELSEIF op == OP_NE THEN
+            WatLine(indentLevel, "i32.ne")
+        ELSEIF op == OP_LT THEN
+            WatLine(indentLevel, "i32.lt_s")
+        ELSEIF op == OP_LE THEN
+            WatLine(indentLevel, "i32.le_s")
+        ELSEIF op == OP_GT THEN
+            WatLine(indentLevel, "i32.gt_s")
+        ELSEIF op == OP_GE THEN
+            WatLine(indentLevel, "i32.ge_s")
+        ELSEIF op == OP_CALL THEN
+            WatLine(indentLevel, "call $" + mirText(i))
+        ELSEIF op == OP_DROP THEN
+            WatLine(indentLevel, "drop")
+        ELSEIF op == OP_RET THEN
+            WatLine(indentLevel, "return")
+        ELSEIF op == OP_IF_BEGIN THEN
+            WatLine(indentLevel, "if")
+            indentLevel = indentLevel + 1
+        ELSEIF op == OP_ELSE THEN
+            indentLevel = indentLevel - 1
+            WatLine(indentLevel, "else")
+            indentLevel = indentLevel + 1
+        ELSEIF op == OP_IF_END THEN
+            indentLevel = indentLevel - 1
+            WatLine(indentLevel, "end")
+        ELSEIF op == OP_WHILE_BEGIN THEN
+            WatLine(indentLevel, "block $break" + STR(mirA(i)))
+            indentLevel = indentLevel + 1
+            WatLine(indentLevel, "loop $loop" + STR(mirA(i)))
+            indentLevel = indentLevel + 1
+        ELSEIF op == OP_WHILE_TEST THEN
+            WatLine(indentLevel, "i32.eqz")
+            WatLine(indentLevel, "br_if $break" + STR(mirA(i)))
+        ELSEIF op == OP_WHILE_END THEN
+            WatLine(indentLevel, "br $loop" + STR(mirA(i)))
+            indentLevel = indentLevel - 1
+            WatLine(indentLevel, "end")
+            indentLevel = indentLevel - 1
+            WatLine(indentLevel, "end")
+        ELSEIF op == OP_BREAK THEN
+            WatLine(indentLevel, "br $break" + STR(mirA(i)))
+        END IF
+    NEXT i
+
+    WatLine(indentLevel, "i32.const 0")
+    WatLine(1, ")")
+END SUB
+
+SUB EmitCurrentFunction()
+    IF compilerFailed <> 0 THEN RETURN
+
+    EmitX64Function()
+    IF compilerFailed <> 0 THEN RETURN
+    EmitWatFunction()
+
+    functionCount = functionCount + 1
+    IF functionName == "main" THEN foundMain = 1
+    TRIGGER CompilerEvent, "function_emitted=" + functionName + ", mir_ops=" + STR(mirCount)
+END SUB
+
+' ---------------------------------------------------------------------------
+' Function/program parser.
+' ---------------------------------------------------------------------------
+SUB ParseFunction()
+    DIM name AS STRING
+
+    IF compilerFailed <> 0 THEN RETURN
+
+    ExpectToken(TK_INT, "'int'")
+    IF tokKind <> TK_IDENT THEN
+        Fail("expected function name")
+        RETURN
+    END IF
+
+    name = tokText
+    IF LEN(name) > MAX_FUNCTION_NAME THEN
+        Fail("function name too long")
+        RETURN
+    END IF
+    AdvanceToken()
+
+    ResetFunctionState()
+    functionName = name
+
+    ExpectToken(40, "'('")
+    IF tokKind <> 41 THEN
+        ExpectToken(TK_INT, "parameter type 'int'")
+        IF tokKind <> TK_IDENT THEN
+            Fail("expected parameter name")
+            RETURN
+        END IF
+        parameterName = tokText
+        parameterCount = 1
+        AddLocal(parameterName)
+        AdvanceToken()
+
+        IF tokKind == 44 THEN
+            Fail("only zero or one function parameter is supported")
+            RETURN
+        END IF
+    END IF
+    ExpectToken(41, "')'")
+
+    ParseBlock()
+    EmitCurrentFunction()
+END SUB
+
+SUB ParseProgram()
+    WHILE compilerFailed == 0 ANDALSO tokKind <> TK_EOF
+        IF tokKind <> TK_INT THEN
+            Fail("top level supports only int functions")
+            RETURN
+        END IF
+        ParseFunction()
+    WEND
+
+    IF compilerFailed == 0 ANDALSO foundMain == 0 THEN
+        Fail("missing int main()")
+    END IF
+END SUB
+
+' ---------------------------------------------------------------------------
+' Source loading and dual-target compilation pipes.
+' ---------------------------------------------------------------------------
+FUNCTION LoadSource(path AS STRING) AS STRING
+    DIM commandText AS STRING
+    DIM shellOut AS STRING
+    DIM shellErr AS STRING
+    DIM shellCode AS I32
+
+    commandText = "cmd /d /c type " + path
+    SHELL commandText TIMEOUT 30000 OUTVAR shellOut ERRVAR shellErr CODEVAR shellCode
+
+    IF shellCode <> 0 THEN
+        compilerFailed = 1
+        compilerMessage = "cannot read source: " + shellErr
+        TRIGGER DiagnosticEvent, compilerMessage
+        RETURN ""
+    END IF
+    RETURN shellOut
+END FUNCTION
+
+PIPE NormalizeSource source AS STRING
+    DIM result AS STRING
+    DIM i AS I32
+    DIM c AS I32
+
+    result = ""
+    FOR i = 1 TO LEN(source)
+        c = ASC(MID(source, i, 1))
+        IF c <> 13 THEN result = result + CHR(c)
+    NEXT i
+    RETURN result
+END PIPE
+
+PIPE CompileDual source AS STRING
+    DIM mkdirOut AS STRING
+    DIM mkdirErr AS STRING
+    DIM mkdirCode AS I32
+
+    compilerFailed = 0
+    compilerMessage = ""
+    functionCount = 0
+    foundMain = 0
+    nextControlId = 1
+    sourceText = source
+    sourcePos = 1
+    sourceLine = 1
+    sourceCol = 1
+    peekReady = 0
+
+    SHELL "cmd /d /c if not exist build mkdir build" TIMEOUT 30000 OUTVAR mkdirOut ERRVAR mkdirErr CODEVAR mkdirCode
+    IF mkdirCode <> 0 THEN
+        Fail("cannot create build directory: " + mkdirErr)
+        RETURN "ERROR"
+    END IF
+
+    OPEN ASM_OUT FOR OUTPUT AS #1
+    OPEN WAT_OUT FOR OUTPUT AS #2
+
+    AsmLine("bits 64")
+    AsmLine("default rel")
+    AsmLine("section .text")
+    WatLine(0, "(module")
+
+    AdvanceToken()
+    TRIGGER CompilerEvent, "compile_start source=" + SOURCE_PATH
+    ParseProgram()
+
+    WatLine(0, ")")
+    CLOSE #1
+    CLOSE #2
+
+    IF compilerFailed <> 0 THEN RETURN "ERROR"
+
+    TRIGGER TargetEvent, "x64_nasm=" + ASM_OUT
+    TRIGGER TargetEvent, "wat=" + WAT_OUT
+    TRIGGER CompilerEvent, "compile_complete functions=" + STR(functionCount)
+    RETURN "OK"
+END PIPE
+
+SLOT
+    Normalize 10 ON PIPE NormalizeSource
+    Compile   11 ON PIPE CompileDual
+    Progress  20 ON EVENT CompilerEvent
+    Target    21 ON EVENT TargetEvent
+    Error     22 ON EVENT DiagnosticEvent
+    CheckX64  30 ON PARALEL ValidateX64
+    CheckWat  31 ON PARALEL ValidateWat
+END SLOT
+
+MAIN
+    DIM rawSource AS STRING
+    DIM normalizedSource AS STRING
+    DIM status AS STRING
+
+    PRINT "uX-OTCC Dual-Target Stream Compiler"
+    PRINT "source=" + SOURCE_PATH
+
+    rawSource = LoadSource(SOURCE_PATH)
+    IF compilerFailed <> 0 THEN
+        PRINT "COMPILE_FAIL"
+    ELSE
+        normalizedSource = rawSource |> NormalizeSource
+        status = normalizedSource |> CompileDual
+        PRINT "status=" + status
+
+        IF status == "OK" ANDALSO ENABLE_ASYNC_VALIDATE <> 0 THEN
+            asyncX64Done = 0
+            asyncWatDone = 0
+            TRIGGER PARALEL ValidateX64, ASM_OUT
+            TRIGGER PARALEL ValidateWat, WAT_OUT
+            PRINT "ASYNC_VALIDATION_STARTED"
+        END IF
+    END IF
+END MAIN

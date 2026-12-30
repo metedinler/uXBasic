@@ -1,0 +1,212 @@
+diff --git a/src/codegen/x64/code_generator.fbs b/src/codegen/x64/code_generator.fbs
+index 8f01e10..946ef46 100644
+--- a/src/codegen/x64/code_generator.fbs
++++ b/src/codegen/x64/code_generator.fbs
+@@ -5726,6 +5726,25 @@ Private Function X64EmitSdaDeclaration(ByRef ps As ParseState, ByVal stmtNode As
+             X64EmitText cg, "    mov qword [rcx + 16], 0"
+         End If
+     End If
++    Dim unallocatedBounds As Integer = 0
++    Dim unallocatedChild As Integer = ps.ast.nodes(declNode).firstChild
++    Do While unallocatedChild >= 0
++        If ps.ast.nodes(unallocatedChild).kind = "DIM_BOUNDS" AndAlso ps.ast.nodes(unallocatedChild).op = "UNALLOCATED_ARRAY" Then
++            unallocatedBounds = 1
++            Exit Do
++        End If
++        unallocatedChild = ps.ast.nodes(unallocatedChild).nextSibling
++    Loop
++    If unallocatedBounds <> 0 Then
++        If X64SdaDescriptorToReg(cg, declName, "rcx") = 0 Then
++            errText = "x64-codegen: unallocated array descriptor missing: " & declName
++            Return 0
++        End If
++        X64EmitText cg, "    mov qword [rcx], 0"
++        X64EmitText cg, "    mov qword [rcx + 8], 0"
++        X64EmitText cg, "    mov qword [rcx + 16], -1"
++        Return 1
++    End If
+     Return X64SdaResize(ps, cg, declNode, declName, keepOld, errText)
+ End Function
+ 
+diff --git a/src/codegen/x64/helpers/x64_codegen_dynamic_class_arrays.fbs b/src/codegen/x64/helpers/x64_codegen_dynamic_class_arrays.fbs
+index 82f8e44..0870ef3 100644
+--- a/src/codegen/x64/helpers/x64_codegen_dynamic_class_arrays.fbs
++++ b/src/codegen/x64/helpers/x64_codegen_dynamic_class_arrays.fbs
+@@ -76,7 +76,11 @@ Private Function X64SdaCompute(ByRef ps As ParseState, ByRef targetUpper As Stri
+         If k = "REDIM_DECL" Then hasRedim = 1
+         If typeText <> "" Then elemType = UCase(Trim(typeText))
+         Dim firstBound As Integer = ps.ast.nodes(boundsNode).firstChild
+-        If firstBound < 0 Then Return 0
++        If firstBound < 0 Then
++            If ps.ast.nodes(boundsNode).op <> "UNALLOCATED_ARRAY" Then Return 0
++            dynamicDecl = 1
++            Continue For
++        End If
+         If ps.ast.nodes(firstBound).nextSibling >= 0 Then Return 0
+         Dim loNode As Integer = -1
+         Dim hiNode As Integer = firstBound
+diff --git a/src/codegen/x64/mir_x64_arrays.fbs b/src/codegen/x64/mir_x64_arrays.fbs
+index 840ce07..6a83286 100644
+--- a/src/codegen/x64/mir_x64_arrays.fbs
++++ b/src/codegen/x64/mir_x64_arrays.fbs
+@@ -526,6 +526,14 @@ Function MIRX64EmitDimArray(ByRef ins As MIRIRInstruction, ByRef cg As MIRX64Con
+     Dim overrideBytes As Integer = 0
+     If ins.operandCount > 3 Then overrideBytes = ValInt(ins.operands(3))
+     If ins.operandCount > 4 Then overrideType = ins.operands(4)
++    If ins.operandCount >= 6 AndAlso ins.operands(5) = "UNALLOCATED" Then
++        If MIRX64EnsureArraySlot(cg, ins.operands(0), 0, 0, arrIdx, errText, overrideBytes, overrideType, 1) = 0 Then Return 0
++        If MIRX64EmitArrayDescriptorAddrToReg(cg, ins.operands(0), "rcx", errText) = 0 Then Return 0
++        MIRX64Emit cg, "    mov qword [rcx], 0"
++        MIRX64Emit cg, "    mov qword [rcx + 8], 0"
++        MIRX64Emit cg, "    mov qword [rcx + 16], -1"
++        Return 1
++    End If
+     If (ins.operandCount > 5 AndAlso ins.operands(5) = "LIVE_DESCRIPTOR") Or MIRX64IsIntegerLiteral(ins.operands(1)) = 0 Or MIRX64IsIntegerLiteral(ins.operands(2)) = 0 Then
+         If MIRX64EnsureArraySlot(cg, ins.operands(0), 0, 0, arrIdx, errText, overrideBytes, overrideType, 1) = 0 Then Return 0
+         Return MIRX64EmitLiveResize(ins, cg, arrIdx, 0, errText)
+diff --git a/src/interpreter/mir/mir_interp_dispatch.fbs b/src/interpreter/mir/mir_interp_dispatch.fbs
+index e2be293..e56557b 100644
+--- a/src/interpreter/mir/mir_interp_dispatch.fbs
++++ b/src/interpreter/mir/mir_interp_dispatch.fbs
+@@ -315,8 +315,13 @@ Function UXBMIRInterpExecStorage(ByRef ins As UXBMIRInstructionRecord, ByRef ctx
+             Dim arrayId As Integer = UXBInterpHeapAlloc(ctx.heap, "ARRAY", arrayElemType)
+             If UXBLibraryTypeNeedsManagedCopy(arrayElemType) <> 0 Then ctx.heap.slots(arrayId).libraryScopeDepth = st.currentScopeDepth
+             ctx.heap.slots(arrayId).ownerName = "array " & arrayName
+-            If UXBInterpHeapSetArrayBounds(ctx.heap, arrayId, CInt(lowerValue.intValue), CInt(upperValue.intValue)) = 0 Then
+-                Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "invalid array bounds")
++            If ins.operandCount >= 6 AndAlso ins.operands(5) = "UNALLOCATED" Then
++                ctx.heap.slots(arrayId).boundsDeclared = 1
++                ' UXBInterpHeapAlloc already initializes count=0, lower=0, upper=-1.
++            Else
++                If UXBInterpHeapSetArrayBounds(ctx.heap, arrayId, CInt(lowerValue.intValue), CInt(upperValue.intValue)) = 0 Then
++                    Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "invalid array bounds")
++                End If
+             End If
+             Dim arrayValue As UXBInterpValue = UXBInterpValueHandle("ARRAY", arrayId)
+             UXBMIRInterpSetVar st, arrayName, arrayValue
+diff --git a/src/parser/parser/parser_stmt_decl_dim_redim.fbs b/src/parser/parser/parser_stmt_decl_dim_redim.fbs
+index 20c6fd0..b87c2d7 100644
+--- a/src/parser/parser/parser_stmt_decl_dim_redim.fbs
++++ b/src/parser/parser/parser_stmt_decl_dim_redim.fbs
+@@ -97,22 +97,29 @@ Function ParseDimDeclarator(ByRef ps As ParseState) As Integer
+     declNode = MakeNodeFromToken(ps, "DIM_DECL", identTok.lexeme, "", identTok)
+     If storageClass <> "" Then ps.ast.nodes(declNode).op = storageClass   ' DIM_DECL.op = depolama sinifi (ATOMIC)
+ 
++    Dim unallocatedDim As Integer = 0
+     If MatchOp(ps, "(") Then
+         Dim boundsNode As Integer
+         boundsNode = ASTNewNode(ps.ast, "DIM_BOUNDS", "", "", identTok.lineNo, identTok.colNo)
+ 
+-        Do
+-            Dim boundExpr As Integer
+-            boundExpr = ParseDimBound(ps)
+-            If boundExpr = -1 Then Return -1
+-            ASTAddChild ps.ast, boundsNode, boundExpr
+-
+-            If MatchOp(ps, ",") = 0 Then Exit Do
+-        Loop
+-
+-        If MatchOp(ps, ")") = 0 Then
+-            ps.lastError = "DIM: missing ) in array bounds"
+-            Return -1
++        ' S-101: an empty pair of parentheses is a declared but UNALLOCATED
++        ' one-dimensional array.  A regular DIM_BOUNDS with children is unchanged.
++        If MatchOp(ps, ")") Then
++            ps.ast.nodes(boundsNode).op = "UNALLOCATED_ARRAY"
++            unallocatedDim = 1
++        Else
++            Do
++                Dim boundExpr As Integer
++                boundExpr = ParseDimBound(ps)
++                If boundExpr = -1 Then Return -1
++                ASTAddChild ps.ast, boundsNode, boundExpr
++
++                If MatchOp(ps, ",") = 0 Then Exit Do
++            Loop
++            If MatchOp(ps, ")") = 0 Then
++                ps.lastError = "DIM: missing ) in array bounds"
++                Return -1
++            End If
+         End If
+ 
+         ASTAddChild ps.ast, declNode, boundsNode
+@@ -129,6 +136,10 @@ Function ParseDimDeclarator(ByRef ps As ParseState) As Integer
+     ASTAddChild ps.ast, declNode, typeNode
+ 
+     If MatchOp(ps, "=") Then
++        If unallocatedDim <> 0 Then
++            ps.lastError = "DIM: unallocated array cannot have an initializer"
++            Return -1
++        End If
+         Dim initExpr As Integer
+         initExpr = ParseExpression(ps)
+         If initExpr = -1 Then
+diff --git a/src/runtime/memory_exec.fbs b/src/runtime/memory_exec.fbs
+index 435429c..519e13e 100644
+--- a/src/runtime/memory_exec.fbs
++++ b/src/runtime/memory_exec.fbs
+@@ -581,8 +581,22 @@ Function ExecEvalDIM(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef es
+             Dim dimCount As Integer
+             dimCount = ExecChildCount(ps, boundsNode)
+             If dimCount < 1 Then
+-                errText = "DIM: empty array bounds"
+-                Return 0
++                If ps.ast.nodes(boundsNode).op <> "UNALLOCATED_ARRAY" Then
++                    errText = "DIM: empty array bounds"
++                    Return 0
++                End If
++                varValue.valueType = "ARRAY"
++                ExecSetVarValue es, varName, varValue
++                If es.variableStorageError <> "" Then errText = es.variableStorageError: Return 0
++                ExecSetVarDeclMeta es, varName, declType, 1, 1, 0, -1, 0
++                Dim unallocatedIdx As Integer = ExecFindVar(es, varName)
++                If unallocatedIdx < 0 Then errText = "DIM: array variable allocation failed": Return 0
++                ExecVarAt(es, unallocatedIdx).dimDeclNodePlus1 = declNode + 1
++                If ExecArrayResizeVar(es, varName, 0, -1, 0) = 0 Then
++                    errText = "DIM: empty array descriptor initialization failed"
++                    Return 0
++                End If
++                Continue For
+             End If
+ 
+             Dim lowerBound As Integer
+diff --git a/src/semantic/mir_lower_array_dim.fbs b/src/semantic/mir_lower_array_dim.fbs
+index 3790feb..d00d1e9 100644
+--- a/src/semantic/mir_lower_array_dim.fbs
++++ b/src/semantic/mir_lower_array_dim.fbs
+@@ -286,13 +286,17 @@ Function MIRLowerArrayBoundsCall(ByRef ps As ParseState, ByVal nodeIdx As Intege
+         End If
+         Dim dimCount As Integer
+         dimCount = MIRChildCount(ps, firstBounds)
++        If dimCount = 0 And ps.ast.nodes(firstBounds).op = "UNALLOCATED_ARRAY" Then
++            dimCount = 1
++            runtimeForm = 1
++        End If
+         If dimNo > dimCount Then
+             errText = "mir: " & callName & " dimension " & LTrim(Str(dimNo)) & " is out of range: array " & arrayName & " has " & LTrim(Str(dimCount)) & " dimension(s)"
+             Return 0
+         End If
+         If dimCount = 1 Then
+             ' one dimension: constant only while it is declared once with literal bounds
+-            If declCount = 1 And allConst <> 0 Then
++            If runtimeForm = 0 And declCount = 1 And allConst <> 0 Then
+                 If MIRArrayDimBoundsConstAt(ps, firstBounds, 1, foldLower, foldUpper, errText) = 0 Then Return 0
+             Else
+                 runtimeForm = 1
+diff --git a/src/semantic/mir_lower_stmt_core_split.fbs b/src/semantic/mir_lower_stmt_core_split.fbs
+index 248bde5..de65aab 100644
+--- a/src/semantic/mir_lower_stmt_core_split.fbs
++++ b/src/semantic/mir_lower_stmt_core_split.fbs
+@@ -426,7 +426,11 @@ Private Function MIRLowerTopLevelStmtCoreA(ByRef ps As ParseState, ByVal stmtIdx
+                 End If
+                 Dim boundsNode As Integer
+                 boundsNode = MIRFindChildByKind(ps, ch, "DIM_BOUNDS")
+-                If boundsNode <> -1 And MIRChildCount(ps, boundsNode) = 1 Then
++                If boundsNode <> -1 And ps.ast.nodes(boundsNode).op = "UNALLOCATED_ARRAY" Then
++                    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_DIM, "", 6, varName, "0", "-1", LTrim(Str(dimElemBytes)), typeName, "UNALLOCATED"
++                    MIRRegisterArrayGlobal module, varName, typeName
++                    If fnIdx <> 0 Then MIRAppendFunctionLocal module, fnIdx, varName, "ARRAY"
++                ElseIf boundsNode <> -1 And MIRChildCount(ps, boundsNode) = 1 Then
+                     Dim lowerName As String
+                     Dim upperName As String
+                     Dim boundExpr As Integer

@@ -1,0 +1,307 @@
+diff --git a/native/uxb_runtime/uxb_runtime_mir.cpp b/native/uxb_runtime/uxb_runtime_mir.cpp
+index 2748f71..1f8d371 100644
+--- a/native/uxb_runtime/uxb_runtime_mir.cpp
++++ b/native/uxb_runtime/uxb_runtime_mir.cpp
+@@ -661,7 +661,7 @@ UxbValResult uxb_val_parse(const char* value) {
+ // TIP-P2: tipli parse cekirdegi (VALI8..VALU64, VALF32, VALF64; P3 ile +16 = N turleri).
+ // Tek kural kaynagi: doc/tasarim/UXB_TIP_P2_P6_TASARIM_VE_UYGULAMA_PLANI_20261118.md §2.2-2.3.
+ // Heap yok, sabit yigin tamponu (kUxbParseSig + 64 bayt). Tamsayilar F64'e ugramaz.
+-// F32 tek dogru yuvarlama (strtof); F64 strtod. 800 anlamli basamaktan sonrasi sticky basamak.
++// F64 strtod; F32 = F64 + orta nokta kesin karsilastirmasi (libc strtof kullanilmaz). 800 anlamli basamaktan sonrasi sticky basamak.
+ // Donus: 0 OK, 6101 bos, 6102 sozdizimi, 6103 aralik. bits: isaretli tamsayi 64 bite isaret genisletilmis,
+ // F32 binary32 bitleri (ust 32 bit 0), F64 binary64 bitleri. Hata durumunda *bits = 0.
+ enum { kUxbParseOk = 0, kUxbParseEmpty = 6101, kUxbParseSyntax = 6102, kUxbParseRange = 6103 };
+@@ -672,6 +672,65 @@ static inline bool uxb_parse_ws(char c) {
+     return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
+ }
+ 
++// F32 tek dogru yuvarlama, C kutuphanesinden bagimsiz. ucrtbase strtof tam orta noktalarda (ornek 75894.36328125)
++// cifte degil yukari yuvarliyor; F64->F32 donusumu ise yalniz F64 sonucu tam orta noktaya dustugunde yanilabilir.
++// Bu durumda ondalik metin (digits x 10^dexp) ile F64 deger (M x 2^E) sabit yigin buyuk sayisiyla kesin karsilastirilir.
++enum { kUxbBigLimbs = 128 };   // 4096 bit: orta nokta durumunda gereken en buyuk ~2900 bit
++struct UxbBig { uint32_t w[kUxbBigLimbs]; int n; };
++static void uxb_big_mul_small(UxbBig& b, uint32_t m) {
++    uint64_t carry = 0;
++    for (int i = 0; i < b.n; ++i) { const uint64_t t = uint64_t(b.w[i]) * m + carry; b.w[i] = uint32_t(t); carry = t >> 32; }
++    if (carry && b.n < kUxbBigLimbs) b.w[b.n++] = uint32_t(carry);
++}
++static void uxb_big_add_small(UxbBig& b, uint32_t a) {
++    uint64_t carry = a;
++    for (int i = 0; i < b.n && carry; ++i) { const uint64_t t = uint64_t(b.w[i]) + carry; b.w[i] = uint32_t(t); carry = t >> 32; }
++    if (carry && b.n < kUxbBigLimbs) b.w[b.n++] = uint32_t(carry);
++}
++static void uxb_big_pow10(UxbBig& b, long long e) {
++    while (e >= 9) { uxb_big_mul_small(b, 1000000000u); e -= 9; }
++    static const uint32_t p10[9] = {1u, 10u, 100u, 1000u, 10000u, 100000u, 1000000u, 10000000u, 100000000u};
++    if (e > 0) uxb_big_mul_small(b, p10[e]);
++}
++static void uxb_big_shl(UxbBig& b, long long bits) {
++    while (bits >= 31) { uxb_big_mul_small(b, 0x80000000u); bits -= 31; }
++    if (bits > 0) uxb_big_mul_small(b, 1u << bits);
++}
++static int uxb_big_cmp(const UxbBig& a, const UxbBig& b) {
++    if (a.n != b.n) return a.n < b.n ? -1 : 1;
++    for (int i = a.n - 1; i >= 0; --i) if (a.w[i] != b.w[i]) return a.w[i] < b.w[i] ? -1 : 1;
++    return 0;
++}
++// digits[0..nd) * 10^dexp  <=>  d (d > 0, sonlu). Donus -1 / 0 / 1.
++static int uxb_parse_cmp_dec_bin(const char* digits, std::size_t nd, long long dexp, double d) {
++    int e2 = 0;
++    const double m = std::frexp(d, &e2);
++    const uint64_t M = static_cast<uint64_t>(std::ldexp(m, 53));
++    const long long E = static_cast<long long>(e2) - 53;
++    UxbBig L; L.n = 1; L.w[0] = 0;
++    for (std::size_t i = 0; i < nd; ++i) { uxb_big_mul_small(L, 10u); uxb_big_add_small(L, uint32_t(digits[i] - '0')); }
++    UxbBig R; R.n = 2; R.w[0] = uint32_t(M); R.w[1] = uint32_t(M >> 32); if (R.w[1] == 0) R.n = 1;
++    if (dexp >= 0) uxb_big_pow10(L, dexp); else uxb_big_pow10(R, -dexp);
++    if (E >= 0) uxb_big_shl(R, E); else uxb_big_shl(L, -E);
++    return uxb_big_cmp(L, R);
++}
++// d = ondaligin dogru yuvarlanmis F64 (d >= 0). Donus: dogru yuvarlanmis F32 (tasmada +Inf).
++static float uxb_parse_f32_exact(const char* digits, std::size_t nd, long long dexp, double d) {
++    float f = static_cast<float>(d);
++    if (static_cast<double>(f) == d || d == 0.0) return f;
++    float g;
++    if (std::isinf(f)) g = std::numeric_limits<float>::max();
++    else g = std::nextafter(f, static_cast<double>(f) < d ? std::numeric_limits<float>::infinity() : 0.0f);
++    const double hi_f = std::isinf(f) ? std::ldexp(1.0, 128) : static_cast<double>(f);
++    const double mid = (hi_f + static_cast<double>(g)) * 0.5;   // iki binary32 komsunun ortasi F64'te tam
++    if (mid != d) return f;                                     // orta nokta degil: F64->F32 zaten dogru
++    const int c = uxb_parse_cmp_dec_bin(digits, nd, dexp, d);
++    if (c == 0) return f;                                       // gercek esitlik: donanim cifte yuvarladi
++    const float lo = (static_cast<double>(g) < hi_f) ? g : f;
++    const float hi = (static_cast<double>(g) < hi_f) ? f : g;
++    return c > 0 ? hi : lo;
++}
++
+ static int uxb_parse_num(const char* s, std::size_t n, int kind, int flags, uint64_t* bits) {
+     *bits = 0;
+     if (!s) n = 0;
+@@ -792,13 +851,11 @@ static int uxb_parse_num(const char* s, std::size_t n, int kind, int flags, uint
+     if (sticky) { buf[k++] = '1'; --dexp; }
+     if (dexp > 100000000LL) dexp = 100000000LL;
+     if (dexp < -100000000LL) dexp = -100000000LL;
++    const std::size_t ndig = k;
+     std::snprintf(buf + k, sizeof(buf) - k, "e%lld", dexp);
+     if (kind == 9) {
+-#if defined(__MINGW32__)
+-        float f = __mingw_strtof(buf, nullptr);   // gdtoa: tek dogru yuvarlama (MSVCRT strtof F64 uzerinden gecer)
+-#else
+-        float f = std::strtof(buf, nullptr);
+-#endif
++        const double d = std::strtod(buf, nullptr);
++        float f = std::isinf(d) ? std::numeric_limits<float>::infinity() : uxb_parse_f32_exact(buf, ndig, dexp, d);
+         if (std::isinf(f)) return kUxbParseRange;
+         if (neg) f = -f;
+         uint32_t u; std::memcpy(&u, &f, 4); *bits = u;
+diff --git a/src/common/float_text.fbs b/src/common/float_text.fbs
+index fd39505..3912a32 100644
+--- a/src/common/float_text.fbs
++++ b/src/common/float_text.fbs
+@@ -47,42 +47,8 @@ Dim Shared gUXBNumericParserBootstrap As UXBNumericParserBootstrap
+ Function UXBCrtStrtod Cdecl (ByVal text As ZString Ptr, ByVal endPtr As ZString Ptr Ptr) As Double
+     Return gUXBUcrtStrtod(text, endPtr)
+ End Function
+-
+-' TIP-P2: F32 parse needs ONE correct rounding. MSVCRT strtof goes through double (double rounding);
+-' resolve UCRT strtof the same way as strtod, once, before any user program executes.
+-Type UXBUcrtStrtofProc As Function Cdecl (ByVal text As ZString Ptr, ByVal endPtr As ZString Ptr Ptr) As Single
+-
+-Private Function UXBLoadRequiredNumericParserF32() As Any Ptr
+-    Dim handle As Any Ptr = DyLibLoad(Environ("SystemRoot") & "\System32\ucrtbase.dll")
+-    Dim entry As Any Ptr
+-    If handle <> 0 Then entry = DyLibSymbol(handle, "strtof")
+-    If entry = 0 Then
+-        Print "ERROR: required Windows numeric parser ucrtbase.dll!strtof is unavailable"
+-        End 70
+-    End If
+-    Return entry
+-End Function
+-
+-Dim Shared gUXBUcrtStrtof As UXBUcrtStrtofProc
+-
+-Type UXBNumericParserBootstrapF32
+-    initialized As Integer
+-    Declare Constructor()
+-End Type
+-
+-Constructor UXBNumericParserBootstrapF32()
+-    gUXBUcrtStrtof = CPtr(UXBUcrtStrtofProc, UXBLoadRequiredNumericParserF32())
+-    This.initialized = 1
+-End Constructor
+-
+-Dim Shared gUXBNumericParserBootstrapF32 As UXBNumericParserBootstrapF32
+-
+-Function UXBCrtStrtof Cdecl (ByVal text As ZString Ptr, ByVal endPtr As ZString Ptr Ptr) As Single
+-    Return gUXBUcrtStrtof(text, endPtr)
+-End Function
+ #else
+ Declare Function UXBCrtStrtod Cdecl Alias "strtod" (ByVal text As ZString Ptr, ByVal endPtr As ZString Ptr Ptr) As Double
+-Declare Function UXBCrtStrtof Cdecl Alias "strtof" (ByVal text As ZString Ptr, ByVal endPtr As ZString Ptr Ptr) As Single
+ #endif
+ 
+ Function UXBFloatLiteralValue(ByRef literalText As String) As Double
+diff --git a/src/common/uxb_parse_num.fbs b/src/common/uxb_parse_num.fbs
+index 624294a..ea8686e 100644
+--- a/src/common/uxb_parse_num.fbs
++++ b/src/common/uxb_parse_num.fbs
+@@ -1,7 +1,7 @@
+ #ifndef UXB_PARSE_NUM_FBS
+ #define UXB_PARSE_NUM_FBS
+ 
+-#include once "uxb_val_text.fbs"    ' UXBValHexDigit; float_text.fbs: UXBCrtStrtod / UXBCrtStrtof
++#include once "uxb_val_text.fbs"    ' UXBValHexDigit; float_text.fbs: UXBCrtStrtod (ucrtbase, dogru yuvarlamali)
+ 
+ ' ===========================================================================
+ ' TIP-P2 (Claude, 2026-11-18): tipli parse cekirdegi, native uxb_parse_num (uxb_runtime_mir.cpp) ile
+@@ -9,9 +9,10 @@
+ ' kind: 1 I8 2 U8 3 I16 4 U16 5 I32 6 U32 7 I64 8 U64 9 F32 10 F64. flags bit0 = LAX.
+ ' Donus: 0 OK, 6101 bos, 6102 sozdizimi, 6103 aralik. bitsOut: isaretli tamsayi 64 bite isaret
+ ' genisletilmis, F32 binary32 bitleri, F64 binary64 bitleri; hata durumunda 0.
+-' Heap yok: sabit yigin tamponu; tamsayilar F64'e ugramaz; F32 strtof ile TEK yuvarlama.
+-' Kanit: C++ ve JS aynasi Python Fraction kesin referansiyla 60240 girdi x 20 hucre esit
+-' (ai_koordinasyon/gelen_yamalar/20261118_claude_tip_p2/test). Bu FB aynasi bu ortamda DERLENMEDI.
++' Heap yok: sabit yigin tamponu; tamsayilar F64'e ugramaz. F32: libc strtof KULLANILMAZ (ucrtbase strtof tam
++' orta noktalarda yukari yuvarliyor, ornek 75894.36328125); F64 -> F32 donusumu yalniz F64 sonucu tam orta noktaya
++' dustugunde yanilabilir, o durumda ondalik metin ile F64 deger sabit yigin buyuk sayisiyla kesin karsilastirilir.
++' Kanit: build/claude_p2a_20261119/parite (Windows: FBC, MSYS g++ native, node JS) <-> Python Fraction kesin referans.
+ ' ===========================================================================
+ 
+ Const UXB_PARSE_OK = 0
+@@ -32,6 +33,115 @@ Private Function UXBParseFloatBits(ByVal kind As Long, ByVal v As Double) As ULo
+     Return *CPtr(ULongInt Ptr, @v)
+ End Function
+ 
++' ---- F32 kesin yuvarlama yardimcilari (native uxb_parse_f32_exact ile ayni) ----
++Const UXB_PARSE_BIG_LIMBS = 128                  ' 4096 bit; orta nokta durumunda en buyuk ~2900 bit
++
++Type UXBParseBig
++    w(0 To UXB_PARSE_BIG_LIMBS - 1) As ULong
++    n As Long
++End Type
++
++Private Sub UXBParseBigMulSmall(ByRef b As UXBParseBig, ByVal m As ULong)
++    Dim carry As ULongInt = 0
++    For i As Long = 0 To b.n - 1
++        Dim t As ULongInt = CULngInt(b.w(i)) * CULngInt(m) + carry
++        b.w(i) = CULng(t And &hFFFFFFFFull)
++        carry = t Shr 32
++    Next
++    If carry <> 0 AndAlso b.n < UXB_PARSE_BIG_LIMBS Then
++        b.w(b.n) = CULng(carry) : b.n += 1
++    End If
++End Sub
++
++Private Sub UXBParseBigAddSmall(ByRef b As UXBParseBig, ByVal a As ULong)
++    Dim carry As ULongInt = a
++    Dim i As Long = 0
++    While i < b.n AndAlso carry <> 0
++        Dim t As ULongInt = CULngInt(b.w(i)) + carry
++        b.w(i) = CULng(t And &hFFFFFFFFull)
++        carry = t Shr 32
++        i += 1
++    Wend
++    If carry <> 0 AndAlso b.n < UXB_PARSE_BIG_LIMBS Then
++        b.w(b.n) = CULng(carry) : b.n += 1
++    End If
++End Sub
++
++Private Sub UXBParseBigPow10(ByRef b As UXBParseBig, ByVal e As LongInt)
++    While e >= 9
++        UXBParseBigMulSmall b, 1000000000ul
++        e -= 9
++    Wend
++    Dim p As ULong = 1
++    While e > 0
++        p *= 10 : e -= 1
++    Wend
++    If p <> 1 Then UXBParseBigMulSmall b, p
++End Sub
++
++Private Sub UXBParseBigShl(ByRef b As UXBParseBig, ByVal bits As LongInt)
++    While bits >= 31
++        UXBParseBigMulSmall b, &h80000000ul
++        bits -= 31
++    Wend
++    If bits > 0 Then UXBParseBigMulSmall b, 1ul Shl CLng(bits)
++End Sub
++
++Private Function UXBParseBigCmp(ByRef a As UXBParseBig, ByRef b As UXBParseBig) As Long
++    If a.n <> b.n Then Return IIf(a.n < b.n, -1, 1)
++    For i As Long = a.n - 1 To 0 Step -1
++        If a.w(i) <> b.w(i) Then Return IIf(a.w(i) < b.w(i), -1, 1)
++    Next
++    Return 0
++End Function
++
++' digits[0..nd) x 10^dexp  <=>  d (d > 0, sonlu, F64 normal). Donus -1 / 0 / 1.
++Private Function UXBParseCmpDecBin(ByVal digits As Const UByte Ptr, ByVal nd As Integer, ByVal dexp As LongInt, ByVal d As Double) As Long
++    Dim db As ULongInt = *CPtr(ULongInt Ptr, @d)
++    Dim mant As ULongInt = (db And &hFFFFFFFFFFFFFull) Or &h10000000000000ull
++    Dim e2 As LongInt = CLngInt((db Shr 52) And &h7FFull) - 1075
++    Dim L As UXBParseBig
++    L.n = 1 : L.w(0) = 0
++    For i As Integer = 0 To nd - 1
++        UXBParseBigMulSmall L, 10
++        UXBParseBigAddSmall L, CULng(digits[i] - 48)
++    Next
++    Dim R As UXBParseBig
++    R.w(0) = CULng(mant And &hFFFFFFFFull) : R.w(1) = CULng(mant Shr 32) : R.n = 2
++    If dexp >= 0 Then UXBParseBigPow10 L, dexp Else UXBParseBigPow10 R, -dexp
++    If e2 >= 0 Then UXBParseBigShl R, e2 Else UXBParseBigShl L, -e2
++    Return UXBParseBigCmp(L, R)
++End Function
++
++' d = ondaligin dogru yuvarlanmis F64 (d >= 0). Donus: dogru yuvarlanmis binary32 bitleri (tasmada &h7F800000).
++Private Function UXBParseF32Exact(ByVal digits As Const UByte Ptr, ByVal nd As Integer, ByVal dexp As LongInt, ByVal d As Double) As ULong
++    Dim db As ULongInt = *CPtr(ULongInt Ptr, @d)
++    If (db And &h7FF0000000000000ull) = &h7FF0000000000000ull Then Return &h7F800000ul
++    If db = 0 Then Return 0
++    Dim f As Single = CSng(d)
++    Dim fb As ULong = *CPtr(ULong Ptr, @f)
++    If CDbl(f) = d Then Return fb
++    Dim hiF As Double
++    Dim gb As ULong
++    If fb = &h7F800000ul Then
++        Dim two128 As ULongInt = &h47F0000000000000ull     ' 2^128, bit deseninden (ondalik sabit yuvarlamasi yok)
++        hiF = *CPtr(Double Ptr, @two128)
++        gb = &h7F7FFFFFul
++    Else
++        hiF = CDbl(f)
++        gb = IIf(hiF < d, fb + 1ul, fb - 1ul)
++    End If
++    Dim g As Single = *CPtr(Single Ptr, @gb)
++    Dim mid As Double = (hiF + CDbl(g)) * 0.5           ' iki binary32 komsunun ortasi F64'te tam
++    If mid <> d Then Return fb
++    Dim c As Long = UXBParseCmpDecBin(digits, nd, dexp, d)
++    If c = 0 Then Return fb
++    If CDbl(g) < hiF Then
++        Return IIf(c > 0, fb, gb)
++    End If
++    Return IIf(c > 0, gb, fb)
++End Function
++
+ Function UXBParseNum(ByRef textValue As String, ByVal kind As Long, ByVal flags As Long, _
+                      ByRef bitsOut As ULongInt) As Long
+     bitsOut = 0
+@@ -206,6 +316,7 @@ Function UXBParseNum(ByRef textValue As String, ByVal kind As Long, ByVal flags
+     End If
+     If dexp > 100000000 Then dexp = 100000000
+     If dexp < -100000000 Then dexp = -100000000
++    Dim ndig As Integer = k
+     buf(k) = 101 : k += 1                               ' us yazimi: gecici STRING yok
+     Dim expMag As ULongInt = CULngInt(Abs(dexp))
+     If dexp < 0 Then
+@@ -223,9 +334,9 @@ Function UXBParseNum(ByRef textValue As String, ByVal kind As Long, ByVal flags
+     Next
+     buf(k) = 0
+     If kind = 9 Then
+-        Dim f As Single = UXBCrtStrtof(CPtr(ZString Ptr, @buf(0)), 0)
+-        Dim fb As ULong = *CPtr(ULong Ptr, @f)
+-        If (fb And &h7FFFFFFFul) = &h7F800000ul Then Return UXB_PARSE_RANGE
++        Dim dv As Double = UXBCrtStrtod(CPtr(ZString Ptr, @buf(0)), 0)
++        Dim fb As ULong = UXBParseF32Exact(@buf(0), ndig, dexp, dv)
++        If fb = &h7F800000ul Then Return UXB_PARSE_RANGE
+         If neg Then fb = fb Or &h80000000ul
+         bitsOut = CULngInt(fb)
+     Else

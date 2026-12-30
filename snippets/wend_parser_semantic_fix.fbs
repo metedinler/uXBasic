@@ -1,0 +1,32 @@
+' ADIM38 SNIPPET — WHILE ... WEND support
+' Target files:
+'   src/parser/parser/parser_stmt_loop.fbs or existing while parser file
+'   src/parser/parser_stmt_dispatch.fbs
+'   src/semantic/semantic_step3_gate.fbs
+'
+' Rule:
+'   WHILE cond
+'       ...
+'   WEND
+' is canonical legacy BASIC loop form.
+' WEND must be consumed as terminator, never validated as IDENT/symbol.
+
+' In statement dispatch, route WHILE to ParseWhileStmt.
+' In ParseWhileStmt, accept LOOP or WEND terminator depending source form.
+
+Private Function IsWendToken(ByRef tk As Token) As Integer
+    Return (UCase(Trim(tk.lexeme)) = "WEND")
+End Function
+
+' Pseudocode insertion inside ParseWhileStmt body loop:
+' Do While Not EOF
+'   If Cur is KEYWORD/IDENT "WEND" Then AdvanceTok ps: Exit Do
+'   If Cur is KEYWORD "LOOP" Then AdvanceTok ps: Exit Do
+'   child = ParseStatement(ps)
+'   ASTAddChild ps.ast, whileNode, child
+' Loop
+
+' Semantic guard:
+' If node.kind = "IDENT_EXPR" And UCase(node.value) = "WEND" Then
+'     semantic error: WEND leaked from parser; report parser bug, not unknown symbol.
+' End If

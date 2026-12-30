@@ -7,6 +7,7 @@ Const UXB_INTERP_EXT_CMP_ERROR As Long = (-2147483647 - 1)
 
 Declare Function UXBInterpExtLoadLibraryA Lib "kernel32" Alias "LoadLibraryA" (ByVal fileName As ZString Ptr) As Any Ptr
 Declare Function UXBInterpExtGetProcAddress Lib "kernel32" Alias "GetProcAddress" (ByVal moduleHandle As Any Ptr, ByVal symbolName As ZString Ptr) As Any Ptr
+Declare Function UXBInterpExtNumCompare(ByRef leftValueRaw As UXBInterpValue, ByRef rightValueRaw As UXBInterpValue, ByRef errText As String) As Long
 
 Type UXBInterpExtInitFn As Function Cdecl (ByVal kindText As ZString Ptr, ByVal valueText As ZString Ptr, ByVal precisionValue As Long) As Any Ptr
 Type UXBInterpExtToStrFn As Function Cdecl (ByVal kindText As ZString Ptr, ByVal handle As Any Ptr, ByVal textOut As ZString Ptr, ByVal textCapacity As Long) As Long
@@ -155,7 +156,8 @@ End Function
 Function UXBInterpExtNumApplyDeclared(ByRef v As UXBInterpValue, ByRef declaredType As String, ByRef handled As Integer) As UXBInterpValue
     handled = 0
     ' Hot path (every typed store): no text is built unless the declared type can be a big integer.
-    If InStr(declaredType, "BIG") = 0 AndAlso InStr(declaredType, "big") = 0 AndAlso InStr(declaredType, "Big") = 0 Then Return v
+    If InStr(declaredType, "BIG") = 0 AndAlso InStr(declaredType, "big") = 0 AndAlso InStr(declaredType, "Big") = 0 _
+       AndAlso InStr(declaredType, "BALL") = 0 AndAlso InStr(declaredType, "ball") = 0 AndAlso InStr(declaredType, "Ball") = 0 Then Return v
     Dim t As String = UCase(Trim(declaredType))
     If Left(t, 5) = "TYPE_" Then t = Mid(t, 6)
     ' S-416 (2026-12-29): BIGF / BIGD / BALL get the same widening as BIGI; before this a machine number stored into them
@@ -193,10 +195,17 @@ Function UXBInterpExtNumBinary(ByVal opName As String, ByRef leftValueRaw As UXB
     End If
     Dim precisionValue As Integer = leftValue.externalPrecision
     If rightValue.externalPrecision > precisionValue Then precisionValue = rightValue.externalPrecision
+    Dim opUpper As String = UCase(Trim(opName))
+    If opUpper = "DIV" OrElse opUpper = "IDIV" Then
+        Dim zeroValue As UXBInterpValue = UXBInterpExtNumCreate(kindText, "0", precisionValue, errText)
+        If UXBInterpIsError(zeroValue) <> 0 Then Return zeroValue
+        Dim divisorCmp As Long = UXBInterpExtNumCompare(rightValue, zeroValue, errText)
+        If divisorCmp = UXB_INTERP_EXT_CMP_ERROR Then Return UXBInterpValueError(UXB_INTERP_ERR_RUNTIME_SERVICE, errText)
+        If divisorCmp = 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, kindText & " operation failed: /")
+    End If
     Dim resultValue As UXBInterpValue = UXBInterpExtNumCreate(kindText, "0", precisionValue, errText)
     If UXBInterpIsError(resultValue) <> 0 Then Return resultValue
 
-    Dim opUpper As String = UCase(Trim(opName))
     Dim symbolName As String
     If kindText = "BIGI" Then
         Select Case opUpper

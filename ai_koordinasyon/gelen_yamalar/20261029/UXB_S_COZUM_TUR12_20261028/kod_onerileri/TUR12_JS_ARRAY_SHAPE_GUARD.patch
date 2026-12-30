@@ -1,0 +1,168 @@
+diff --git a/runtime/js/common/ux_runtime_core.js b/runtime/js/common/ux_runtime_core.js
+index 9120462..4feca67 100644
+--- a/runtime/js/common/ux_runtime_core.js
++++ b/runtime/js/common/ux_runtime_core.js
+@@ -267,16 +267,31 @@
+     },
+   };
+ 
+-  // S-097/S-101: check the original JS integer index *before* it can be
+-  // truncated by bitwise conversion.  A 2^32 index must never alias element 0.
+-  const arrayIndex = (array, index) => {
++  // S-097/S-101: validate JS integer bounds before allocation, preserve,
++  // or address calculation.  Bitwise 32-bit coercion is never valid here.
++  const checkedArrayShape = (length, lower, allowEmpty) => {
++    const n = Number(length), lo = Number(lower);
++    if (!Number.isSafeInteger(n) || n < (allowEmpty ? 0 : 1) || n > 268435455) {
++      return fail("UXB_ARRAY_SIZE", "array invalid length");
++    }
++    if (!Number.isSafeInteger(lo) || lo > Number.MAX_SAFE_INTEGER - (n - 1) || lo < Number.MIN_SAFE_INTEGER - (n - 1)) {
++      return fail("UXB_ARRAY_BOUNDS", "array lower/upper bound is not a safe integer");
++    }
++    return { n, lo };
++  };
++  const arrayBounds = (array) => {
+     if (!Array.isArray(array)) return fail("UXB_ARRAY_TARGET_MISSING", "array target is not an array");
+-    const ix = Number(index);
+     const lo = Number(array.__uxbLower ?? 0);
+-    if (!Number.isSafeInteger(ix) || !Number.isSafeInteger(lo)) {
+-      return fail("UXB_ARRAY_INDEX", "array index out of bounds");
++    if (!Number.isSafeInteger(lo) || lo > Number.MAX_SAFE_INTEGER - (array.length - 1) || lo < Number.MIN_SAFE_INTEGER - (array.length - 1)) {
++      return fail("UXB_ARRAY_BOUNDS", "array lower/upper bound is not a safe integer");
+     }
+-    const offset = ix - lo;
++    return { lo, hi: lo + array.length - 1 };
++  };
++  const arrayIndex = (array, index) => {
++    const bounds = arrayBounds(array);
++    const ix = Number(index);
++    if (!Number.isSafeInteger(ix)) return fail("UXB_ARRAY_INDEX", "array index out of bounds");
++    const offset = ix - bounds.lo;
+     if (!Number.isSafeInteger(offset) || offset < 0 || offset >= array.length) {
+       return fail("UXB_ARRAY_INDEX", "array index out of bounds");
+     }
+@@ -285,17 +300,19 @@
+ 
+   uxb.data = {
+     arrayNew(length = 0, fill = 0, lower = 0) {
+-      const arr = Array(Number(length) || 0).fill(fill);
+-      arr.__uxbLower = Number(lower) || 0;
++      const { n, lo } = checkedArrayShape(length, lower, true);
++      const arr = Array(n).fill(fill);
++      arr.__uxbLower = lo;
+       return arr;
+     },
+     arrayResize(array, length, fill = 0, lower = 0, preserve = false) {
+       if (!Array.isArray(array)) return fail("UXB_ARRAY_TARGET_MISSING", "REDIM target is not an array");
+-      const n = Number(length), lo = Number(lower);
+-      if (!Number.isInteger(n) || n < 1 || n > 268435455) return fail("UXB_ARRAY_SIZE", "array invalid bounds or byte size overflow");
+-      const next = Array(n).fill(fill), oldLo = Number(array.__uxbLower) || 0;
++      const { n, lo } = checkedArrayShape(length, lower, false);
++      const { lo: oldLo, hi: oldHi } = arrayBounds(array);
++      // Construct the replacement before mutating the original descriptor.
++      const next = Array(n).fill(fill);
+       if (preserve) {
+-        const first = Math.max(lo, oldLo), last = Math.min(lo + n - 1, oldLo + array.length - 1);
++        const first = Math.max(lo, oldLo), last = Math.min(lo + n - 1, oldHi);
+         for (let i = first; i <= last; i++) next[i-lo] = array[i-oldLo];
+       }
+       // Preserve descriptor identity for forwarded array parameters.
+@@ -333,12 +350,10 @@
+     // S-101: LBOUND/UBOUND of an array whose bounds exist only at run time (REDIM'd array,
+     // `arr AS T[]` parameter). Compile-time bounds are folded to constants by the lowering.
+     arrayLBound(array) {
+-      if (!Array.isArray(array)) return fail("UXB_ARRAY_TARGET_MISSING", "LBOUND target is not an array");
+-      return Number(array.__uxbLower) || 0;
++      return arrayBounds(array).lo;
+     },
+     arrayUBound(array) {
+-      if (!Array.isArray(array)) return fail("UXB_ARRAY_TARGET_MISSING", "UBOUND target is not an array");
+-      return (Number(array.__uxbLower) || 0) + array.length - 1;
++      return arrayBounds(array).hi;
+     },
+     memoryRefArray(array, elementBytes = 8) {
+       if (!Array.isArray(array)) return fail("UXB_ARRAY_MEMORY_REF", "memoryRefArray requires an array");
+diff --git a/src/codegen/js/runtime/js_runtime_embedded_generated.fbs b/src/codegen/js/runtime/js_runtime_embedded_generated.fbs
+index 8f64b36..d06e355 100644
+--- a/src/codegen/js/runtime/js_runtime_embedded_generated.fbs
++++ b/src/codegen/js/runtime/js_runtime_embedded_generated.fbs
+@@ -275,16 +275,31 @@ Function UXBJsEmbeddedRuntimeText() As String
+     s &= "    }," & Chr(10)
+     s &= "  };" & Chr(10)
+     s &= "" & Chr(10)
+-    s &= "  // S-097/S-101: check the original JS integer index *before* it can be" & Chr(10)
+-    s &= "  // truncated by bitwise conversion.  A 2^32 index must never alias element 0." & Chr(10)
+-    s &= "  const arrayIndex = (array, index) => {" & Chr(10)
++    s &= "  // S-097/S-101: validate JS integer bounds before allocation, preserve," & Chr(10)
++    s &= "  // or address calculation.  Bitwise 32-bit coercion is never valid here." & Chr(10)
++    s &= "  const checkedArrayShape = (length, lower, allowEmpty) => {" & Chr(10)
++    s &= "    const n = Number(length), lo = Number(lower);" & Chr(10)
++    s &= "    if (!Number.isSafeInteger(n) || n < (allowEmpty ? 0 : 1) || n > 268435455) {" & Chr(10)
++    s &= "      return fail(""UXB_ARRAY_SIZE"", ""array invalid length"");" & Chr(10)
++    s &= "    }" & Chr(10)
++    s &= "    if (!Number.isSafeInteger(lo) || lo > Number.MAX_SAFE_INTEGER - (n - 1) || lo < Number.MIN_SAFE_INTEGER - (n - 1)) {" & Chr(10)
++    s &= "      return fail(""UXB_ARRAY_BOUNDS"", ""array lower/upper bound is not a safe integer"");" & Chr(10)
++    s &= "    }" & Chr(10)
++    s &= "    return { n, lo };" & Chr(10)
++    s &= "  };" & Chr(10)
++    s &= "  const arrayBounds = (array) => {" & Chr(10)
+     s &= "    if (!Array.isArray(array)) return fail(""UXB_ARRAY_TARGET_MISSING"", ""array target is not an array"");" & Chr(10)
+-    s &= "    const ix = Number(index);" & Chr(10)
+     s &= "    const lo = Number(array.__uxbLower ?? 0);" & Chr(10)
+-    s &= "    if (!Number.isSafeInteger(ix) || !Number.isSafeInteger(lo)) {" & Chr(10)
+-    s &= "      return fail(""UXB_ARRAY_INDEX"", ""array index out of bounds"");" & Chr(10)
++    s &= "    if (!Number.isSafeInteger(lo) || lo > Number.MAX_SAFE_INTEGER - (array.length - 1) || lo < Number.MIN_SAFE_INTEGER - (array.length - 1)) {" & Chr(10)
++    s &= "      return fail(""UXB_ARRAY_BOUNDS"", ""array lower/upper bound is not a safe integer"");" & Chr(10)
+     s &= "    }" & Chr(10)
+-    s &= "    const offset = ix - lo;" & Chr(10)
++    s &= "    return { lo, hi: lo + array.length - 1 };" & Chr(10)
++    s &= "  };" & Chr(10)
++    s &= "  const arrayIndex = (array, index) => {" & Chr(10)
++    s &= "    const bounds = arrayBounds(array);" & Chr(10)
++    s &= "    const ix = Number(index);" & Chr(10)
++    s &= "    if (!Number.isSafeInteger(ix)) return fail(""UXB_ARRAY_INDEX"", ""array index out of bounds"");" & Chr(10)
++    s &= "    const offset = ix - bounds.lo;" & Chr(10)
+     s &= "    if (!Number.isSafeInteger(offset) || offset < 0 || offset >= array.length) {" & Chr(10)
+     s &= "      return fail(""UXB_ARRAY_INDEX"", ""array index out of bounds"");" & Chr(10)
+     s &= "    }" & Chr(10)
+@@ -293,17 +308,19 @@ Function UXBJsEmbeddedRuntimeText() As String
+     s &= "" & Chr(10)
+     s &= "  uxb.data = {" & Chr(10)
+     s &= "    arrayNew(length = 0, fill = 0, lower = 0) {" & Chr(10)
+-    s &= "      const arr = Array(Number(length) || 0).fill(fill);" & Chr(10)
+-    s &= "      arr.__uxbLower = Number(lower) || 0;" & Chr(10)
++    s &= "      const { n, lo } = checkedArrayShape(length, lower, true);" & Chr(10)
++    s &= "      const arr = Array(n).fill(fill);" & Chr(10)
++    s &= "      arr.__uxbLower = lo;" & Chr(10)
+     s &= "      return arr;" & Chr(10)
+     s &= "    }," & Chr(10)
+     s &= "    arrayResize(array, length, fill = 0, lower = 0, preserve = false) {" & Chr(10)
+     s &= "      if (!Array.isArray(array)) return fail(""UXB_ARRAY_TARGET_MISSING"", ""REDIM target is not an array"");" & Chr(10)
+-    s &= "      const n = Number(length), lo = Number(lower);" & Chr(10)
+-    s &= "      if (!Number.isInteger(n) || n < 1 || n > 268435455) return fail(""UXB_ARRAY_SIZE"", ""array invalid bounds or byte size overflow"");" & Chr(10)
+-    s &= "      const next = Array(n).fill(fill), oldLo = Number(array.__uxbLower) || 0;" & Chr(10)
++    s &= "      const { n, lo } = checkedArrayShape(length, lower, false);" & Chr(10)
++    s &= "      const { lo: oldLo, hi: oldHi } = arrayBounds(array);" & Chr(10)
++    s &= "      // Construct the replacement before mutating the original descriptor." & Chr(10)
++    s &= "      const next = Array(n).fill(fill);" & Chr(10)
+     s &= "      if (preserve) {" & Chr(10)
+-    s &= "        const first = Math.max(lo, oldLo), last = Math.min(lo + n - 1, oldLo + array.length - 1);" & Chr(10)
++    s &= "        const first = Math.max(lo, oldLo), last = Math.min(lo + n - 1, oldHi);" & Chr(10)
+     s &= "        for (let i = first; i <= last; i++) next[i-lo] = array[i-oldLo];" & Chr(10)
+     s &= "      }" & Chr(10)
+     s &= "      // Preserve descriptor identity for forwarded array parameters." & Chr(10)
+@@ -341,12 +358,10 @@ Function UXBJsEmbeddedRuntimeText() As String
+     s &= "    // S-101: LBOUND/UBOUND of an array whose bounds exist only at run time (REDIM'd array," & Chr(10)
+     s &= "    // `arr AS T[]` parameter). Compile-time bounds are folded to constants by the lowering." & Chr(10)
+     s &= "    arrayLBound(array) {" & Chr(10)
+-    s &= "      if (!Array.isArray(array)) return fail(""UXB_ARRAY_TARGET_MISSING"", ""LBOUND target is not an array"");" & Chr(10)
+-    s &= "      return Number(array.__uxbLower) || 0;" & Chr(10)
++    s &= "      return arrayBounds(array).lo;" & Chr(10)
+     s &= "    }," & Chr(10)
+     s &= "    arrayUBound(array) {" & Chr(10)
+-    s &= "      if (!Array.isArray(array)) return fail(""UXB_ARRAY_TARGET_MISSING"", ""UBOUND target is not an array"");" & Chr(10)
+-    s &= "      return (Number(array.__uxbLower) || 0) + array.length - 1;" & Chr(10)
++    s &= "      return arrayBounds(array).hi;" & Chr(10)
+     s &= "    }," & Chr(10)
+     s &= "    memoryRefArray(array, elementBytes = 8) {" & Chr(10)
+     s &= "      if (!Array.isArray(array)) return fail(""UXB_ARRAY_MEMORY_REF"", ""memoryRefArray requires an array"");" & Chr(10)

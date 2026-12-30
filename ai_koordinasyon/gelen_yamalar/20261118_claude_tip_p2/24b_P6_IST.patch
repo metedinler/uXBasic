@@ -1,0 +1,64 @@
+diff --git a/src/semantic/semantic_naming.fbs b/src/semantic/semantic_naming.fbs
+index 76866ac..b74ab30 100644
+--- a/src/semantic/semantic_naming.fbs
++++ b/src/semantic/semantic_naming.fbs
+@@ -15,8 +15,7 @@
+ '   VAL, VAL(OF T, ..)  VALF64 / VALI8..VALU64 / VALF32 (parser'da reddedilir; NAN/INF ic VAL'i haric)
+ '   VALINT              VALI32
+ '   SQRT                SQR (parser'da reddedilir)
+-'   BOOL(x), AS BOOL    BOOLEAN
+-'   AS VARIANT          ANY
++'   BOOL(x)             BOOLEAN   (AS BOOL / AS VARIANT parser'da bilinmeyen tip: unknown type)
+ '   NULL NOTHING NIL    NONE (semantic_null_literal.fbs)
+ ' Kullanici ayni adla rutin tanimladiysa (S-288) o rutin kastedilir, dokunulmaz.
+ ' ===========================================================================
+@@ -41,14 +40,6 @@ Private Function SemNmRemovedCall(ByRef nameUpper As String) As String
+     Return ""
+ End Function
+ 
+-Private Function SemNmRemovedType(ByRef nameUpper As String) As String
+-    Select Case nameUpper
+-    Case "BOOL", "TYPE_BOOL": Return "BOOLEAN"
+-    Case "VARIANT", "TYPE_VARIANT": Return "ANY"
+-    End Select
+-    Return ""
+-End Function
+-
+ Private Function SemNmWhere(ByRef ps As ParseState, ByVal node As Integer) As String
+     Return " (satir " & LTrim(Str(ps.ast.nodes(node).lineNo)) & ")"
+ End Function
+@@ -105,17 +96,6 @@ Private Function SemNormalizeCanonicalNames(ByRef ps As ParseState, ByRef errTex
+     Dim originalCount As Integer = ps.ast.count
+     For i As Integer = 0 To originalCount - 1
+         Dim k As String = UCase(Trim(ps.ast.nodes(i).kind))
+-        If k = "TYPE_REF" Then
+-            Dim tv As String = UCase(Trim(ps.ast.nodes(i).value))
+-            Dim tl As String = UCase(Trim(ps.ast.nodes(i).lexemeSnippet))
+-            Dim repl As String = SemNmRemovedType(tv)
+-            If repl = "" Then repl = SemNmRemovedType(tl)
+-            If repl <> "" Then
+-                errText = "semantic: tip " & IIf(SemNmRemovedType(tv) <> "", tv, tl) & " kaldirildi; " & repl & " kullanin (TIP-P6)" & SemNmWhere(ps, i)
+-                Return 0
+-            End If
+-            Continue For
+-        End If
+         If k <> "CALL_EXPR" And k <> "CALL_STMT" Then Continue For
+         Dim nm As String = UCase(Trim(ps.ast.nodes(i).value))
+         Dim opText As String = Trim(ps.ast.nodes(i).op)
+@@ -136,6 +116,16 @@ Private Function SemNormalizeCanonicalNames(ByRef ps As ParseState, ByRef errTex
+             Continue For
+         End If
+         If opText <> "" Then Continue For
++        ' IS.T(x) noktali ad olarak gelir (CALL_EXPR value = "IS.T")
++        If Left(nm, 3) = "IS." AndAlso k = "CALL_EXPR" AndAlso InStr(4, nm, ".") = 0 Then
++            Dim ax2 As Integer = ps.ast.nodes(i).firstChild
++            If ax2 < 0 OrElse ps.ast.nodes(ax2).nextSibling >= 0 Then
++                errText = "semantic: " & nm & " tek arguman alir" & SemNmWhere(ps, i)
++                Return 0
++            End If
++            If SemNmLowerIsType(ps, i, ax2, Mid(nm, 4), errText) = 0 Then Return 0
++            Continue For
++        End If
+         If SemTnFindRoutine(ps, nm) >= 0 Then Continue For
+ 
+         Dim internalName As String = SemNmCanonical(nm)

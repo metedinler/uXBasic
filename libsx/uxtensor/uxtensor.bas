@@ -45,6 +45,20 @@ FUNCTION SliceAxis0(t AS U64, start AS I64, count AS I64) AS U64
     RETURN CALL(DLL, "uxtensor.dll", "uxtensor_slice_axis0_copy", PTR, CDECL, "PTR,I64,I64", t, start, count)
 END FUNCTION
 
+' R2 v5: ROLL/SHIFT yeni tensor dondurur (kaynak degismez). Pozitif miktar sola, negatif saga; axis -1 = son eksen,
+' 0 = ilk eksen; rank disi eksen acik hata. SHIFT bosalan yerleri fill ile doldurur (dtype'a donusur).
+FUNCTION Roll(t AS U64, amount AS I64, axis AS I32) AS U64
+    DIM r AS U64 = CALL(DLL, "uxtensor.dll", "uxtensor_roll", PTR, CDECL, "PTR,I64,I32", t, amount, axis)
+    IF r = 0 THEN THROW "UXB_TENSOR_AXIS_RANGE: ROLL axis is outside the tensor rank"
+    RETURN r
+END FUNCTION
+
+FUNCTION Shift(t AS U64, amount AS I64, axis AS I32, fill AS F64) AS U64
+    DIM r AS U64 = CALL(DLL, "uxtensor.dll", "uxtensor_shift", PTR, CDECL, "PTR,I64,I32,F64", t, amount, axis, fill)
+    IF r = 0 THEN THROW "UXB_TENSOR_AXIS_RANGE: SHIFT axis is outside the tensor rank"
+    RETURN r
+END FUNCTION
+
 FUNCTION DType(t AS U64) AS I32
     RETURN CALL(DLL, "uxtensor.dll", "uxtensor_dtype", I32, CDECL, "PTR", t)
 END FUNCTION
