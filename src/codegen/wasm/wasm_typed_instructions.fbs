@@ -529,11 +529,24 @@ Private Function UXBWasmTypedInstruction(ByRef m As MIRModule, ByRef ins As MIRI
         Case "U16": afCode = 4
         Case "I32": afCode = 5
         Case "U32": afCode = 6
+        Case "I64": afCode = 7
+        Case "U64": afCode = 8
         Case "F32": afCode = 9
         Case "F64": afCode = 10
         Case "STRING": afCode = 11
         Case Else: errText = "WASM ARRAY_FIELD type not supported: " & afType: Return ""
         End Select
+        If afType = "I64" Then
+            s = UXBWasmTypedValue(ins.operands(0), "I32") & UXBWasmTypedValue(ins.operands(1), "I32")
+            s &= "      i32.const " & LTrim(Str(ValLng(ins.operands(4 + afStore)))) & Chr(10)
+            If afStore <> 0 Then
+                s &= UXBWasmTypedValue(ins.operands(3), "I64")
+                s &= "      call $ux_array_field_i64_store" & Chr(10) & "      drop" & Chr(10)
+                Return s
+            End If
+            s &= "      call $ux_array_field_i64_load" & Chr(10)
+            Return s & UXBWasmEmitVarSet(ins.result)
+        End If
         s = "      i32.const " & IIf(afStore <> 0, "87", "86") & Chr(10)
         s &= UXBWasmTypedValue(ins.operands(0), "F64") & UXBWasmTypedValue(ins.operands(1), "F64")
         s &= "      f64.const " & LTrim(Str(ValLng(ins.operands(4 + afStore)) * 16 + afCode)) & Chr(10)

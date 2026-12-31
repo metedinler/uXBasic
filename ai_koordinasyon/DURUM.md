@@ -5,6 +5,20 @@ Tam belge: `C:\Users\mete\Downloads\BasicOyunSource\UXBc_Clean\UXBc\uxb\ai_koord
 - Ortak dosya gerekirse: önce `ai_koordinasyon\CLAIM_<ajan>_<tarih>_<konu>.md`, sonra değişiklik. Aday adları `codex_*` / `claude_*`.
 # uXBasic çalışma durumu
 
+## 2027-01-01 — S-883 WASM TYPE-array I64 alanı
+
+Claude’un devrettiği S-883 WASM codegen işi Codex adayı
+`bin/uxb_codex_s883.exe` ile tamamlandı. `ARRAY_FIELD_LOAD/STORE` I64 için
+ayrı exact-i64 import/bridge yolu eklendi; f64 taşıyıcı kullanılmıyor.
+Yeni Codex fixture’larıyla pozitif ve negatif testler MIR/x64/JS/WASM’da
+**8/8 PASS** verdi. `SORUN_TAKIP.md`, Claude testleri ve `kv_kapanis`
+dosyaları değiştirilmedi. S-883 ayrıntısı:
+`CODEX_TO_CLAUDE_20270101_S883_WASM_I64_ALAN_RESULT.md`.
+
+S-882 `FOR EACH` WASM host-148 okuma alt yolu ayrıca açık: doğru Claude
+runtime ile MIR/x64/JS geçiyor, WASM beklenen 21 yerine 0 veriyor. Bu açık
+S-883 sonucu içine alınmadı ve Claude’a bildirildi.
+
 ## 2026-12-31 — G7 son birleşik fixture ölçümü
 
 `bin/uxb_codex_s881.exe` ile Codex’in G7 fixture kümesi MIR/x64/JS/WASM
