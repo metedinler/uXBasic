@@ -5611,24 +5611,26 @@ an` olup olmadığıyla denetleyin
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
 
 ## S-261 — [G-KUT-12] `uxjsruntime`: `JsBootstrapUxb` çağrılmadan `JsResultJson` sessizce boş metin döndürür (hata iletisi yoktur) (AST, MIR, x64)
-**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** AST, MIR, x64 · **Kılavuz kaydı:** G-KUT-12 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` (2027-01-01 doğrulandı) · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** AST, MIR, x64 · **Kılavuz kaydı:** G-KUT-12 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 `uxjsruntime`: `JsBootstrapUxb` çağrılmadan `JsResultJson` sessizce boş metin döndürür (hata iletisi yoktur)
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Her bağlamdan sonra `JsBootstrapUxb(bağlam, "runtime/js/common/ux_runtime_core.js", "runtime/js/quickjs/ux_runtime_quickjs.js")` çağırın
 **Hedef:** Hata sessiz geçmez (İlke 2): ya doğru sonuç ya da anlaşılır açık ret.
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
 
+**Doğrulama (2027-01-01, Claude):** Kod değişikliği gerekmedi: `runtime_ext\uxjsruntime\uxjsrt.c` `uxjs_result_json` kodlayıcı (`__uxbEncodeResult`) yoksa artık `UXJS_RESULT_ENCODER_MISSING`, geçersiz sonuç tutamacında `UXJS_RESULT_HANDLE_INVALID` yazar; `JsLastError(bağlam)` ikisini de verir (kayıttan sonraki bir sürümde düzeltilmiş). Not: `JsEval` sonuç tutamacı değil başarı bayrağı (1) döndürür; sonuç tutamacını `JsCall`/`JsCallAwait` verir. Test: `tests/kv_kapanis/s261_jsruntime_bootstrap_yok` (MIR+x64).
 ## S-262 — [G-KUT-13] `uxpython`: `PythonInt` int64'e sığmayan sayıda (örn (AST, MIR, x64)
-**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** AST, MIR, x64 · **Kılavuz kaydı:** G-KUT-13 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` (2027-01-01) · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** AST, MIR, x64 · **Kılavuz kaydı:** G-KUT-13 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 `uxpython`: `PythonInt` int64'e sığmayan sayıda (örn. 25 faktöriyel) sessizce `-1` döndürür. Kütüphane kendi Python'unu getirmez; `PythonOpen("", …)` makinede bulduğu bir Python'u yükler (bu makinede 3.13.5), sürüm makineye göre değişir
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Büyük sayıları `PythonString` ile alın; sürümü `PythonRuntimeVersion` ile sorun
 **Hedef:** Hata sessiz geçmez (İlke 2): ya doğru sonuç ya da anlaşılır açık ret.
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
 
+**Düzeltme (2027-01-01, Claude):** `uxpython_to_i64` taşmayı zaten `PyErr_Occurred` ile yakalıyordu (sessizlik kayıttan sonra giderilmiş), ama ileti `Python value is not an integer` diyerek taşmayı tamsayı olmayan değerle karıştırıyordu. İleti `Python value cannot be converted to I64 (not an integer, or outside -2^63..2^63-1): <class 'OverflowError'>: int too big to convert` oldu; başarı iletiyi temizler. Dönüş `-1` (Python C API'sinin hata değeri) korunur, `PythonError(oturum)` ile ayırt edilir. Python'un makineden yüklenmesi kütüphanenin bilinçli sınırıdır (README). DLL gcc ile yeniden derlendi (`-Werror` temiz); eski `build\claude_yedek_fbdll_20270101\`. Test: `tests/kv_kapanis/s262_uxpython_int_tasma` (MIR+x64; makinede Python gerekir).
 ## S-263 — [G-KUT-15] `uxstats2`: geçersiz girdi çoğu işlevde 
 an` verir (boş vektör, serbestlik derecesi 0 ya da eksi, oran p0 = 1.5) ama … (AST, MIR, x64)
-**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** AST, MIR, x64 · **Kılavuz kaydı:** G-KUT-15 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` (2027-01-01) · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** AST, MIR, x64 · **Kılavuz kaydı:** G-KUT-15 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 `uxstats2`: geçersiz girdi çoğu işlevde 
 an` verir (boş vektör, serbestlik derecesi 0 ya da eksi, oran p0 = 1.5) ama tutarsız girdi bazen anlamsız değer üretir (`OnePropZStat(7, 5, 0.5)`: başarı sayısı deneme sayısından büyük, sonuç 4.0249). `PosthocScheffeF` standart Scheffé F'ini değil `k-1`'e bölünmemiş t² değerini verir
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Girdiyi önceden doğrulayın ve sonucu 
@@ -5637,6 +5639,7 @@ an` için denetleyin; Scheffé için sonucu `k-1`'e bölün
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
 
+**Düzeltme (2027-01-01, Claude):** `runtime_ext\uxstats2\uxstats2.c`: (1) `uxstats2_one_prop_z_stat` başarı sayısını denetlemiyordu; `succ<0` ya da `succ>n` artık NaN (kütüphanenin geçersiz girdi sözleşmesi). (2) `uxstats2_posthoc_scheffe_f` t² döndürüyordu; Scheffé F = t²/(k−1) olarak `dfb`'ye bölünür (`dfb<=0` → NaN). El hesabı: gruplar {1,2,3},{4,5,6},{7,8,9}, MSE=1 → F(1,2)=13.5/2=6.75, F(1,3)=54/2=27. DLL gcc ile yeniden derlendi; eski `build\claude_yedek_fbdll_20270101\`. Test: `tests/kv_kapanis/s263_uxstats2_scheffe` (MIR+x64).
 ## S-264 — [G-KUT-16] `uxmathcore`: tamponun tipine sığmayan değer sessizce bozulur (I32 tamponuna `3000000000` → `-2147483648`; … (AST, MIR, x64)
 **Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` (2027-01-01) · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** AST, MIR, x64 · **Kılavuz kaydı:** G-KUT-16 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 `uxmathcore`: tamponun tipine sığmayan değer sessizce bozulur (I32 tamponuna `3000000000` → `-2147483648`; `UXMC_BufferCast` ile U8'e çevirmek mod 256 alır: 100000 → 160); sıfır ve eksi uzunlukta tampon yine de geçerli bir tutamaç verir
