@@ -41,6 +41,11 @@ FUNCTION UXMC_Version() AS I32
     RETURN r
 END FUNCTION
 
+' S-264: reason of the last refused store/cast/create ("" after a success).
+FUNCTION UXMC_LastError() AS STRING
+    RETURN CALL(DLL, "uxmathcore.dll", "uxmathcore_last_error", STRPTR, CDECL)
+END FUNCTION
+
 FUNCTION UXMC_TypeSize(typeId AS I32) AS I32
     DIM r AS I32
     r = CALL(DLL, "uxmathcore.dll", "uxmathcore_type_size", I32, CDECL, "I32", typeId)

@@ -13,6 +13,11 @@ FUNCTION Version() AS I32
     RETURN CALL(DLL, "uxtensor.dll", "uxtensor_version", I32, CDECL)
 END FUNCTION
 
+' S-257: reason of the last refused call ("" after a success); also tells a stored NaN from an out-of-range Get.
+FUNCTION LastError() AS STRING
+    RETURN CALL(DLL, "uxtensor.dll", "uxtensor_last_error", STRPTR, CDECL)
+END FUNCTION
+
 FUNCTION Backend() AS STRING
     RETURN CALL(DLL, "uxtensor.dll", "uxtensor_backend", STRPTR, CDECL)
 END FUNCTION
