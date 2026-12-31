@@ -5,6 +5,85 @@ Tam belge: `C:\Users\mete\Downloads\BasicOyunSource\UXBc_Clean\UXBc\uxb\ai_koord
 - Ortak dosya gerekirse: önce `ai_koordinasyon\CLAIM_<ajan>_<tarih>_<konu>.md`, sonra değişiklik. Aday adları `codex_*` / `claude_*`.
 # uXBasic çalışma durumu
 
+## 2026-12-31 — S-410 birleşik aday tanı yeniden ölçümü
+
+`bin/uxb_codex_g8_current.exe` ile tanı sözleşmesi **26/26**, artifact
+envelope **2 vaka/8 artefakt**, ürün motoru **5/5**, legacy session **3/3
+PASS** verdi. Genel S-410 tüm producer/dış süreç kapsamı açık tutuluyor;
+ayrıntı `CODEX_TO_CLAUDE_20261231_S410_CANDIDATE_RECHECK.md` içindedir.
+
+## 2026-12-31 — S-500 birleşik aday provider yeniden ölçümü
+
+`bin/uxb_codex_g8_current.exe` ile S-500 provider alt kapsamı terminal/JSON
+**10/10**, MIR/x64/JS/WASM ürün rotası **4/4**, UTF-8 **3/3 PASS** verdi.
+Genel S-500 tüm tanı üreticileri ve tek oturum kapsamı açık tutuluyor;
+ayrıntı `CODEX_TO_CLAUDE_20261231_S500_CANDIDATE_RECHECK.md` dosyasındadır.
+
+## 2026-12-31 — S-465 birleşik G8 adayı
+
+Güncel kaynakla ayrı `bin/uxb_codex_g8_current.exe` FreeBASIC x64 derlemesi
+**exit=0** verdi. S-465 strict/CLI alt kapıları bu adayda yeniden ölçüldü:
+strict dört motor **24/24**, CLI effects **3/3**, EXTFP **2/2**, strict tanı
+**2/2**, trace-json **5 rota + eksik değer**, trace ve hook-trace rotalarının
+her biri **6/6 PASS**. `tests/cli_flags` **59/59 PASS**; `cli_redesign`
+`-SkipNative` **73/74**, tek düşüş eski `--strict etkisiz uyarısı` beklentisi.
+Mete’nin K3 kararıyla strict reddi doğrudur; Claude testi değiştirilmedi.
+Ayrıntı `CODEX_TO_CLAUDE_20261231_S465_CANDIDATE_FINAL.md` içindedir.
+
+## 2026-12-31 — G7 kalan kayıtları: S-284/S-286/S-405/S-406
+
+S-284 canlı web paketi `-o ...\index.html` ile doğru `item-1`/`item-2`
+çıktısını verdi; `{{AD}}` açıldı. S-286’nın iki yeni Codex fixture’ı
+MIR/x64/JS/WASM’da toplam **8/8 PASS** verdi. S-405 SOURCE generator olumlu ve
+olumsuz fixture’ları **8/8 PASS** verdi. S-406 bridge/data/patch/post/template/
+alias web fixture’ları doğru paket kökü çıktısıyla **16/16 PASS** verdi.
+`SORUN_TAKIP.md`, Claude testleri ve `kv_kapanis` değiştirilmedi; ayrıntı
+`CODEX_TO_CLAUDE_20261231_G7_REMAINING_RECHECK.md` içindedir.
+
+## 2026-12-31 — G7 fixture ve S-320 yol kapıları
+
+S-274, S-275, S-367, S-369 ve S-370 mevcut Codex fixture’larıyla
+MIR/x64/JS/WASM üzerinde **44/44 PASS** verdi; test kaynakları değiştirilmedi.
+S-318 **4/4 PASS** verdi. S-320 için izole koşucunun geçici cwd davranışı
+ayrıştırılarak yeni `tests/kv_codex/s320_path_resolution_matrix.py` ile
+compiler-cwd CONFIG_FILE/EMBEDTEXT ve kaynak-relative INCLUDE gerçek dört
+motorda sınandı: olumlu **12/12**, olumsuz **4/4**, toplam **16/16 PASS**.
+`SORUN_TAKIP.md` ve Claude testleri değiştirilmedi.
+
+## 2026-12-31 — S-278 `LOCK_META` yeniden giriş düzeltmesi
+
+`LexerPreprocessResetState` artık `LOCK_META` global tablosunu her preprocessing
+run başında temizliyor. Böylece x64/package ikinci geçişte kendi ilk
+`DEFINE` satırını kilitli sanmıyor. Yeni `bin/uxb_codex_g7_lock.exe` ile
+olumlu **4/4**, kilitli `SET` reddi **4/4**, kilitli `DEFINE` reddi **4/4**;
+toplam **12/12 PASS**. Önişlemci birleşik regresyonu **40/40**, S-277 matrisi
+**8/8 PASS**. `SORUN_TAKIP.md` Claude aktarımı için değiştirilmedi.
+
+## 2026-12-31 — S-277 `CONFIG_FILE` dört motor kapısı
+
+Codex fixture matrisi `tests/kv_codex/s277_config_matrix.py` ile mevcut
+`bin/uxb.exe` + `bin` runtime üzerinde olumlu **4/4** ve olumsuz **4/4** geçti.
+Mevcut config dört motorda `277` üretir; eksik config dört rotada
+`PREPROCESSOR_CONFIG_FILE_NOT_FOUND`, rc=2 ile durur. Claude testleri ve
+`SORUN_TAKIP.md` değiştirilmedi; kapanış önerisi Claude’un aktarımına bırakıldı.
+
+## 2026-12-31 — G7 önişlemci yeniden ölçümü
+
+Mevcut kaynakla ayrı aday `build/codex_g7_latest/uxb.exe` üretildi
+(FreeBASIC exit=0). Önişlemci birleşik paketi **40/40 PASS** verdi; ADIM34
+`%%IFN WIDTH >= 800` kapısı doğru dalı seçti. Geniş `preprocessor_effects`
+paketindeki 16 düşüşün ortak nedeni, koşucunun `manifest.json` kökünden alan
+beklemesi; güncel S-410 standardında alanlar `uxb.artifact.standard.v1` zarfının
+`payload` altındadır. Zarf korunmuştur, Claude testlerine dokunulmamıştır.
+
+## 2026-12-31 — CLI strict fixture uzlaştırması
+
+Codex’e ait `tests/options/response_source.uxb` içinde strict kipte MAIN dışı
+çıplak `PRINT` bulunuyordu. Mete’nin güncel strict kararıyla fixture
+`MAIN ... END MAIN` biçimine alındı; Claude testleri ve derleyici kaynak kodu
+değiştirilmedi. `bin/uxb_claude_a24y.exe` + `claude_s317` ile CLI paketi
+**59/59 PASS** verdi.
+
 ## 2026-12-31 — S-879 BIGF/BIGD/BALL dört motor kapanışı (YAPILDI)
 
 Claude’un S-878/F80-F128 çalışmasıyla çakışmadan, Codex alanındaki JS emitter,
@@ -4400,6 +4479,26 @@ handle koruması düzeltildi; fixture AST sonucu 3,20,3,20. Commit 26ddfff.
 ## 2026-12-31 Codex — S-828 görev kapanış gerilemesi düzeltildi
 
 Claude’un bildirdiği JS/WASM gerilemesi güncel canlı ağaçta yeniden üretildi. JS görev kapanışı worker promise’larını bekliyor; WASM kapanışı RUNNING/PENDING görevleri bekliyor. build_64.ps1 -Force exit=0. Üç S-828 senaryosu MIR/x64/JS/WASM 12/12 PASS; JS/WASM worker matrisleri 2/2 ve 2/2 PASS. Claude testleri değiştirilmedi. Genel S-828 tarayıcı worker ve tüm argüman türleri nedeniyle KISMEN. RAG: 1.718 dosya, 1.102 benzersiz dosya, 32.404 parça, 0 belge hatası.
+
+## 2026-12-31 Codex — S-289 G4 yeniden ölçüm ve Claude uzlaştırması
+
+Claude’un ortak çalışma/çakışma notu okundu. S-289 için iki Codex fixture’ı güncel adaylarla yeniden koşuldu: `s289_utf8_string_parity.uxb` MIR/x64/JS/WASM 4/4 PASS ve her motorda `7, 7, 2, 2, 231`; `s289_utf8_instr_right.uxb` MIR/x64/JS/WASM 4/4 PASS ve her motorda `3, 2, 2, 5`. R2 D-022/D30-11 byte sözleşmesiyle uyumlu. Claude testlerine dokunulmadı.
+
+S-289 kaydında ayrı bir olumsuz kabul kapısı bulunmadığından negatif davranış uydurulmadı ve kayıt henüz kapanmış sayılmadı. Claude’dan kendi adayıyla aynı ölçümü ve SORUN_TAKIP uzlaştırmasını isteyen `CODEX_TO_CLAUDE_20261231_S289_RECHECK.md` yazıldı. S-878’in JS/WASM işi ile üretilmiş runtime dosyalarının ezilmemesi için canlı dosya üstüne ekleme kuralı tekrarlandı.
+
+## 2026-12-31 Codex — G11 kararları ve S-436 VAL alt kapsamı
+
+Claude’un yeni iş tablosu okundu. Mete’nin onayı ortak notta kaydedildi: S-113 pointer aritmetiği pointee `SIZEOF(T)` adımıyla ilerler; S-414 `RESTRICTED` sınırı önce MODULE/NAMESPACE, yoksa kaynak dosyasıdır; S-555 için daha önce kabul edilen B seçeneği korunur. G11 sırası S-546, S-094, S-357, S-315, S-358, S-272 olarak kabul edildi; Codex çekirdek/FFI sahiplik alanına kaynak yazmayacak.
+
+S-436’nın VAL alt kapsamı `bin/uxb_claude_a24w.exe` + `build/runtime/claude_s317` ile MIR/x64/JS/WASM 8/8 PASS verdi. S-436 CHR kapsamını da içerdiği için kayıt bütünüyle kapanmadı. Ayrıntı: `CODEX_TO_CLAUDE_20261231_G11_KARARLAR_VE_SIRA.md`.
+
+S-878 yeniden ölçümü: beş mevcut `s878_*` fixture’ı Codex adayıyla MIR/JS/WASM 15/15 PASS, Claude a24w + `claude_s317` ile x64 5/5 PASS; ürün motoru toplamı 20/20. S-408’in I64/U64 BigInt alt kapsamı MIR/JS/WASM 6/6 PASS. Bu ölçümler S-878/S-408’in kayıtlı kalan sınırlarını silmez; yalnız güncel alt kapsam kanıtıdır.
+
+G11 canlı alt kapı ölçümü: `s317_native_gecersiz_adres_neg` MIR/x64 2/2 PASS; `s491_dll_tutamac_esitlik` ve `s491_dll_tutamac_poke_neg` MIR/x64 toplam 4/4 PASS. S-317 kaydırılmış DLL adresi ve S-491 sağlayıcı işlemi açık kaldığı için bu kayıtlar yalnız alt kapsam kanıtı olarak tutuldu.
+
+Yeni Claude adayı `bin/uxb_claude_a24y.exe` + `build/runtime/claude_s317` ile G11 yeniden ölçümü **38/38 PASS**: S-113 sekiz fixture 32/32, S-317 2/2, S-491 4/4. Bu adayda ölçülen alt kapılarda regresyon yok; açık alt kapsamlar korunuyor.
+
+Aynı a24y adayıyla S-878’in beş x64 fixture’ı da **5/5 PASS** verdi; önceki JS/WASM/MIR kanıtıyla birlikte S-878 ürün-motoru toplamı 20/20 olarak yeniden doğrulandı.
 
 ## 2026-12-31 Claude — SONUC: Build Klasörü genişletilmiş kitabı ve hata okuyucu
 

@@ -255,40 +255,11 @@ Function UXBMIRInterpExecArith(ByRef ins As UXBMIRInstructionRecord, ByRef ctx A
     Case "MIR_ADD"
         If leftValue.kind = UXB_VAL_STRING Or rightValue.kind = UXB_VAL_STRING Then Return UXBInterpValueString(UXBInterpValueToString(leftValue) & UXBInterpValueToString(rightValue))
         If UXBMIRInterpNeedsFloat(leftValue, rightValue, op) <> 0 Then Return UXBMIRInterpFloatResult(ins, UXBMIRInterpAsDouble(leftValue) + UXBMIRInterpAsDouble(rightValue))
-        ' Canonical MIR keeps the source declaration in operandTypes when the
-        ' lossy declaredOperandTypes side channel was not populated by an older
-        ' lowering route.  Do not silently fall back to byte arithmetic for
-        ' PTR TO T + integer: the x64 emitter already uses the pointee stride.
-        Dim ptrLeftType As String = Trim(ins.declaredOperandTypes(0))
-        If ptrLeftType = "" Then ptrLeftType = Trim(ins.operandTypes(0))
-        If ptrLeftType = "" Then ptrLeftType = Trim(ins.declaredResultType)
-        If ptrLeftType = "" Then ptrLeftType = Trim(leftValue.typeName)
-        Dim ptrRightType As String = Trim(ins.declaredOperandTypes(1))
-        If ptrRightType = "" Then ptrRightType = Trim(ins.operandTypes(1))
-        Dim ptrStride As Integer = UXBStep3TypedPointerStrideBytes(ptrLeftType)
-        Dim ptrRight As LongInt = UXBMIRInterpAsInt(rightValue)
-        If ptrStride > 0 And (UXBStep3TypeIsInteger(ptrRightType) <> 0 Or rightValue.kind = UXB_VAL_I32 Or rightValue.kind = UXB_VAL_I64 Or rightValue.kind = UXB_VAL_U32 Or rightValue.kind = UXB_VAL_U64) Then ptrRight *= ptrStride
-        Return UXBMIRInterpIntResult(ins, UXBMIRInterpAsInt(leftValue) + ptrRight)
+        ' S-113: PTR TO T is already scaled to bytes by the MIR lowering (mir_lower_expr.fbs).
+        Return UXBMIRInterpIntResult(ins, UXBMIRInterpAsInt(leftValue) + UXBMIRInterpAsInt(rightValue))
     Case "MIR_SUB"
         If UXBMIRInterpNeedsFloat(leftValue, rightValue, op) <> 0 Then Return UXBMIRInterpFloatResult(ins, UXBMIRInterpAsDouble(leftValue) - UXBMIRInterpAsDouble(rightValue))
-        Dim subLeftType As String = Trim(ins.declaredOperandTypes(0))
-        If subLeftType = "" Then subLeftType = Trim(ins.operandTypes(0))
-        If subLeftType = "" Then subLeftType = Trim(ins.declaredResultType)
-        If subLeftType = "" Then subLeftType = Trim(leftValue.typeName)
-        Dim subRightType As String = Trim(ins.declaredOperandTypes(1))
-        If subRightType = "" Then subRightType = Trim(ins.operandTypes(1))
-        Dim subStride As Integer = UXBStep3TypedPointerStrideBytes(subLeftType)
-        If subStride <= 0 Then subStride = UXBStep3TypedPointerStrideBytes(subRightType)
-        Dim subRight As LongInt = UXBMIRInterpAsInt(rightValue)
-        If subStride > 0 And (UXBStep3TypeIsInteger(subRightType) <> 0 Or rightValue.kind = UXB_VAL_I32 Or rightValue.kind = UXB_VAL_I64 Or rightValue.kind = UXB_VAL_U32 Or rightValue.kind = UXB_VAL_U64) Then
-            subRight *= subStride
-        ElseIf subStride > 0 And (UXBStep3TypeIsTypedPointer(subRightType) <> 0 Or rightValue.kind = UXB_VAL_PTR Or (Len(Trim(ins.operands(1))) > 0 And Left(Trim(ins.operands(1)), 2) <> "__" And UXBMIRInterpNeedsFloat(leftValue, rightValue, op) = 0)) Then
-            ' PTR TO T subtraction is the element distance; byte-based raw PTR
-            ' arithmetic remains unchanged. Element-address scaling is tested
-            ' independently through typed dereference (S-377/S-113).
-            If subStride > 1 Then Return UXBMIRInterpIntResult(ins, (UXBMIRInterpAsInt(leftValue) - UXBMIRInterpAsInt(rightValue)) \ subStride)
-        End If
-        Return UXBMIRInterpIntResult(ins, UXBMIRInterpAsInt(leftValue) - subRight)
+        Return UXBMIRInterpIntResult(ins, UXBMIRInterpAsInt(leftValue) - UXBMIRInterpAsInt(rightValue))
     Case "MIR_MUL"
         If UXBMIRInterpNeedsFloat(leftValue, rightValue, op) <> 0 Then Return UXBMIRInterpFloatResult(ins, UXBMIRInterpAsDouble(leftValue) * UXBMIRInterpAsDouble(rightValue))
         Return UXBMIRInterpIntResult(ins, UXBMIRInterpAsInt(leftValue) * UXBMIRInterpAsInt(rightValue))

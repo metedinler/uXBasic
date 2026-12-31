@@ -1,10 +1,11 @@
 """S-465 strict MAIN layout: positive and negative checks on four engines."""
 import subprocess
 import tempfile
+import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-COMPILER = ROOT / "bin" / "uxb.exe"
+COMPILER = Path(os.environ.get("UXB_TEST_COMPILER", str(ROOT / "bin" / "uxb.exe")))
 POSITIVE = Path(__file__).with_name("s465_strict_positive.uxb")
 ROUTINE_POSITIVE = Path(__file__).with_name("s465_strict_routine_local_dim.uxb")
 NEGATIVE = Path(__file__).with_name("s465_strict_negative_top_level.uxb")

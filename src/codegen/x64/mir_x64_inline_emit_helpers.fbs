@@ -103,11 +103,15 @@ Private Function MIRX64EmitInlineInstruction(ByRef ins As MIRIRInstruction, ByRe
     MIRX64Emit cg, "    lea rcx, [rel __uxb_inline_shared64k]"
     MIRX64Emit cg, "    mov rdx, 65536"
     MIRX64Emit cg, "    sub rsp, 32"
-    MIRX64Emit cg, "    call " & labelText
+    ' S-357: the block's routine label is LOCAL (dot) like every MIR label of the enclosing function.
+    ' A global label here started a new NASM local-label scope, so the `jmp .Lmir_INLINE_AFTER_n`
+    ' above and every later `.Lmir_*` jump of the function no longer resolved ("undefined symbol").
+    Dim routineLabel As String = "." & labelText
+    MIRX64Emit cg, "    call " & routineLabel
     MIRX64Emit cg, "    add rsp, 32"
     MIRX64Emit cg, "    jmp " & afterLabel
 
-    MIRX64Emit cg, labelText & ":"
+    MIRX64Emit cg, routineLabel & ":"
     MIRX64Emit cg, "    push rbp"
     MIRX64Emit cg, "    mov rbp, rsp"
     MIRX64Emit cg, "    ; INLINE ABI: rcx=BYREF shared64k, rdx=BYVAL shared64k_size"

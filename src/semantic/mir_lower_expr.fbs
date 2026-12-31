@@ -1721,11 +1721,18 @@ Private Function MIRLowerExprNode(ByRef ps As ParseState, ByVal nodeIdx As Integ
         ' may see a temporary node instead of the declared variable. Recover
         ' the declaration directly so native MIR still receives the explicit
         ' stride multiply (S-113).
-        If mirLeftTypeKnown = 0 Then
-            If ps.ast.nodes(n.left).kind = ASTK_IDENTIFIER Then mirLeftTypeKnown = MIRFindNearestDeclaredType(ps, n.left, ps.ast.nodes(n.left).value, mirLeftTypeForPtr)
+        ' S-113 (2026-12-31): inference reports a `PTR TO T` variable as plain PTR, so a name whose inferred
+        ' type is not already a typed pointer is looked up in its declaration too (otherwise `p + 1` stepped 1 byte).
+        Dim mirDeclTypeForPtr As String
+        If ps.ast.nodes(n.left).kind = ASTK_IDENTIFIER AndAlso (mirLeftTypeKnown = 0 OrElse UXBStep3TypeIsTypedPointer(mirLeftTypeForPtr) = 0) Then
+            If MIRFindNearestDeclaredType(ps, n.left, ps.ast.nodes(n.left).value, mirDeclTypeForPtr, 1) <> 0 Then
+                If mirLeftTypeKnown = 0 OrElse UXBStep3TypeIsTypedPointer(mirDeclTypeForPtr) <> 0 Then mirLeftTypeForPtr = mirDeclTypeForPtr: mirLeftTypeKnown = 1
+            End If
         End If
-        If mirRightTypeKnown = 0 Then
-            If ps.ast.nodes(n.right).kind = ASTK_IDENTIFIER Then mirRightTypeKnown = MIRFindNearestDeclaredType(ps, n.right, ps.ast.nodes(n.right).value, mirRightTypeForPtr)
+        If ps.ast.nodes(n.right).kind = ASTK_IDENTIFIER AndAlso (mirRightTypeKnown = 0 OrElse UXBStep3TypeIsTypedPointer(mirRightTypeForPtr) = 0) Then
+            If MIRFindNearestDeclaredType(ps, n.right, ps.ast.nodes(n.right).value, mirDeclTypeForPtr, 1) <> 0 Then
+                If mirRightTypeKnown = 0 OrElse UXBStep3TypeIsTypedPointer(mirDeclTypeForPtr) <> 0 Then mirRightTypeForPtr = mirDeclTypeForPtr: mirRightTypeKnown = 1
+            End If
         End If
         If ps.ast.nodes(n.left).kind = ASTK_IDENTIFIER And UXBStep3TypeIsTypedPointer(mirLeftTypeForPtr) = 0 Then
             For mirDeclScan As Integer = 0 To module.globalVarCount - 1
@@ -1736,11 +1743,30 @@ Private Function MIRLowerExprNode(ByRef ps As ParseState, ByVal nodeIdx As Integ
                 End If
             Next mirDeclScan
         End If
-        Dim mirPtrScaledApplied As Integer
+        ' S-113: `(p + 2) - p` -- an operand that is itself typed-pointer arithmetic keeps the pointer's type.
+        If UXBStep3TypeIsTypedPointer(mirLeftTypeForPtr) = 0 Then
+            Dim mirInnerLeftPtr As String = MIRTypedPointerExprType(ps, n.left)
+            If mirInnerLeftPtr <> "" Then mirLeftTypeForPtr = mirInnerLeftPtr: mirLeftTypeKnown = 1
+        End If
+        If UXBStep3TypeIsTypedPointer(mirRightTypeForPtr) = 0 Then
+            Dim mirInnerRightPtr As String = MIRTypedPointerExprType(ps, n.right)
+            If mirInnerRightPtr <> "" Then mirRightTypeForPtr = mirInnerRightPtr: mirRightTypeKnown = 1
+        End If
+        ' S-113: an integer literal offset (`p + 2`) has no inferred type here; it is an integer.
+        If mirRightTypeKnown = 0 AndAlso UCase(ps.ast.nodes(n.right).kind) = "NUMBER" AndAlso InStr(ps.ast.nodes(n.right).value, ".") = 0 AndAlso InStr(UCase(ps.ast.nodes(n.right).value), "E") = 0 Then mirRightTypeForPtr = "I64": mirRightTypeKnown = 1
+        If mirLeftTypeKnown = 0 AndAlso UCase(ps.ast.nodes(n.left).kind) = "NUMBER" AndAlso InStr(ps.ast.nodes(n.left).value, ".") = 0 AndAlso InStr(UCase(ps.ast.nodes(n.left).value), "E") = 0 Then mirLeftTypeForPtr = "I64": mirLeftTypeKnown = 1
+        ' S-113 (2026-12-31): this is the ONLY place PTR TO T arithmetic is scaled; the MIR interpreter and
+        ' MIR-x64 run the plain byte ADD/SUB (they used to scale again, so `p + k` moved k * T * T bytes).
+        Dim mirPtrDiffStride As Integer = 0
         If mirLeftTypeKnown <> 0 And mirRightTypeKnown <> 0 Then
             mirLeftTypeForPtr = UCase(Trim(mirLeftTypeForPtr))
             mirRightTypeForPtr = UCase(Trim(mirRightTypeForPtr))
-            If (UCase(Trim(n.op)) = "+" Or UCase(Trim(n.op)) = "-") And UXBStep3TypeIsTypedPointer(mirLeftTypeForPtr) <> 0 And UXBStep3TypeIsInteger(mirRightTypeForPtr) <> 0 Then
+            If UCase(Trim(n.op)) = "-" And UXBStep3TypeIsTypedPointer(mirLeftTypeForPtr) <> 0 And UXBStep3TypeIsTypedPointer(mirRightTypeForPtr) <> 0 Then
+                ' p - q of one element type is the element distance (Mete, 2026-12-31); the type gate
+                ' already rejected two different element types and PTR TO T + PTR TO T.
+                mirPtrDiffStride = UXBStep3TypedPointerStrideBytes(mirLeftTypeForPtr)
+                If mirPtrDiffStride <= 0 Then errText = "mir: typed pointer pointee has no concrete stride": Return 0
+            ElseIf (UCase(Trim(n.op)) = "+" Or UCase(Trim(n.op)) = "-") And UXBStep3TypeIsTypedPointer(mirLeftTypeForPtr) <> 0 And UXBStep3TypeIsInteger(mirRightTypeForPtr) <> 0 Then
                 mirPtrStride = UXBStep3TypedPointerStrideBytes(mirLeftTypeForPtr)
                 If mirPtrStride <= 0 Then errText = "mir: typed pointer pointee has no concrete stride": Return 0
                 mirPtrStrideConst = MIRNextTemp(tempSeed)
@@ -2027,6 +2053,14 @@ Private Function MIRLowerExprNode(ByRef ps As ParseState, ByVal nodeIdx As Integ
         MIRSetCurrentSourceFromAstNode ps, nodeIdx
         MIRSetLastInstructionMetadata module, fnIdx, blkIdx, binaryResultType
         valueNameOut = t
+        If mirPtrDiffStride > 0 Then
+            Dim mirPtrDiffConst As String = MIRNextTemp(tempSeed)
+            MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_LOAD_CONST, mirPtrDiffConst, 1, LTrim(Str(mirPtrDiffStride))
+            Dim mirPtrDiffCount As String = MIRNextTemp(tempSeed)
+            MIRAppendInstruction module, fnIdx, blkIdx, "IDIV", mirPtrDiffCount, 2, t, mirPtrDiffConst
+            MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "I64"
+            valueNameOut = mirPtrDiffCount
+        End If
         Return 1
     End If
 

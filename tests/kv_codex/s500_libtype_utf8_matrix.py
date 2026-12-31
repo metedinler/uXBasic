@@ -4,13 +4,14 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import tempfile
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-COMPILER = ROOT / "bin" / "uxb.exe"
+COMPILER = Path(os.environ.get("UXB_TEST_COMPILER", str(ROOT / "bin" / "uxb.exe")))
 CASES = (
     ("missing", "tests/library_type_contract/rational_libtype_missing_provider_runtime.uxb", "run", "MIR", "UXB_LIBTYPE_PROVIDER_MISSING", "provider_call"),
     ("operation", "tests/library_type_contract/rational_libtype_unsupported_operation.uxb", "run", "MIR", "UXB_LIBTYPE_PROVIDER_OPERATION_UNAVAILABLE", "provider_call"),

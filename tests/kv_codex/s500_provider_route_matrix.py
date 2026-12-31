@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import tempfile
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-COMPILER = ROOT / "bin" / "uxb.exe"
+COMPILER = Path(os.environ.get("UXB_TEST_COMPILER", str(ROOT / "bin" / "uxb.exe")))
 UNAVAILABLE = ROOT / "tests/library_type_contract/library_shared_value.uxb"
 MIR_MISSING = ROOT / "tests/library_type_contract/rational_libtype_missing_provider_runtime.uxb"
 

@@ -1,5 +1,9 @@
 #ifndef UXB_PARSER_DECLARE_LIB_FBS
 #define UXB_PARSER_DECLARE_LIB_FBS
+#include once "../../common/uxb_tool_locations.fbs"
+' FileDateTime from the FreeBASIC runtime (file.bi itself clashes with a local `fileLen` elsewhere).
+Declare Function ParserImportFileTime Alias "fb_FileDateTime" (ByVal filename As Const ZString Ptr) As Double
+Declare Function ParserImportPid Lib "kernel32" Alias "GetCurrentProcessId" () As ULong
 ' S-355 (2026-12-31): `DECLARE FUNCTION f LIB "x.dll" ALIAS "g" (BYVAL a AS I32) AS I32` makes `f(...)` callable.
 ' Every call to a LIB-declared routine is rewritten, right after parsing, into the canonical
 ' CALL(DLL, "x.dll", "g", <return>, <convention>, "<arg types>", args...) node, so the MIR interpreter,
@@ -219,137 +223,185 @@ Function ParserLowerAddrCalls(ByRef ps As ParseState) As Integer
     Return 1
 End Function
 
-' S-113 (Mete, 2026-12-31): `PTR TO T` steps by the size of T -- `p + 1` moves SIZEOF(T) bytes and
-' `p - q` of two `PTR TO T` counts elements. Raw PTR stays byte based. Rewritten after parsing into
-' ordinary byte arithmetic (`p + n * SIZEOF(T)`, `(p - q) \ SIZEOF(T)`), so every engine runs the PTR
-' arithmetic it already has. Names resolve per routine first, then at module level; a plain local
-' declaration shadows a module-level typed pointer.
-Type ParserTypedPtrDecl
-    scopeNode As Integer
-    nameKey As String
-    elemType As String
-End Type
+' S-272 (2026-12-31): IMPORT(C|CPP|ASM, "file") is build source (R2 karar 06). Every imported file is
+' compiled (gcc / g++ / nasm) and linked into ONE DLL, <source dir>\uxb_imports\<program>_imports.dll,
+' rebuilt only when a source is newer than the DLL. A DECLARE FUNCTION/SUB with no LIB and no body
+' in the program names a routine of that DLL: it gets LIB=<dll> and is called through the DECLARE ... LIB
+' path (S-355), so the MIR interpreter and MIR-x64 run the imported code the same way.
+Private Function ParserImportDirOf(ByRef filePath As String) As String
+    Dim i As Integer = InStrRev(filePath, "\")
+    Dim j As Integer = InStrRev(filePath, "/")
+    If j > i Then i = j
+    If i <= 0 Then Return CurDir
+    Return Left(filePath, i - 1)
+End Function
 
-Private Sub ParserTypedPtrCollect(ByRef ps As ParseState, ByVal n As Integer, ByVal scopeNode As Integer, decls() As ParserTypedPtrDecl, ByRef declCount As Integer)
-    Do While n <> AST_NULL
-        Dim k As String = UCase(ps.ast.nodes(n).kind)
-        Dim childScope As Integer = scopeNode
-        If Left(k, 8) <> "DECLARE_" AndAlso (InStr(k, "FUNCTION") > 0 Or InStr(k, "SUB_") > 0 Or InStr(k, "METHOD") > 0 Or InStr(k, "CONSTRUCTOR") > 0 Or InStr(k, "PROPERTY") > 0 Or InStr(k, "OPERATOR") > 0) Then childScope = n
-        If k = "DIM_DECL" Or k = "PARAM_DECL" Then
-            Dim t As String = ""
-            Dim ch As Integer = ps.ast.nodes(n).firstChild
-            Do While ch <> AST_NULL
-                If UCase(ps.ast.nodes(ch).kind) = "TYPE_REF" Then t = UCase(Trim(ps.ast.nodes(ch).value)): Exit Do
-                ch = ps.ast.nodes(ch).nextSibling
-            Loop
-            Dim elem As String = ""
-            If Left(t, 7) = "PTR TO " Then elem = Trim(Mid(t, 8))
-            ReDim Preserve decls(declCount)
-            decls(declCount).scopeNode = scopeNode
-            decls(declCount).nameKey = UCase(Trim(ps.ast.nodes(n).value))
-            decls(declCount).elemType = elem
-            declCount += 1
-        End If
-        If ps.ast.nodes(n).firstChild <> AST_NULL Then ParserTypedPtrCollect ps, ps.ast.nodes(n).firstChild, childScope, decls(), declCount
-        If ps.ast.nodes(n).left <> AST_NULL Then ParserTypedPtrCollect ps, ps.ast.nodes(n).left, childScope, decls(), declCount
-        If ps.ast.nodes(n).right <> AST_NULL Then ParserTypedPtrCollect ps, ps.ast.nodes(n).right, childScope, decls(), declCount
-        n = ps.ast.nodes(n).nextSibling
+Private Function ParserImportBaseOf(ByRef filePath As String) As String
+    Dim i As Integer = InStrRev(filePath, "\")
+    Dim j As Integer = InStrRev(filePath, "/")
+    If j > i Then i = j
+    Dim b As String = Mid(filePath, i + 1)
+    Dim d As Integer = InStrRev(b, ".")
+    If d > 1 Then b = Left(b, d - 1)
+    If b = "" Then b = "program"
+    Return b
+End Function
+
+Private Function ParserImportIsAbsolute(ByRef pathText As String) As Integer
+    If Len(pathText) >= 2 AndAlso Mid(pathText, 2, 1) = ":" Then Return 1
+    If Left(pathText, 2) = "\\" Then Return 1
+    Return 0
+End Function
+
+Private Function ParserImportFileExists(ByRef pathText As String) As Integer
+    If Trim(pathText) = "" Then Return 0
+    Return IIf(Dir(pathText) <> "", 1, 0)
+End Function
+
+Private Function ParserImportLogTail(ByRef logPath As String) As String
+    Dim f As Integer = FreeFile
+    Dim lineText As String, outText As String
+    If Open(logPath For Input As #f) <> 0 Then Return "(no compiler output)"
+    Do While Not EOF(f)
+        Line Input #f, lineText
+        If Trim(lineText) <> "" Then outText = lineText
+    Loop
+    Close #f
+    If outText = "" Then outText = "(no compiler output)"
+    Return outText
+End Function
+
+' Deletes every quoted path of a ` "a" "b"` list (this process's object files).
+Private Sub ParserImportKillList(ByRef quotedList As String)
+    Dim p As Integer = InStr(quotedList, Chr(34))
+    Do While p > 0
+        Dim q As Integer = InStr(p + 1, quotedList, Chr(34))
+        If q = 0 Then Exit Do
+        Kill Mid(quotedList, p + 1, q - p - 1)
+        p = InStr(q + 1, quotedList, Chr(34))
     Loop
 End Sub
 
-Private Function ParserTypedPtrLookup(ByRef nameKey As String, ByVal scopeNode As Integer, decls() As ParserTypedPtrDecl, ByVal declCount As Integer) As String
-    Dim d As Integer
-    For d = 0 To declCount - 1
-        If decls(d).scopeNode = scopeNode AndAlso decls(d).nameKey = nameKey Then Return decls(d).elemType
-    Next d
-    If scopeNode <> AST_NULL Then
-        For d = 0 To declCount - 1
-            If decls(d).scopeNode = AST_NULL AndAlso decls(d).nameKey = nameKey Then Return decls(d).elemType
-        Next d
-    End If
-    Return ""
+Private Function ParserImportRun(ByRef cmdText As String, ByRef logPath As String, ByRef errOut As String) As Integer
+    Dim rc As Integer = Shell("cmd /c """ & cmdText & " > """ & logPath & """ 2>&1""")
+    If rc <> 0 Then errOut = ParserImportLogTail(logPath)
+    Kill logPath
+    Return IIf(rc = 0, 1, 0)
 End Function
 
-' Element type of a typed-pointer expression: a typed pointer name, or (typed pointer +/- integer).
-Private Function ParserTypedPtrOf(ByRef ps As ParseState, ByVal n As Integer, ByVal scopeNode As Integer, decls() As ParserTypedPtrDecl, ByVal declCount As Integer) As String
-    If n = AST_NULL Then Return ""
-    Dim k As String = UCase(ps.ast.nodes(n).kind)
-    If k = "IDENT" Then Return ParserTypedPtrLookup(UCase(Trim(ps.ast.nodes(n).value)), scopeNode, decls(), declCount)
-    If k = "PAREN_EXPR" Or k = "GROUP" Then Return ParserTypedPtrOf(ps, ps.ast.nodes(n).firstChild, scopeNode, decls(), declCount)
-    If k = "BINARY" Then
-        Dim o As String = ps.ast.nodes(n).op
-        Dim lt As String = ParserTypedPtrOf(ps, ps.ast.nodes(n).left, scopeNode, decls(), declCount)
-        Dim rt As String = ParserTypedPtrOf(ps, ps.ast.nodes(n).right, scopeNode, decls(), declCount)
-        If o = "+" AndAlso lt <> "" AndAlso rt = "" Then Return lt
-        If o = "+" AndAlso rt <> "" AndAlso lt = "" Then Return rt
-        If o = "-" AndAlso lt <> "" AndAlso rt = "" Then Return lt
-    End If
-    Return ""
-End Function
-
-Private Function ParserTypedPtrSizeNode(ByRef ps As ParseState, ByVal anchor As Integer, ByRef elemType As String) As Integer
-    Dim s As Integer = ASTNewNode(ps.ast, "CALL_EXPR", "SIZEOF", "", ps.ast.nodes(anchor).lineNo, ps.ast.nodes(anchor).colNo, ps.ast.nodes(anchor).sourceFile)
-    Dim argKind As String = "IDENT"
-    Select Case elemType
-    Case "I8", "U8", "I16", "U16", "I32", "U32", "I64", "U64", "F32", "F64", "F80", "F128", "PTR", "BOOLEAN", "STRING"
-        argKind = "KEYWORD_REF"
-    End Select
-    Dim a As Integer = ASTNewNode(ps.ast, argKind, elemType, "", ps.ast.nodes(anchor).lineNo, ps.ast.nodes(anchor).colNo, ps.ast.nodes(anchor).sourceFile)
-    ps.ast.nodes(a).parent = s
-    ps.ast.nodes(s).firstChild = a
-    Return s
-End Function
-
-Private Function ParserTypedPtrRewrite(ByRef ps As ParseState, ByVal n As Integer, ByVal scopeNode As Integer, decls() As ParserTypedPtrDecl, ByVal declCount As Integer) As Integer
-    Do While n <> AST_NULL
-        Dim k As String = UCase(ps.ast.nodes(n).kind)
-        Dim childScope As Integer = scopeNode
-        If Left(k, 8) <> "DECLARE_" AndAlso (InStr(k, "FUNCTION") > 0 Or InStr(k, "SUB_") > 0 Or InStr(k, "METHOD") > 0 Or InStr(k, "CONSTRUCTOR") > 0 Or InStr(k, "PROPERTY") > 0 Or InStr(k, "OPERATOR") > 0) Then childScope = n
-        If ps.ast.nodes(n).firstChild <> AST_NULL Then If ParserTypedPtrRewrite(ps, ps.ast.nodes(n).firstChild, childScope, decls(), declCount) = 0 Then Return 0
-        If ps.ast.nodes(n).left <> AST_NULL Then If ParserTypedPtrRewrite(ps, ps.ast.nodes(n).left, childScope, decls(), declCount) = 0 Then Return 0
-        If ps.ast.nodes(n).right <> AST_NULL Then If ParserTypedPtrRewrite(ps, ps.ast.nodes(n).right, childScope, decls(), declCount) = 0 Then Return 0
-        If k = "BINARY" AndAlso (ps.ast.nodes(n).op = "+" Or ps.ast.nodes(n).op = "-") Then
-            Dim l As Integer = ps.ast.nodes(n).left
-            Dim r As Integer = ps.ast.nodes(n).right
-            Dim lt As String = ParserTypedPtrOf(ps, l, childScope, decls(), declCount)
-            Dim rt As String = ParserTypedPtrOf(ps, r, childScope, decls(), declCount)
-            If lt <> "" AndAlso rt <> "" Then
-                If ps.ast.nodes(n).op = "+" Then
-                    ps.lastError = "UXB_TYPED_PTR_ARITH: two pointers cannot be added [" & LTrim(Str(ps.ast.nodes(n).lineNo)) & ":" & LTrim(Str(ps.ast.nodes(n).colNo)) & "]"
-                    Return 0
-                End If
-                If lt <> rt Then
-                    ps.lastError = "UXB_TYPED_PTR_ARITH: PTR TO " & lt & " - PTR TO " & rt & " has no element count; subtract pointers of one element type [" & LTrim(Str(ps.ast.nodes(n).lineNo)) & ":" & LTrim(Str(ps.ast.nodes(n).colNo)) & "]"
-                    Return 0
-                End If
-                ' (p - q) \ SIZEOF(T): the old node becomes the division, a copy keeps the byte difference.
-                Dim diff As Integer = ParserAddrNewBinary(ps, n, "-", l, r)
-                ps.ast.nodes(n).op = "\"
-                ps.ast.nodes(n).left = diff
-                ps.ast.nodes(n).right = ParserTypedPtrSizeNode(ps, n, lt)
-            ElseIf lt <> "" Then
-                ps.ast.nodes(n).right = ParserAddrNewBinary(ps, n, "*", r, ParserTypedPtrSizeNode(ps, n, lt))
-            ElseIf rt <> "" AndAlso ps.ast.nodes(n).op = "+" Then
-                ps.ast.nodes(n).left = ParserAddrNewBinary(ps, n, "*", l, ParserTypedPtrSizeNode(ps, n, rt))
-            End If
-        End If
-        n = ps.ast.nodes(n).nextSibling
-    Loop
+' 1 = the DLL exists and is newer than every imported source.
+Private Function ParserImportDllCurrent(ByRef dllPath As String, importPath() As String, ByVal importCount As Integer) As Integer
+    If ParserImportFileExists(dllPath) = 0 Then Return 0
+    Dim dllTime As Double = ParserImportFileTime(StrPtr(dllPath))
+    For i As Integer = 0 To importCount - 1
+        If ParserImportFileTime(StrPtr(importPath(i))) > dllTime Then Return 0
+    Next i
     Return 1
 End Function
 
-Function ParserLowerTypedPtrArith(ByRef ps As ParseState) As Integer
-    Dim decls() As ParserTypedPtrDecl
-    Dim declCount As Integer = 0
-    If ps.ast.count = 0 Then Return 1
-    ParserTypedPtrCollect ps, 0, AST_NULL, decls(), declCount
-    Dim d As Integer
-    Dim anyTyped As Integer = 0
-    For d = 0 To declCount - 1
-        If decls(d).elemType <> "" Then anyTyped = 1: Exit For
-    Next d
-    If anyTyped = 0 Then Return 1
-    Return ParserTypedPtrRewrite(ps, 0, AST_NULL, decls(), declCount)
+Function ParserLowerImportedRoutines(ByRef ps As ParseState) As Integer
+    Dim importCount As Integer = 0
+    Dim importLang() As String
+    Dim importPath() As String
+    Dim programFile As String = ""
+    Dim i As Integer
+    Dim nodeTotal As Integer = ps.ast.count
+    For i = 0 To nodeTotal - 1
+        If UCase(ps.ast.nodes(i).kind) <> "IMPORT_STMT" Then Continue For
+        Dim lang As String = UCase(Trim(ps.ast.nodes(i).op))
+        If lang <> "C" AndAlso lang <> "CPP" AndAlso lang <> "ASM" Then Continue For
+        Dim ch As Integer = ps.ast.nodes(i).firstChild
+        If ch = AST_NULL Then Continue For
+        Dim rel As String = ps.ast.nodes(ch).value
+        Dim srcFile As String = ps.ast.nodes(i).sourceFile
+        If programFile = "" Then programFile = srcFile
+        Dim full As String = rel
+        If ParserImportIsAbsolute(rel) = 0 Then full = ParserImportDirOf(srcFile) & "\" & rel
+        If ParserImportFileExists(full) = 0 Then
+            ps.lastError = "UXB_IMPORT_NOT_FOUND: IMPORT(" & lang & ", """ & rel & """): file not found: " & full & " [" & LTrim(Str(ps.ast.nodes(i).lineNo)) & "]"
+            Return 0
+        End If
+        ReDim Preserve importLang(importCount)
+        ReDim Preserve importPath(importCount)
+        importLang(importCount) = lang
+        importPath(importCount) = full
+        importCount += 1
+    Next i
+    If importCount = 0 Then Return 1
+
+    ' Names that have a body in the program stay ordinary uXBasic routines.
+    Dim bodyNames As String = "|"
+    For i = 0 To nodeTotal - 1
+        Dim dk As String = UCase(ps.ast.nodes(i).kind)
+        If dk = "FUNCTION_STMT" Or dk = "SUB_STMT" Then bodyNames &= UCase(Trim(ps.ast.nodes(i).value)) & "|"
+    Next i
+    Dim outDir As String = ParserImportDirOf(programFile) & "\uxb_imports"
+    Dim dllPath As String = outDir & "\" & ParserImportBaseOf(programFile) & "_imports.dll"
+    Dim bound As Integer = 0
+    For i = 0 To nodeTotal - 1
+        Dim k As String = UCase(ps.ast.nodes(i).kind)
+        If k <> "DECLARE_FUNCTION_STMT" AndAlso k <> "DECLARE_SUB_STMT" Then Continue For
+        If InStr(UCase(ps.ast.nodes(i).typeName), "LIB=") > 0 Then Continue For
+        If InStr(bodyNames, "|" & UCase(Trim(ps.ast.nodes(i).value)) & "|") > 0 Then Continue For
+        If ps.ast.nodes(i).typeName <> "" Then ps.ast.nodes(i).typeName &= ";"
+        ps.ast.nodes(i).typeName &= "LIB=" & dllPath
+        bound += 1
+    Next i
+    If bound = 0 Then Return 1
+
+    ' Build (or reuse) the DLL.
+    If ParserImportDllCurrent(dllPath, importPath(), importCount) <> 0 Then Return 1
+
+    Dim gccPath As String = UXBToolLocate("gcc")
+    If gccPath = "" Then ps.lastError = "UXB_IMPORT_TOOL: IMPORT needs gcc; set ""gcc"" in config\uxb_araclar.json": Return 0
+    MkDir outDir
+    Dim objList As String = ""
+    Dim errOut As String
+    ' Two engines (or two builds) may compile the same program at once: every process builds into its
+    ' own files and only the finished DLL is moved into place.
+    Dim tag As String = LTrim(Str(ParserImportPid()))
+    Dim logPath As String = outDir & "\build_" & tag & ".log"
+    Dim tmpDll As String = dllPath & "." & tag & ".tmp"
+    For i = 0 To importCount - 1
+        Dim objPath As String = outDir & "\" & LTrim(Str(i)) & "_" & ParserImportBaseOf(importPath(i)) & "_" & tag & ".o"
+        Dim cmdText As String
+        Select Case importLang(i)
+        Case "C"
+            cmdText = """" & gccPath & """ -m64 -O2 -c """ & importPath(i) & """ -o """ & objPath & """"
+        Case "CPP"
+            cmdText = """" & ParserImportDirOf(gccPath) & "\g++.exe"" -m64 -O2 -c """ & importPath(i) & """ -o """ & objPath & """"
+        Case Else
+            Dim nasmPath As String = UXBToolLocate("nasm")
+            If nasmPath = "" Then ps.lastError = "UXB_IMPORT_TOOL: IMPORT(ASM) needs nasm; set ""nasm"" in config\uxb_araclar.json": Return 0
+            cmdText = """" & nasmPath & """ -f win64 """ & importPath(i) & """ -o """ & objPath & """"
+        End Select
+        If ParserImportRun(cmdText, logPath, errOut) = 0 Then
+            ParserImportKillList objList
+            ps.lastError = "UXB_IMPORT_BUILD: IMPORT(" & importLang(i) & ", """ & importPath(i) & """) did not compile: " & errOut
+            Return 0
+        End If
+        objList &= " """ & objPath & """"
+    Next i
+    Dim linker As String = """" & gccPath & """"
+    For i = 0 To importCount - 1
+        If importLang(i) = "CPP" Then linker = """" & ParserImportDirOf(gccPath) & "\g++.exe""": Exit For
+    Next i
+    If ParserImportRun(linker & " -m64 -shared" & objList & " -o """ & tmpDll & """", logPath, errOut) = 0 Then
+        ParserImportKillList objList
+        ps.lastError = "UXB_IMPORT_BUILD: imported sources did not link into " & dllPath & ": " & errOut
+        Return 0
+    End If
+    ' Intermediate files of this process are no longer needed.
+    ParserImportKillList objList
+    ' Another process may have finished first (and may have the DLL loaded): its DLL is just as current.
+    If ParserImportDllCurrent(dllPath, importPath(), importCount) <> 0 Then Kill tmpDll: Return 1
+    If ParserImportFileExists(dllPath) <> 0 Then Kill dllPath
+    If Name(tmpDll, dllPath) <> 0 Then
+        If ParserImportDllCurrent(dllPath, importPath(), importCount) <> 0 Then Kill tmpDll: Return 1
+        ps.lastError = "UXB_IMPORT_BUILD: built " & tmpDll & " but could not replace " & dllPath & " (is it in use?)"
+        Return 0
+    End If
+    Return 1
 End Function
 
 #endif

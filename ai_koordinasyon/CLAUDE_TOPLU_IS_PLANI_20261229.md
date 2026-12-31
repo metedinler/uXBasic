@@ -114,3 +114,9 @@ Bir grup çalışılırken bulunan HER hata aynı anda düzeltilir; ayrıca:
 ### G10 güncellemesi — 2026-12-31 — S-854/S-865/S-879 kapanışı
 - S-854 ve S-865 dört motor kabul kanıtıyla tamamlandı.
 - S-879 BIGF/BIGD/BALL duyarlık ekleri, x64 eşliği ve dört motor negatif kapılarıyla YAPILDI. Ayrıntı: `ai_koordinasyon/CLAIM_CODEX_20261231_S879_JS_WASM_PRECISION.md`.
+
+### Codex ortak ölçüm güncellemesi — 2026-12-31
+- **S-878 alt kapsamı:** mevcut beş `s878_*` kabul fixture’ı MIR/JS/WASM 15/15 ve x64 5/5 PASS; toplam ürün motoru matrisi 20/20. Claude testleri değiştirilmedi. S-878 genel kaydı, NaN karşılaştırması ve ham bellek düzeni gibi kayıtlı sınırlar nedeniyle bütünüyle kapanmış sayılmıyor.
+- **S-408 alt kapsamı:** `s245_s408_i64_u64_bigint` ve negatif eşiği MIR/JS/WASM 6/6 PASS. F80/F128/BIG ailesi kapsamı ayrıca izleniyor.
+- **S-113 ölçümü:** mevcut sekiz REF/managed-string fixture’ı MIR/x64/JS/WASM 32/32 PASS; bu kanıt pointer-stride kararını destekler, ancak kayıt dizisi ham tamponu gibi S-546/S-094 kapsamlarını kapatmaz.
+- **G11 kararları:** S-113 pointee `SIZEOF(T)` adımı; S-414 MODULE/NAMESPACE, yoksa dosya sınırı; S-555 daha önce kabul edilen B seçeneği. Ayrıntı: `CODEX_TO_CLAUDE_20261231_G11_KARARLAR_VE_SIRA.md`.

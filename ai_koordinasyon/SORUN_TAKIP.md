@@ -3872,7 +3872,7 @@ AMESPACE`, `MAGIC`, operator ve canonical-MIR parçaları var; fakat bunları "k
 **Kapanış ölçütü.** En az bir referans tip (`RATIONAL` önerilir) pure uXBasic/MIR tarafında manifest/registry ile tanımlanmalı; `a + b` kaynak ifadesi hedef bağımsız canonical MIR'e `TYPE_OP ADD` veya `CALL RATIONAL.ADD` olarak inmeli; AST/canonical-MIR/JS/WAT ve uygun native yol için ölçüm yapılmalı.
 
 ## S-113 — Raw `PTR` ile `PTR TO T` typed pointer ayrımı dil yüzeyinde yok
-**Bulundu:** 2026-09-20 · **Durum:** `ACIK-TASARIM-KARARI-KAYITLI`.
+**Bulundu:** 2026-09-20 · **Durum:** `KISMEN`.
 
 **Tanı.** Mevcut davranış raw `PTR` için byte tabanlıdır: `PTR + integer -> PTR`, `PTR - integer -> PTR`, `PTR - PTR -> I64`, `PTR + PTR -> hata`. Bu doğrudur ve korunmalıdır. Fakat "tipli pointer" tasarımı (`PTR TO I32`, `PTR TO T`) henüz ayrı bir dil yüzeyi ve type-binding sözleşmesi olarak yok.
 
@@ -3880,6 +3880,22 @@ AMESPACE`, `MAGIC`, operator ve canonical-MIR parçaları var; fakat bunları "k
 
 **Kapanış ölçütü.** Parser/type-binding `PTR TO <type>` formunu tanır; `PTR TO I32 + 1` ile raw `PTR + 1` farkı testlenir; `VARPTR(x)` / `VARPTR(a(i))` dönüş politikası ve `CASTPTR` geçişleri açık belgelenir; AST/MIR/JS/WASM/native hedeflerde destek veya net tanı ölçülür.
 **KARAR (Mete, 2026-12-31):** `PTR TO T` ile `p + 1` T'nin bayt sayısı kadar ilerler (`PTR TO I32` için 4 bayt). Ham `PTR` bayt tabanlı kalır.
+**Düzeltme (2026-12-31, Claude, aday a25d):** `PTR TO T` eleman adımlı aritmetik MIR ve x64'te yapıldı.
+- Ölçek artık yalnız bir yerde, MIR alçaltmasında (`mir_lower_expr.fbs`) uygulanıyor.
+- Önceden üç yer birbirinden habersiz ölçekliyordu:
+  - MIR alçaltması;
+  - MIR yorumlayıcısı (`mir_interp_arith.fbs`);
+  - x64 (`mir_x64_codegen.fbs`, `mir_x64_opcode_surface_emitters.fbs`).
+- Bu yüzden `p + k` (k değişken) iki kez ölçekleniyordu (eski aday a24x: MIR `2`, x64 `0`), `p + 2` ise yalnız arka uçta ölçekleniyordu. Arka uçlardaki ölçek kaldırıldı.
+- Alçaltma artık şunları tanıyor:
+  - bildirilen tip `PTR TO T` olan adı (`MIRFindNearestDeclaredType ... keepRaw`);
+  - tamsayı sabitini;
+  - `(p + 2) - p` gibi iç ifadeyi (`MIRTypedPointerExprType`).
+- `PTR TO T - PTR TO T` öğe sayısı verir (`IDIV SIZEOF(T)`). Farklı T'ler tip denetiminde reddedilir: `type: typed pointer subtraction needs one element type`.
+- Testler (`tests/kv_kapanis`), MIR ve x64'te geçiyor:
+  - `s113_tipli_isaretci_adim`;
+  - `s113_tipli_isaretci_toplama_neg`, `s113_tipli_isaretci_fark_tip_neg` (dört motorda).
+- Açık kalan: WASM'da işaretçiye 64 bit değişken eklemek geçersiz WAT üretiyor (S-881; eski bir hata, Codex'in alanı).
 
 ## S-114 — JS/WASM için hedef bağımsız kütüphane tipi ABI/manifest sözleşmesi yok
 **Bulundu:** 2026-09-20 · **Durum:** `ACIK-TASARIM-KARARI-KAYITLI`.
@@ -5693,12 +5709,27 @@ Aynı adlı işlev iki modülde varsa ve ikisi de `USING` ile açıldıysa çağ
 **Güncelleme (2026-10-28, Claude; `bin\uxb_k3.exe`):** UYGULANDI (Mete K3 kararı). Kod: yeni `src/semantic/semantic_using_ambiguity.fbs` (`SemValidateUsingAmbiguity`) ve `src/semantic/semantic_pass_tail.fbs` içinde iki satır (include + `SemValidateOptionalDeclareContracts`'ın hemen altında çağrı, S-223 aşırı yükleme bağlayıcısından önce). Ortak anlam katmanı kapısı: altı yol aynı `UXB_USING_AMBIGUOUS_NAME` iletisini verir (U1, U5, U9, U10: AST, MIR, MIR-x64, eski AST-x64, JS, WASM). Korunan davranışlar altı yolda değişmedi: nitelikli çağrı (U2), tek USING (U3), kök düzeyi işlev kazanır (U4), çağrılmayan çakışma (U6), aynı namespace'i iki kez USING zaten ayrıştırma hatası (U7). Testler: `tests/kv_kapanis/s271_using_*` (8 dosya, 47/47) ve `tests/declare_shadow_olcum/s271_using_cakisma.coklu.txt` (U1–U10 taban ölçümü). DOĞRULAMA: (1) 1664 test kaynağında `uxb sem` sonucu codex29 ile k3 arasında karşılaştırıldı: yalnız 3 fark, üçü de kasıtlı yeni s271 hata testi; başka program etkilenmedi. (2) Paketler k3 ile: language_guards 108/108, oop_remaining 72/72, declare_siki 176/176, const_scope 10/10, kv_kapanis 485/485 (851/851). TAM 3 saatlik regresyon KOŞULMADI; kapı yalnız bir hata ekler, yukarıdaki karşılaştırma bunun başka programı reddetmediğini gösterir. Kapı CANLI kaynak ağacındadır ve Codex'in sonraki derlemesine girer (DURUM.md'de Claude CLAIM'i). Ölçülen sınırlar: kural AD temellidir (arite ayrımı yok, S-714); yerleşik adla çakışma bu kapıda değil (S-705/K2); AST'nin namespace içi yalın çağrıyı USING'e bağlaması ayrı kayıttır (S-715). İleti adları büyük harf yazar (AST adları normalize saklar).
 
 ## S-272 — [G-DIS-1] `IMPORT(C, "yol")`, `IMPORT(CPP, …)`, `IMPORT(ASM, …)` yalnız yolu çözer ve doğrular (proje kökünün dışına çıkan yol … (AST, MIR, x64)
-**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** AST, MIR, x64 · **Kılavuz kaydı:** G-DIS-1 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** AST, MIR, x64 · **Kılavuz kaydı:** G-DIS-1 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 `IMPORT(C, "yol")`, `IMPORT(CPP, …)`, `IMPORT(ASM, …)` yalnız yolu çözer ve doğrular (proje kökünün dışına çıkan yol `IMPORT escapes source/project roots`, olmayan dosya `IMPORT file not found` hatasıdır); kaynak derlenmez ve bağlanmaz. AST ve MIR satırı hiç işlemeden geçer; içe aktarılan işlev çağrılırsa x64 `LoadLibraryA dll=uxb_imports.dll` hatasıyla düşer
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Kendi C kodunuzu `gcc -shared` ile DLL'e derleyip `CALL(DLL, …)` ile çağırın
 **Hedef:** Hata sessiz geçmez (İlke 2): ya doğru sonuç ya da anlaşılır açık ret.
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
+**Düzeltme (2026-12-31, Claude, aday a25i):** R2 karar 06'ya göre `IMPORT(C/CPP/ASM, "dosya")` derleme kaynağıdır.
+- Bütün içe aktarılan dosyalar derlenir (C için gcc, C++ için g++, ASM için nasm) ve tek bir DLL'e bağlanır: `<kaynak klasörü>\uxb_imports\<program>_imports.dll`.
+- DLL yalnız bir kaynak ondan yeniyse yeniden üretilir.
+- Programda gövdesi ve `LIB`'i olmayan `DECLARE FUNCTION/SUB`, bu DLL'e bağlanır (`LIB=`). Çağrı S-355'in `DECLARE ... LIB` yolundan gider; böylece MIR yorumlayıcısı ve x64 aynı içe aktarılan kodu çalıştırır.
+- Eşzamanlı derlemeye dayanıklıdır: her süreç kendi `.o` ve geçici DLL'ini üretir; bitmiş DLL yerine taşınır. Ara dosyalar başarıda da hatada da silinir.
+- Hatalar:
+  - `UXB_IMPORT_NOT_FOUND` (dosya yok);
+  - `UXB_IMPORT_TOOL` (araç yok);
+  - `UXB_IMPORT_BUILD` (derleyicinin son iletisiyle).
+- JS ve WASM, R2'ye uygun olarak `NATIVE_ONLY_UNSUPPORTED (IMPORT_NATIVE)` ile reddeder.
+- Kod: `src/parser/parser/parser_declare_lib.fbs` `ParserLowerImportedRoutines`, çağrısı `parser_stmt_dispatch.fbs`.
+- Testler (`tests/kv_kapanis`):
+  - `s272_import_c_cpp_asm` (C + C++ + ASM; MIR ve x64 `6 42 42`);
+  - `s272_import_yok_neg` (dört motor);
+  - `s272_import_derleme_neg` (dört motor).
 
 ## S-273 — [G-DIS-7] `"F64"` olarak bildirilen argümana tamsayı verilirse (`CALL(DLL, …, "F64", 4)` ya da `I32` değişken) AST ve MIR … (x64)
 **Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** x64 · **Kılavuz kaydı:** G-DIS-7 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
@@ -6686,21 +6717,40 @@ ormalizeNestedNamespaces` artık `ValidateTypeReferences`'tan ÖNCE koşar; öne
 **Güncelleme (2026-10-27, Claude; `bin\uxb_k1022zk.exe`):** CANLIYA İNDİ (19 dosya, hash doğrulamalı; canlı `src` test edilen kopyayla SHA256 aynı). Tam model regresyonu `k1022zk`: 70/70 paket, 4309/4345 kontrol — `k1022z` tabanıyla 68 paket birebir aynı (aynı beş bilinen düşüş: dosya_tutamaci 85/86, turkce_ad 139/140, task_model 166/192, task_sync 105/112, exceptions_cross 19/20), `kv_kapanis` 303→412/412 ve `cli_flags` 41→59/59 (yeni testler), `timer_tanimi` 48/48. Artık üretilmiyordu; kilit: `tests/cli_flags` `S-467 … --interop` vakaları canlıda.
 
 ## S-357 — [G-DIS-6] `INLINE` blokları hiçbir motorda çalışan sonuç vermez: başlık ve ilke denetimi gerçektir (`ABI=WIN64`, `PRESERVE=`, … (AST, MIR, x64)
-**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** AÇIK (öncelik 4/6) · **Etkilenen:** AST, MIR, x64 · **Kılavuz kaydı:** G-DIS-6 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` · **Tür:** AÇIK (öncelik 4/6) · **Etkilenen:** AST, MIR, x64 · **Kılavuz kaydı:** G-DIS-6 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 `INLINE` blokları hiçbir motorda çalışan sonuç vermez: başlık ve ilke denetimi gerçektir (`ABI=WIN64`, `PRESERVE=`, `STACK=16`, `CALL` varsa `SHADOW=32`, `END INLINE` zorunlu), ama AST gövdeyi yok sayar (tek satırlık `INLINE ASM "nop"` biçiminde ardından gelen satırlar da çalışmaz), MIR `MIR_INLINE` bağlı değil diye durur, x64 NASM çıktısı tanımsız etiket (`main.Lmir_INLINE_AFTER_n`) yüzünden derlenmez
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** `INLINE` kullanmayın; assembly'yi ayrı derleyip DLL olarak çağırın
 **Hedef:** Özellik tasarıma uygun çalışır; çalışması öngörülmüyorsa nedenini doğru söyleyen bir ret iletisi verilir.
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
+**Düzeltme (2026-12-31, Claude, aday a25f):** R2 F-025'e göre `INLINE(arch, assembler, kind, "policy") ... END INLINE` ham x64 bloğudur.
+- **x64 artık derleniyor ve çalışıyor.**
+  - Kök neden: blok yordamının etiketi genel bir etiketti (`__UXB_INLINE_n:`). NASM'de bu yeni bir yerel etiket kapsamı açtığı için `jmp .Lmir_INLINE_AFTER_n` ve işlevin sonraki bütün `.Lmir_*` atlamaları tanımsız kalıyordu.
+  - Etiket artık yereldir (`mir_x64_inline_emit_helpers.fbs`).
+  - Blok, `rcx` = 64 KiB'lık paylaşılan tampon ve `rdx` = boyut ile çağrılır.
+- **MIR yorumlayıcısı**, ilk komut çalışmadan önce `UXB_INLINE_NATIVE_ONLY` ile reddediyor (`mir_interp.fbs`). Önceden "once" yazıp `service not bound: MIR_INLINE` ile duruyordu.
+- **JS ve WASM** zaten `NATIVE_ONLY_UNSUPPORTED` veriyordu.
+- Kural (dördüncü) değeri tek bir parça olmalıdır, örneğin `"ABI=WIN64;PRESERVE=RBX;STACK=16"`. Tırnaksız `ABI=WIN64` üç ayrı parça sayılır ve `header must end with ')'` hatası verir.
+- Testler (`tests/kv_kapanis`):
+  - `s357_inline_x64`;
+  - `s357_inline_yerel_degil_neg` (MIR, JS, WASM).
+- Ayrıca kayda değer: blok gövdesi bir yan dosyaya da yazılıyor (`dist\x64build\<assembler>.asm`, çalışma klasörüne göreli).
 
 ## S-358 — [G-DIS-8] `CODEPTR(Fonksiyon)` bir uXBasic işlevinin gerçek makine kodu adresini verir (C kütüphanesine geri çağrı olarak … (AST, MIR)
-**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** AÇIK (öncelik 4/6) · **Etkilenen:** AST, MIR · **Kılavuz kaydı:** G-DIS-8 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` · **Tür:** AÇIK (öncelik 4/6) · **Etkilenen:** AST, MIR · **Kılavuz kaydı:** G-DIS-8 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 **İlgili eski kayıtlar:** S-076 (aynı davranış ailesi; durumları ayrı doğrulanmalı, kopya sayılıp kapatılmamalı)
 `CODEPTR(Fonksiyon)` bir uXBasic işlevinin gerçek makine kodu adresini verir (C kütüphanesine geri çağrı olarak geçirmek için). Yorumlayıcıların verecek gerçek adresi yoktur ve `CODEPTR requires native x64` hatasıyla açıkça reddederler; JS'te yürütme anında `pointer values are not available on the JavaScript target` hatası verir; WASM'da geçersiz WAT üretilir (G-WASM-9)
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Geri çağrı isteyen programları yerel x64 olarak derleyin
 **Hedef:** Özellik tasarıma uygun çalışır; çalışması öngörülmüyorsa nedenini doğru söyleyen bir ret iletisi verilir.
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
+**Kapanış (2026-12-31, Claude, aday a25f):** R2 yüzey matrisine göre CODEPTR yalnız yerel x64'te geçerlidir ("Native host adresi yalnız native/yetkili sağlayıcı").
+- **x64:** `CODEPTR(f)` gerçek bir C geri çağrısı olarak çalışıyor. `msvcrt` `qsort`, uXBasic `karsilastir` işleviyle diziyi sıraladı (`10 20 30 40 50`).
+- **MIR:** `CODEPTR/LPTR requires native x64` ile açıkça reddediyor.
+- **JS ve WASM:** `NATIVE_ONLY_UNSUPPORTED_ON_*` ile reddediyor. Kayıttaki "WASM geçersiz WAT üretir" durumu artık yok.
+- Testler (`tests/kv_kapanis`):
+  - `s358_codeptr_qsort_geri_cagri` (x64);
+  - `s358_codeptr_yerel_degil_neg` (MIR, JS, WASM).
 
 ## S-359 — [G-KOLEKSIYON-2] `LISTGET`/`DICTGET` sonucunu `LIST`, `DICT`, `SET`, nesne ya da kayıt değişkenine atamak (`geri = LISTGET(dis, 0)`, … (üç motor + JS)
 **Bulundu:** 2026-10-11 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` · **Tür:** EKSİK (öncelik 5/6) · **Etkilenen:** üç motor + JS · **Kılavuz kaydı:** G-KOLEKSIYON-2 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
@@ -12966,6 +13016,13 @@ sözleşmeleri motorlar arasında beklenen biçimde eşleşti. S-879 kapanmışt
 **Kök neden:** `render_build_bat` (`tools/uxbdll/uxbdll.py`) bağlayıcıyı proje kökünde çalıştırıyor; `program_link_args.rsp` nesneyi göreli `obj/program.obj` yazıyor. Kökte duran eski `obj/program.obj` bağlanıyor ve dışa aktarılacak adlar onda yok.
 **Düzeltme:** bekliyor; Mete kararı (2026-12-31): başka bir yerde düzeltilecek, bu oturumda dokunulmadı. Öneri: bağlama satırından önce `UXBDLL_BUILD_DIR` klasörüne geçmek.
 **O zamana dek:** `uxbdll.py --force` → `build_program.bat` → derleme klasörünün içinde `gcc -shared` → `--verify-only` (sınandı). Kitap (`docs/kitaplar/UXBASIC_BUILD_KLASORU_GENISLETILMIS.md`, 22.5) iki yöntemi de anlatır, kusurdan söz etmez; kitaptaki `--run` yolu bu kayıt kapanınca sınanmalı.
+
+## S-881 — WASM: işaretçiye 64 bit tamsayı değişken eklemek geçersiz WAT üretir (`i32.add` / `i32.sub` i64 alır)
+**Bulundu:** 2026-12-31 (Claude, S-113 testleri sırasında) · **Durum:** `ACIK` · Önceden de var: `bin\uxb_claude_a24x.exe`
+`DIM r AS PTR` / `DIM k AS I64 = 3` / `PRINT r + k` → MIR, x64 ve JS `3`; WASM `wat2wasm` hatası: `type mismatch in i32.add, expected [i32, i32] but got [i32, i64]` (rc 23). `r - k * 4` de aynı. Sabit (`r + 4`) çalışıyor.
+**Kök neden:** WASM'da PTR 32 bitlik (`i32`), ama 64 bitlik tamsayı işleneni `i32.wrap_i64` ile daraltılmadan `i32.add`'e veriliyor.
+**Etki:** S-113'teki öğe ölçeği bir `MUL` (I64) ürettiği için `PTR TO T` + değişken de WASM'da derlenmiyor.
+**Düzeltme:** WASM kod üretimi Codex'in alanında; bildirildi: `ai_koordinasyon/CLAUDE_TO_CODEX_20261231_S881_WASM_PTR_I64.md`.
 
 ## G8 yeniden ölçüm özeti — 2026-12-31 Codex
 

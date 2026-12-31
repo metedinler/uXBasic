@@ -24,6 +24,14 @@ Private Type LexerFuncMacro
     bodyText As String
 End Type
 
+' Per-run %%LOCK_META state.  Declared with the other preprocessor globals so
+' the reset routine can clear it before any preprocessing pass begins.
+Private Type LexerMetaLock34
+    nameText As String
+End Type
+Private Dim Shared gMetaLocks34() As LexerMetaLock34
+Private Dim Shared gMetaLockCount34 As Integer
+
 ' ADIM33 pattern anchors (model lives in src/preprocessor/preprocess_meta_model.fbs):
 ' Type PreprocessResult
 ' Type MetaBlock
@@ -131,6 +139,11 @@ Private Sub LexerPreprocessResetState()
     gPreprocessIncludeOnceCount = 0
     Erase gPreprocessIncludeStack
     Erase gPreprocessIncludeOnce
+    ' LOCK_META is per preprocessing run.  x64/package routes may invoke the
+    ' preprocessor more than once in one compiler process; retaining this
+    ' table makes the second pass reject its own initial DEFINE/SET.
+    gMetaLockCount34 = 0
+    Erase gMetaLocks34
 End Sub
 
 Sub PreprocessSetIncludePaths(ByRef pathsText As String)
@@ -1800,13 +1813,6 @@ End Function
 
 ' ADIM34 helpers for src/parser/lexer/lexer_preprocess.fbs
 ' Requires ADIM33 PreprocessResult model and helper functions.
-
-Private Type LexerMetaLock34
-    nameText As String
-End Type
-
-Private Dim Shared gMetaLocks34() As LexerMetaLock34
-Private Dim Shared gMetaLockCount34 As Integer
 
 Private Function LexerMetaIsLocked34(ByRef nameText As String) As Integer
     Dim key As String: key = UCase(Trim(nameText))

@@ -3,13 +3,14 @@
 This is an additive Codex test. It does not alter Claude-owned tests or fixtures.
 """
 import json
+import os
 import subprocess
 import tempfile
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-COMPILER = ROOT / "bin" / "uxb.exe"
+COMPILER = Path(os.environ.get("UXB_TEST_COMPILER", str(ROOT / "bin" / "uxb.exe")))
 SOURCE = ROOT / "tests" / "diagnostics" / "const_write_direct.uxb"
 ROUTES = ("run", "mir", "x64", "jsw", "wat")
 

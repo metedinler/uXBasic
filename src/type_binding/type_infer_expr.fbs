@@ -1669,7 +1669,11 @@ Private Function UXBStep3InferBinaryType(ByRef ps As ParseState, ByVal nodeIdx A
     Case "-", "*", "**", "POW"
         ' S-071: PTR - integer -> PTR; PTR - PTR -> I64 byte distance.
         If opText = "-" And UXBStep3TypeIsTypedPointer(lt) <> 0 Then
-            If UXBStep3TypeIsTypedPointer(rt) <> 0 Then typeOut = TYPE_I64: errText = "": Return 1
+            ' S-113 (Mete, 2026-12-31): PTR TO T - PTR TO T is the element distance, so both must name one T.
+            If UXBStep3TypeIsTypedPointer(rt) <> 0 Then
+                If UCase(Trim(lt)) <> UCase(Trim(rt)) Then errText = "type: typed pointer subtraction needs one element type, got " & UCase(Trim(lt)) & " - " & UCase(Trim(rt)): Return 0
+                typeOut = TYPE_I64: errText = "": Return 1
+            End If
             If UXBStep3TypeIsInteger(rt) <> 0 Then typeOut = lt: errText = "": Return 1
             errText = "type: typed pointer arithmetic requires an integer element offset": Return 0
         End If

@@ -1600,6 +1600,17 @@ End Function
 ' had printed (S-074) without any per-PRINT bookkeeping (S-109).
 Function UXBMIRInterpRunInstructions(instructions() As UXBMIRInstructionRecord, ByVal instructionCount As Integer, ByRef ctx As UXBInterpContext, ByRef errText As String) As UXBInterpResult
     Dim res As UXBInterpResult
+    ' S-357 (R2 F-025): INLINE ... END INLINE is a raw native x64 block; the interpreter has no machine to run
+    ' it on. Refuse before the first statement runs instead of stopping half way with "service not bound".
+    For inlineScan As Integer = 0 To instructionCount - 1
+        If UXBMIRStep4CanonicalOpcode(instructions(inlineScan).opcode) = "MIR_INLINE" Then
+            errText = "UXB_INLINE_NATIVE_ONLY: INLINE ... END INLINE is raw x64 code and runs only in the native x64 build (uxb bld); line " & LTrim(Str(instructions(inlineScan).sourceLine))
+            UXBInterpResultInit res
+            res.statusText = "FAIL"
+            res.errorText = errText
+            Return res
+        End If
+    Next inlineScan
     res = UXBMIRInterpRunInstructionsCore(instructions(), instructionCount, ctx, errText)
     ' S-623: program bitti (her cikis yolu); acik kullanici kanallari, kendi gunluk/rapor yazicilarimizin
     ' dosya numarasi havuzunu tuketmesin diye simdi kapatilir.

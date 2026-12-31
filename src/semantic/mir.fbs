@@ -373,7 +373,7 @@ End Function
 ' name (ast_name_index.fbs group 0), in the same order: nearest declaration at or
 ' before startIdx first (RETURN_TYPE or TYPE_REF child), then any declaration with a
 ' TYPE_REF child from the top of the file.
-Private Function MIRFindNearestDeclaredTypeIndexed(ByRef ps As ParseState, ByVal startIdx As Integer, ByRef target As String, ByRef typeOut As String) As Integer
+Private Function MIRFindNearestDeclaredTypeIndexed(ByRef ps As ParseState, ByVal startIdx As Integer, ByRef target As String, ByRef typeOut As String, ByVal keepRaw As Integer = 0) As Integer
     Dim e As Integer = UXBAstNameIndexLast(0, target)
     Do While e <> -1
         Dim i As Integer = UXBAstNameIndexNode(e)
@@ -382,7 +382,7 @@ Private Function MIRFindNearestDeclaredTypeIndexed(ByRef ps As ParseState, ByVal
             typeNode = MIRFindChildByKind(ps, i, "RETURN_TYPE")
             If typeNode = -1 Then typeNode = MIRFindChildByKind(ps, i, "TYPE_REF")
             If typeNode <> -1 Then
-                typeOut = MIRCanonicalTypeName(ps.ast.nodes(typeNode).value)
+                typeOut = IIf(keepRaw <> 0, UCase(Trim(ps.ast.nodes(typeNode).value)), MIRCanonicalTypeName(ps.ast.nodes(typeNode).value))
                 If typeOut <> "" Then Return 1
             End If
         End If
@@ -395,7 +395,7 @@ Private Function MIRFindNearestDeclaredTypeIndexed(ByRef ps As ParseState, ByVal
         Dim typeNode2 As Integer
         typeNode2 = MIRFindChildByKind(ps, i2, "TYPE_REF")
         If typeNode2 <> -1 Then
-            typeOut = MIRCanonicalTypeName(ps.ast.nodes(typeNode2).value)
+            typeOut = IIf(keepRaw <> 0, UCase(Trim(ps.ast.nodes(typeNode2).value)), MIRCanonicalTypeName(ps.ast.nodes(typeNode2).value))
             If typeOut <> "" Then Return 1
         End If
         e = UXBAstNameIndexNext(e)
@@ -403,7 +403,7 @@ Private Function MIRFindNearestDeclaredTypeIndexed(ByRef ps As ParseState, ByVal
     Return 0
 End Function
 
-Private Function MIRFindNearestDeclaredType(ByRef ps As ParseState, ByVal fromNodeIdx As Integer, ByRef varNameRaw As String, ByRef typeOut As String) As Integer
+Private Function MIRFindNearestDeclaredType(ByRef ps As ParseState, ByVal fromNodeIdx As Integer, ByRef varNameRaw As String, ByRef typeOut As String, ByVal keepRaw As Integer = 0) As Integer
     typeOut = ""
 
     Dim target As String
@@ -414,7 +414,7 @@ Private Function MIRFindNearestDeclaredType(ByRef ps As ParseState, ByVal fromNo
     startIdx = fromNodeIdx
     If startIdx < 0 Or startIdx >= ps.ast.count Then startIdx = ps.ast.count - 1
 
-    If UXBAstNameIndexEnsure(ps) <> 0 Then Return MIRFindNearestDeclaredTypeIndexed(ps, startIdx, target, typeOut)
+    If UXBAstNameIndexEnsure(ps) <> 0 Then Return MIRFindNearestDeclaredTypeIndexed(ps, startIdx, target, typeOut, keepRaw)
 
     Dim i As Integer
     For i = startIdx To 0 Step -1
@@ -427,7 +427,7 @@ Private Function MIRFindNearestDeclaredType(ByRef ps As ParseState, ByVal fromNo
         typeNode = MIRFindChildByKind(ps, i, "RETURN_TYPE")
         If typeNode = -1 Then typeNode = MIRFindChildByKind(ps, i, "TYPE_REF")
         If typeNode <> -1 Then
-            typeOut = MIRCanonicalTypeName(ps.ast.nodes(typeNode).value)
+            typeOut = IIf(keepRaw <> 0, UCase(Trim(ps.ast.nodes(typeNode).value)), MIRCanonicalTypeName(ps.ast.nodes(typeNode).value))
             If typeOut <> "" Then Return 1
         End If
     Next i
@@ -441,12 +441,33 @@ Private Function MIRFindNearestDeclaredType(ByRef ps As ParseState, ByVal fromNo
         Dim typeNode2 As Integer
         typeNode2 = MIRFindChildByKind(ps, i, "TYPE_REF")
         If typeNode2 <> -1 Then
-            typeOut = MIRCanonicalTypeName(ps.ast.nodes(typeNode2).value)
+            typeOut = IIf(keepRaw <> 0, UCase(Trim(ps.ast.nodes(typeNode2).value)), MIRCanonicalTypeName(ps.ast.nodes(typeNode2).value))
             If typeOut <> "" Then Return 1
         End If
     Next i
 
     Return 0
+End Function
+
+' S-113: `PTR TO T` type of a pointer expression -- a declared typed-pointer name, a parenthesised one,
+' or typed pointer +/- integer (which stays a typed pointer). "" for anything else.
+Private Function MIRTypedPointerExprType(ByRef ps As ParseState, ByVal nodeIdx As Integer) As String
+    If nodeIdx < 0 Or nodeIdx >= ps.ast.count Then Return ""
+    Dim k As String = UCase(Trim(ps.ast.nodes(nodeIdx).kind))
+    Dim t As String
+    If k = "IDENT" Then
+        If MIRFindNearestDeclaredType(ps, nodeIdx, ps.ast.nodes(nodeIdx).value, t, 1) <> 0 AndAlso UXBStep3TypeIsTypedPointer(t) <> 0 Then Return UCase(Trim(t))
+        Return ""
+    End If
+    If k = "PAREN_EXPR" Or k = "GROUP" Then Return MIRTypedPointerExprType(ps, ps.ast.nodes(nodeIdx).firstChild)
+    If k = "BINARY" Then
+        Dim o As String = Trim(ps.ast.nodes(nodeIdx).op)
+        Dim lt As String = MIRTypedPointerExprType(ps, ps.ast.nodes(nodeIdx).left)
+        Dim rt As String = MIRTypedPointerExprType(ps, ps.ast.nodes(nodeIdx).right)
+        If (o = "+" Or o = "-") AndAlso lt <> "" AndAlso rt = "" Then Return lt
+        If o = "+" AndAlso rt <> "" AndAlso lt = "" Then Return rt
+    End If
+    Return ""
 End Function
 
 ' S-140: a CONST is a typed name too. `RETURN HALFV * 4` (HALFV an F64 constant) lowered to an
