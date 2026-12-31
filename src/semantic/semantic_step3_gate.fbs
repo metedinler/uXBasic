@@ -1682,7 +1682,7 @@ Private Function Step3ValidateDimInitializers(ByRef ps As ParseState, ByRef errT
         ' table deliberately does not encode inheritance/interface relations.
         If SemHasClassName(ps, actualType) <> 0 Then
             If SemHasClassName(ps, declaredType) <> 0 Or SemFindInterfaceNode(ps, declaredType) <> -1 Or declaredType = "OBJECT" Or declaredType = "TYPE_OBJECT" Then
-                If SemCanAssignClassType(ps, declaredType, actualType) = 0 Then
+                If SemCanAssignClassType(ps, declaredType, actualType) = 0 AndAlso SemMiWrapView(ps, initExpr, declaredType, actualType) = -1 Then
                     errText = "type: DIM initializer cannot convert " & actualType & " to " & declaredType
                     failureNodeOut = initExpr
                     Return 0
@@ -2267,7 +2267,7 @@ Private Function Step3ValidateAssignments(ByRef ps As ParseState, ByRef errText 
                     classAssignmentHandled = 0
                     If SemHasClassName(ps, UCase(Trim(rt))) <> 0 Then
                         If SemHasClassName(ps, UCase(Trim(lt))) <> 0 Or SemFindInterfaceNode(ps, UCase(Trim(lt))) <> -1 Or UCase(Trim(lt)) = "OBJECT" Or UCase(Trim(lt)) = "TYPE_OBJECT" Then
-                            If SemCanAssignClassType(ps, UCase(Trim(lt)), UCase(Trim(rt))) = 0 Then
+                            If SemCanAssignClassType(ps, UCase(Trim(lt)), UCase(Trim(rt))) = 0 AndAlso SemMiWrapView(ps, rhs, UCase(Trim(lt)), UCase(Trim(rt))) = -1 Then
                                 errText = "type: assignment cannot convert " & rt & " to " & lt
                                 failureNodeOut = i
                                 Return 0
@@ -2329,7 +2329,7 @@ Private Function Step3ValidateCallsAndReturns(ByRef ps As ParseState, ByRef errT
                     If retTypeNode <> -1 Then
                         wanted = UXBStep3TypeCanonical(ps.ast.nodes(retTypeNode).value)
                         If SemHasClassName(ps, UCase(rt)) <> 0 And (SemHasClassName(ps, UCase(wanted)) <> 0 Or SemFindInterfaceNode(ps, UCase(wanted)) <> -1 Or UCase(wanted) = "OBJECT") Then
-                            If SemCanAssignClassType(ps, UCase(wanted), UCase(rt)) = 0 Then errText = "type: RETURN cannot convert " & rt & " to " & wanted: Return 0
+                            If SemCanAssignClassType(ps, UCase(wanted), UCase(rt)) = 0 AndAlso SemMiWrapView(ps, child, UCase(wanted), UCase(rt)) = -1 Then errText = "type: RETURN cannot convert " & rt & " to " & wanted: Return 0
                         Else
                             If Step3CheckAssignmentExpression(ps, wanted, rt, child, errText) = 0 Then
                                 errText = "return: " & errText & " @" & LTrim(Str(ps.ast.nodes(i).lineNo)) & ":" & LTrim(Str(ps.ast.nodes(i).colNo))
@@ -2367,6 +2367,34 @@ Private Function Step3FindUserRoutineForCall(ByRef ps As ParseState, ByRef callN
     Return found
 End Function
 
+' S-876: `alici.Metot(...)` cagrisinin hedef metot dugumu (alicinin sinifi ve atalari icinde); bulunamazsa -1
+Private Function Step3FindMethodForCall(ByRef ps As ParseState, ByVal callNode As Integer) As Integer
+    If Trim(ps.ast.nodes(callNode).op) <> "." Then Return -1
+    Dim recv As Integer = ps.ast.nodes(callNode).left
+    If recv = -1 Then Return -1
+    Dim full As String = Trim(ps.ast.nodes(callNode).value)
+    Dim dotAt As Integer = InStrRev(full, ".")
+    If dotAt <= 0 Then Return -1
+    Dim methodName As String = Mid(full, dotAt + 1)
+    Dim recvType As String
+    Dim recvErr As String = ""
+    If UXBStep3InferExprType(ps, recv, recvType, recvErr) = 0 Then Return -1
+    recvType = UCase(Trim(UXBStep3TypeCanonical(recvType)))
+    If SemHasClassName(ps, recvType) = 0 Then Return -1
+    Dim guard As Integer = 0
+    Do While recvType <> "" AndAlso guard < 64
+        guard += 1
+        Dim cn As Integer = SemFindClassNode(ps, recvType)
+        If cn = -1 Then Return -1
+        Dim mn As Integer = SemClassMethodNode(ps, cn, methodName)
+        If mn <> -1 Then Return mn
+        Dim nextBase As String
+        If SemClassBaseName(ps, cn, nextBase) = 0 Then Return -1
+        recvType = UCase(Trim(nextBase))
+    Loop
+    Return -1
+End Function
+
 ' S-577: nominal interface check for call arguments. A class object may be passed where an INTERFACE type is expected
 ' only if the class (or one of its bases) lists the interface in IMPLEMENTS. Without this the call passed the compile
 ' gate for a class that merely has methods with the interface's names, and then behaved differently on every engine
@@ -2380,6 +2408,9 @@ Private Function Step3ValidateInterfaceArguments(ByRef ps As ParseState, ByRef e
 
         Dim callee As Integer
         callee = Step3FindUserRoutineForCall(ps, ps.ast.nodes(i).value)
+        ' S-876: sinif metodu cagrisi (alici.Metot(...)) da ayni arguman kurallarina uyar; once hic denetlenmiyordu
+        ' (yanlis tipte arguman MIR 0, x64/WASM rastgele sayi, JS calisma ani hatasi veriyordu).
+        If callee = -1 Then callee = Step3FindMethodForCall(ps, i)
         If callee = -1 Then Continue For
 
         Dim argPos As Integer
@@ -2420,9 +2451,29 @@ Private Function Step3ValidateInterfaceArguments(ByRef ps As ParseState, ByRef e
                                     argType = UCase(Trim(UXBStep3TypeCanonical(argType)))
                                     If SemHasClassName(ps, argType) <> 0 Then
                                         If SemCanAssignClassType(ps, paramType, argType) = 0 Then
-                                            errText = "type: argument " & LTrim(Str(argPos + 1)) & " of " & UCase(Trim(ps.ast.nodes(i).value)) & ": class " & argType & " does not implement INTERFACE " & paramType
+                                            Dim ifWrap As Integer = SemMiWrapView(ps, ch, paramType, argType)
+                                            If ifWrap = -1 Then
+                                                errText = "type: argument " & LTrim(Str(argPos + 1)) & " of " & UCase(Trim(ps.ast.nodes(i).value)) & ": class " & argType & " does not implement INTERFACE " & paramType
+                                                Return 0
+                                            End If
+                                            ch = ifWrap
+                                        End If
+                                    End If
+                                End If
+                            ElseIf SemHasClassName(ps, paramType) <> 0 Then
+                                ' S-555 M1 / S-875: sinif parametresi de DIM ve RETURN ile ayni atama kuralina uyar; coklu
+                                ' kalitimda ikinci taban gorunumu gizli kopru alt nesnesine cevrilir. Once bu yol denetlenmiyordu.
+                                Dim clsArgType As String
+                                Dim clsArgErr As String = ""
+                                If UXBStep3InferExprType(ps, ch, clsArgType, clsArgErr) <> 0 Then
+                                    clsArgType = UCase(Trim(UXBStep3TypeCanonical(clsArgType)))
+                                    If SemHasClassName(ps, clsArgType) <> 0 AndAlso SemCanAssignClassType(ps, paramType, clsArgType) = 0 Then
+                                        Dim clsWrap As Integer = SemMiWrapView(ps, ch, paramType, clsArgType)
+                                        If clsWrap = -1 Then
+                                            errText = "UXB_ARG_TYPE: argument " & LTrim(Str(argPos + 1)) & " of " & UCase(Trim(ps.ast.nodes(i).value)) & " (" & UCase(Trim(ps.ast.nodes(prm).value)) & " AS " & paramType & "): cannot convert " & clsArgType & " to " & paramType & " @" & LTrim(Str(ps.ast.nodes(ch).lineNo)) & ":" & LTrim(Str(ps.ast.nodes(ch).colNo))
                                             Return 0
                                         End If
+                                        ch = clsWrap
                                     End If
                                 End If
                             ElseIf InStr(paramType, "[") = 0 AndAlso InStr("|I8|I16|I32|I64|U8|U16|U32|U64|F32|F64|F80|F128|STRING|BOOLEAN|", "|" & IIf(Left(paramType, 5) = "TYPE_", Mid(paramType, 6), paramType) & "|") > 0 Then

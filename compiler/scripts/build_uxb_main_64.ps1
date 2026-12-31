@@ -3,7 +3,6 @@ param(
     [switch]$Force,
     [switch]$Release,
     [switch]$Debug,
-    [switch]$SkipX86,
     [string]$OutputPath = '',
     [switch]$StageRuntimeOnly,
     [string[]]$HostLibraries = @('uxgsl.dll','uxraylib.dll','uxsdl3.dll','uxcapi.dll')
@@ -12,8 +11,7 @@ $ErrorActionPreference='Stop'
 $HostLibraries = @($HostLibraries | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Unique)
 if ($Release -and $Debug) { throw '-Release ve -Debug birlikte kullanilamaz.' }
 $releaseMode = -not $Debug
-# YAMA: host compiler build is x64-only by default. Set UXB_BUILD_X86=1 to opt in.
-if ($env:UXB_BUILD_X86 -ne '1') { $SkipX86 = $true }
+# S-451/S-666: x86 host derlemesi emekli edildi. Bu betik yalnız x64 üretir.
 function Resolve-UxbRoot([string]$Start) {
     if ([string]::IsNullOrWhiteSpace($Start)) { $Start=$PSScriptRoot }
     $p=(Resolve-Path $Start).Path
@@ -113,9 +111,8 @@ if (!$StageRuntimeOnly) {
     Assert-UxbGeneratedRuntimeSource (Join-Path $uxb 'runtime/wasm/ux_string_runtime.wat') (Join-Path $uxb 'src/codegen/wasm/runtime/wasm_string_runtime_generated.fbs')
 }
 $fb=Join-Path $uxb 'tools\FreeBASIC-1.10.1-win64'
-$fbc64=Join-Path $fb 'fbc64.exe'; $fbc32=Join-Path $fb 'fbc32.exe'
+$fbc64=Join-Path $fb 'fbc64.exe'
 if (!(Test-Path $fbc64)) { throw "fbc64.exe bulunamadi: $fbc64" }
-if (!$SkipX86 -and !(Test-Path $fbc32)) { throw "fbc32.exe bulunamadi: $fbc32" }
 $wrapper=Join-Path $uxb 'src\wrappers\uxb_main_wrapper.bas'; $main=Join-Path $uxb 'src\main.bas'; $source=if(Test-Path $wrapper){$wrapper}else{$main}
 if (!(Test-Path $source)) { throw 'Compiler giris kaynagi bulunamadi' }
 $build=Join-Path $uxb 'build\compiler'; $bin=Join-Path $uxb 'bin'; $logs=Join-Path $uxb 'reports\libraries\logs'
@@ -131,7 +128,6 @@ if ($OutputPath) {
     $logs=Join-Path $build 'logs'
     New-Item -ItemType Directory -Force -Path $build | Out-Null
     New-Item -ItemType Directory -Force -Path $logs | Out-Null
-    $SkipX86=$true
 }
 function Copy-InterpreterBridge {
     # A private compiler must also run from a clean CWD. Both interpreters
@@ -222,14 +218,8 @@ Invoke-FbcBuild $fbc64 $source $x64temp 'x64' (Join-Path $logs 'compiler_x64_fbc
 if (Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($x64)) -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -ieq $x64 }) { throw "Compiler target is running: $x64; use -OutputPath." }
 Move-Item -LiteralPath $x64temp -Destination $x64 -Force -ErrorAction Stop
 Copy-InterpreterBridge
-if (!$SkipX86) {
-    $x86temp=Join-Path $build 'uxb_x86.new.exe'; $x86=Join-Path $bin 'uxb_x86.exe'
-    Invoke-FbcBuild $fbc32 $source $x86temp 'x86' (Join-Path $logs 'compiler_x86_fbc.log') -ReleaseMode:$releaseMode
-    Move-Item -Force $x86temp $x86
-}
-$summary=@{schema='uxb.compiler_hosts.v1';x64=$x64;x64_alias='';x86=if($SkipX86){''}else{'bin/uxb_x86.exe'};target_codegen='x64';generated_at=(Get-Date).ToString('o')}
+$summary=@{schema='uxb.compiler_hosts.v1';x64=$x64;x64_alias='';x86='';target_codegen='x64';generated_at=(Get-Date).ToString('o')}
 $summary | ConvertTo-Json | Set-Content (Join-Path $build 'compiler_hosts.json') -Encoding UTF8
 Write-Host "OK: x64 compiler=$x64"
-if (!$SkipX86) { Write-Host "OK: x86 host=$(Join-Path $bin 'uxb_x86.exe')" }
 Write-Host 'COMPILER_ARCH=x64'
 exit 0

@@ -395,7 +395,7 @@ CONST Isim = "uXBasic"
 
 | Komut | Sözdizimi şablonu | Tekil davranış |
 |---|---|---|
-| DECLARE | `DECLARE SUB|FUNCTION ad [CDECL|STDCALL] [LIB "lib"] [ALIAS "ad"] (paramlar) [AS tip]` | Dış rutin bildirimi; niteleyiciler adın önünde ya da ardında tekrarlı kabul edilir; FUNCTION'da `AS` zorunludur. Üst düzey ad, yerleşik ya da ayrılmış olamaz |
+| DECLARE | `DECLARE SUB|FUNCTION ad [CDECL|STDCALL] [LIB "lib"] [ALIAS "ad"] (paramlar) [AS tip]` | Dış DLL veya yerel ileri bildirim; `LIB` varsa dış rutin, yoksa yerel imza; yazılmış bildirim ile gövde imzası denetlenir. `DECLARE` yerel çağrılar için genel olarak isteğe bağlıdır. |
 | param | `[BYVAL|BYREF] ad AS tip["[]"][TASK OF T]` | Varsayılan BYVAL'dır; dizi parametresi `tip[]` yazımıyla alınır; görev parametresi TASK OF ile |
 | SUB | `SUB ad(paramlar)` ... `END SUB` | Değer döndürmeyen yordam; içinden değerli RETURN geçersizdir |
 | FUNCTION | `FUNCTION ad(paramlar) AS tip` ... `END FUNCTION` | Dönüş tipi zorunludur ve TASK OF olabilir |
@@ -513,7 +513,7 @@ Kancaların dilde oynadığı rol şudur: operatör tablosuna yeni bir operasyon
 | NAMESPACE | `NAMESPACE a.b` ... `END NAMESPACE` | Nitelikli ad alır (`a.b`) ve iç içe girebilir; ad alanı düzeyi DIM'ler `NS.AD` deposuna yeniden yazılır — içerideki çıplak `ad`, dışarıdaki `ns.ad` ve `ns.dizi(i)` erişimi **aynı depo adına** dönüşür |
 | MODULE | `MODULE ad` ... `END MODULE` | Ad alanının birim biçimi; üyeleri modül adıyla nitelenir |
 | MAIN | `MAIN` ... `END MAIN` | Yalnız genel kapsamda; NAMESPACE/MODULE içinde yazılamaz; iç içe MAIN hatadır; programın çalışması buradan başlar |
-| USING | `USING ad.ad[, ad.ad...]` | Nitelemesiz erişim açar |
+| USING | `USING ad.ad[, ad.ad...]` | Nitelemesiz erişim açar; aynı ada iki yol verirse belirsizlik tanısı üretir |
 | ALIAS | `ALIAS ad = hedef` (ya da `ALIAS ad AS hedef`) | Hedef satır sonuna dek ham metin olarak alınır |
 
 ## D.3.8 DEF Ailesi, SETSTRINGSIZE, INCLUDE, IMPORT, LIBTYPE

@@ -31,6 +31,7 @@ Type UXBErrorSystemState45
     catalogPath As String
     mirrorToTerminal As Integer
     sourcePath As String
+    sessionId As String
     explicitLogPath As Integer
     terminalFormat As String
     catalogCount As Integer
@@ -281,7 +282,7 @@ Private Sub UXBErr45CatalogBuiltin()
     UXBErr45CatalogAdd "UXB_FFI_ARGUMENT_TYPE_LIST", "FFI", "CALL(DLL/API) argument type-list contains an unknown token", "CALL(DLL/API) argüman tip listesinde bilinmeyen simge var"
     UXBErr45CatalogAdd "UXB_MIXED_STRING_NUMERIC", "Type", "String and numeric operands cannot be mixed; use STR or VAL", "STRING ve sayısal operandlar karıştırılamaz; STR veya VAL kullanın"
     UXBErr45CatalogAdd "UXB_INTERPRETER_COMPARE_MISMATCH", "Interpreter", "AST and MIR interpreter observable outputs differ", "AST ve MIR yorumlayıcılarının gözlenebilir program çıktıları farklı"
-    UXBErr45CatalogAdd "UXB_LIBTYPE_PROVIDER_UNAVAILABLE", "LibraryType", "Library type provider is unavailable for the selected execution target", "Çalıştırma hedefi için kütüphane tipi sağlayıcısı kullanılamıyor"
+    UXBErr45CatalogAdd "UXB_LIBTYPE_PROVIDER_UNAVAILABLE", "LibraryType", "Library type provider is unavailable for the execution target", "Çalıştırma hedefi için kütüphane tipi sağlayıcısı kullanılamıyor"
     UXBErr45CatalogAdd "UXB_LIBTYPE_PROVIDER_MISSING", "LibraryType", "Library type provider is missing", "Kütüphane tipi sağlayıcısı eksik"
     UXBErr45CatalogAdd "UXB_LIBTYPE_PROVIDER_TYPE_MISMATCH", "LibraryType", "Library type provider does not support this type", "Kütüphane tipi sağlayıcısı bu tipi desteklemiyor"
     UXBErr45CatalogAdd "UXB_LIBTYPE_PROVIDER_OPERATION_UNAVAILABLE", "LibraryType", "Library type provider does not support this operation", "Kütüphane tipi sağlayıcısı bu işlemi desteklemiyor"
@@ -562,38 +563,38 @@ Private Sub UXBErr45Infer(ByVal msgText As String, ByRef codeOut As String, ByRe
     Dim catalogClass As String
     Dim catalogCode As String = UXBErr45FirstCatalogCode(msgText, catalogClass)
     If catalogCode <> "" Then codeOut = catalogCode: classOut = catalogClass: Exit Sub
-    If InStr(m, "cli") > 0 Or InStr(m, "arg") > 0 Then codeOut = "E.0010": classOut = "CLI": Exit Sub
-    If InStr(m, "lang") > 0 Or InStr(m, "i18n") > 0 Then codeOut = "E.0020": classOut = "I18N": Exit Sub
+    If UXBErr45HasWord(m, "cli") <> 0 Or UXBErr45HasWord(m, "arg") <> 0 Then codeOut = "E.0010": classOut = "CLI": Exit Sub
+    If UXBErr45HasWord(m, "lang") <> 0 Or UXBErr45HasWord(m, "i18n") <> 0 Then codeOut = "E.0020": classOut = "I18N": Exit Sub
     ' Prefer an explicit diagnostic layer marker over generic words that may
     ' occur in a path or report payload.
     If InStr(m, "parser:") > 0 Or InStr(m, "parser error") > 0 Or InStr(m, "parse error") > 0 Or InStr(m, "parse failed") > 0 Or InStr(m, "ayristirma") > 0 Then codeOut = "E.0200": classOut = "Parser": Exit Sub
-    If InStr(m, "path") > 0 Or InStr(m, "dosya") > 0 Then codeOut = "E.0030": classOut = "Path": Exit Sub
-    If InStr(m, "json") > 0 Or InStr(m, "report") > 0 Then codeOut = "E.0040": classOut = "Report": Exit Sub
-    If InStr(m, "lexer") > 0 Or InStr(m, "token") > 0 Then codeOut = "E.0100": classOut = "Lexer": Exit Sub
+    If UXBErr45HasWord(m, "path") <> 0 Or UXBErr45HasWord(m, "dosya") <> 0 Then codeOut = "E.0030": classOut = "Path": Exit Sub
+    If UXBErr45HasWord(m, "json") <> 0 Or UXBErr45HasWord(m, "report") <> 0 Then codeOut = "E.0040": classOut = "Report": Exit Sub
+    If UXBErr45HasWord(m, "lexer") <> 0 Or UXBErr45HasWord(m, "token") <> 0 Then codeOut = "E.0100": classOut = "Lexer": Exit Sub
     ' S-456: a bare `meta` token is not a diagnostic layer marker.  It is
     ' commonly present in an --out-root/source path (for example
     ' C:\work\meta\out) and must not turn a parser error into E.0110.
-    If InStr(m, "preprocess") > 0 Then codeOut = "E.0110": classOut = "Preprocessor": Exit Sub
-    If InStr(m, "include") > 0 Then codeOut = "E.0120": classOut = "Include": Exit Sub
-    If InStr(m, "semantic") > 0 Or InStr(m, "anlamsal") > 0 Then codeOut = "E.0300": classOut = "Semantic": Exit Sub
+    If UXBErr45HasWord(m, "preprocess") <> 0 Then codeOut = "E.0110": classOut = "Preprocessor": Exit Sub
+    If UXBErr45HasWord(m, "include") <> 0 Then codeOut = "E.0120": classOut = "Include": Exit Sub
+    If UXBErr45HasWord(m, "semantic") <> 0 Or UXBErr45HasWord(m, "anlamsal") <> 0 Then codeOut = "E.0300": classOut = "Semantic": Exit Sub
     ' S-456: `cast` is a type-conversion word, not the AST layer.  Handle it
     ' before the standalone AST token so substring matching cannot classify
     ' "assignment requires explicit cast" as AST.
     If UXBErr45HasWord(m, "cast") <> 0 Or UXBErr45HasWord(m, "donustur") <> 0 Then codeOut = "E.0310": classOut = "Type": Exit Sub
-    If InStr(m, "type") > 0 Or InStr(m, "tip") > 0 Then codeOut = "E.0310": classOut = "Type": Exit Sub
-    If InStr(m, "layout") > 0 Then codeOut = "E.0320": classOut = "Layout": Exit Sub
+    If UXBErr45HasWord(m, "type") <> 0 Or UXBErr45HasWord(m, "tip") <> 0 Then codeOut = "E.0310": classOut = "Type": Exit Sub
+    If UXBErr45HasWord(m, "layout") <> 0 Then codeOut = "E.0320": classOut = "Layout": Exit Sub
     ' Runtime/interpreter failures are execution diagnostics even when their
     ' payload mentions the originating AST or MIR route.
-    If InStr(m, "interpreter") > 0 Or InStr(m, "exec") > 0 Or InStr(m, "runtime") > 0 Then codeOut = "E.0410": classOut = "Interpreter": Exit Sub
+    If UXBErr45HasWord(m, "interpreter") <> 0 Or UXBErr45HasWord(m, "exec") <> 0 Or UXBErr45HasWord(m, "runtime") <> 0 Then codeOut = "E.0410": classOut = "Interpreter": Exit Sub
     If UXBErr45HasWord(m, "ast") <> 0 Then codeOut = "E.0210": classOut = "AST": Exit Sub
     If UXBErr45HasWord(m, "mir") <> 0 Then codeOut = "E.0400": classOut = "MIR": Exit Sub
-    If InStr(m, "x64") > 0 Then codeOut = "E.0510": classOut = "X64": Exit Sub
-    If InStr(m, "js") > 0 Then codeOut = "E.0530": classOut = "JS": Exit Sub
-    If InStr(m, "wat") > 0 Or InStr(m, "wasm") > 0 Then codeOut = "E.0540": classOut = "WAT": Exit Sub
-    If InStr(m, "browser") > 0 Or InStr(m, "html") > 0 Then codeOut = "E.0550": classOut = "Browser": Exit Sub
-    If InStr(m, "ffi") > 0 Or InStr(m, "dll") > 0 Or InStr(m, "api") > 0 Then codeOut = "E.0610": classOut = "FFI": Exit Sub
-    If InStr(m, "big") > 0 Then codeOut = "E.0620": classOut = "BIG": Exit Sub
-    If InStr(m, "gate") > 0 Or InStr(m, "test") > 0 Then codeOut = "E.0700": classOut = "Test": Exit Sub
+    If UXBErr45HasWord(m, "x64") <> 0 Then codeOut = "E.0510": classOut = "X64": Exit Sub
+    If UXBErr45HasWord(m, "js") <> 0 Then codeOut = "E.0530": classOut = "JS": Exit Sub
+    If UXBErr45HasWord(m, "wat") <> 0 Or UXBErr45HasWord(m, "wasm") <> 0 Then codeOut = "E.0540": classOut = "WAT": Exit Sub
+    If UXBErr45HasWord(m, "browser") <> 0 Or UXBErr45HasWord(m, "html") <> 0 Then codeOut = "E.0550": classOut = "Browser": Exit Sub
+    If UXBErr45HasWord(m, "ffi") <> 0 Or UXBErr45HasWord(m, "dll") <> 0 Or UXBErr45HasWord(m, "api") <> 0 Then codeOut = "E.0610": classOut = "FFI": Exit Sub
+    If UXBErr45HasWord(m, "big") <> 0 Then codeOut = "E.0620": classOut = "BIG": Exit Sub
+    If UXBErr45HasWord(m, "gate") <> 0 Or UXBErr45HasWord(m, "test") <> 0 Then codeOut = "E.0700": classOut = "Test": Exit Sub
 End Sub
 
 Private Sub UXBErr45ExtractSrcPos(ByVal msgText As String, ByRef srcLineOut As Integer, ByRef srcColOut As Integer)
@@ -688,6 +689,7 @@ Function UXBErrorStructuredJson45(ByVal severityText As String, ByVal codeText A
     UXBJsonBeginObject b
     UXBJsonFieldString b, "code", codeText
     UXBJsonFieldString b, "severity", LCase(severityText)
+    If Trim(gUXBError45.sessionId) <> "" Then UXBJsonFieldString b, "session_id", gUXBError45.sessionId
     UXBJsonFieldString b, "layer", layerText
     UXBJsonFieldString b, "phase", phaseText
     UXBJsonFieldString b, "message_en", msgEn
@@ -704,6 +706,13 @@ Function UXBErrorStructuredJson45(ByVal severityText As String, ByVal codeText A
     UXBJsonEndObject b
     Return UXBJsonText(b)
 End Function
+
+' S-410: legacy terminal/CLI diagnostics use this same session identity as
+' the structured diagnostic list.  Calls before output-contract setup may
+' leave it empty for backward compatibility.
+Sub UXBErrorSetSessionId45(ByVal sessionIdText As String)
+    gUXBError45.sessionId = Trim(sessionIdText)
+End Sub
 
 Sub UXBErrorEmitStructured45(ByVal severityText As String, ByVal codeText As String, ByVal layerText As String, ByVal phaseText As String, ByVal msgEn As String, ByVal msgTr As String, ByVal sourceFile As String, ByVal srcLine As Integer, ByVal srcCol As Integer, ByVal sourceLength As Integer = 0, ByVal detailText As String = "", ByVal forceTerminal As Integer = 0)
     UXBErr45EnsureInit

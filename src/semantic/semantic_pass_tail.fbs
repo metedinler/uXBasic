@@ -1977,6 +1977,176 @@ Private Function SemValidateMainBlockExclusive(ByRef ps As ParseState, ByRef err
     Return 1
 End Function
 
+' S-465 / Mete 2026-12-31: strict kipte program şekli tek kapıdan denetlenir.
+' Bu geçit normalleştirmelerden önce çağrılır; böylece dönüştürülmüş DIM veya
+' yardımcı düğümler kaynakta olmayan bir strict hatası üretemez.
+Private Function SemIsStrictDeclarationKind(ByRef kindUpper As String) As Integer
+    Select Case kindUpper
+    Case "INCLUDE_STMT", "IMPORT_STMT", "NAMESPACE_STMT", "MODULE_STMT", "USING_STMT", "ALIAS_STMT", _
+         "DECLARE_STMT", "DECLARE_SUB_STMT", "DECLARE_FUNCTION_STMT", "SUB_STMT", "FUNCTION_STMT", _
+         "EVENT_STMT", "THREAD_STMT", "PARALEL_STMT", "PIPE_STMT", "TYPE_STMT", "CLASS_STMT", _
+         "ENUM_STMT", "INTERFACE_STMT", "UNION_STMT", "CONST_STMT", "CONST_DECL", "DIM_STMT", _
+         "DIM_DECL", "DEFTYPE_STMT", "OPTION_STMT", "DATA_STMT", "DATA_DECL"
+        Return 1
+    End Select
+    Return 0
+End Function
+
+Private Function SemIsStrictMainForbiddenKind(ByRef kindUpper As String) As Integer
+    Select Case kindUpper
+    Case "INCLUDE_STMT", "IMPORT_STMT", "NAMESPACE_STMT", "MODULE_STMT", "USING_STMT", "ALIAS_STMT", _
+         "DECLARE_STMT", "DECLARE_SUB_STMT", "DECLARE_FUNCTION_STMT", "SUB_STMT", "FUNCTION_STMT", _
+         "EVENT_STMT", "THREAD_STMT", "PARALEL_STMT", "PIPE_STMT", "TYPE_STMT", "CLASS_STMT", _
+         "ENUM_STMT", "INTERFACE_STMT", "UNION_STMT", "DEFTYPE_STMT", "OPTION_STMT", "DATA_STMT", "DATA_DECL"
+        Return 1
+    End Select
+    Return 0
+End Function
+
+Private Function SemStrictFindDeclaration(ByRef ps As ParseState, ByVal nodeIdx As Integer) As Integer
+    If nodeIdx < 0 Or nodeIdx >= ps.ast.count Then Return -1
+    If SemIsStrictMainForbiddenKind(UCase(Trim(ps.ast.nodes(nodeIdx).kind))) <> 0 Then Return nodeIdx
+    Dim ch As Integer = ps.ast.nodes(nodeIdx).firstChild
+    Do While ch <> -1
+        Dim found As Integer = SemStrictFindDeclaration(ps, ch)
+        If found >= 0 Then Return found
+        ch = ps.ast.nodes(ch).nextSibling
+    Loop
+    Return -1
+End Function
+
+Private Function SemStrictNodeUnder(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByVal ancestorIdx As Integer) As Integer
+    Dim p As Integer = nodeIdx
+    Do While p >= 0 And p < ps.ast.count
+        If p = ancestorIdx Then Return 1
+        p = ps.ast.nodes(p).parent
+    Loop
+    Return 0
+End Function
+
+Private Function SemStrictSourceBefore(ByRef ps As ParseState, ByVal leftIdx As Integer, ByVal rightIdx As Integer) As Integer
+    If ps.ast.nodes(leftIdx).lineNo < ps.ast.nodes(rightIdx).lineNo Then Return 1
+    If ps.ast.nodes(leftIdx).lineNo > ps.ast.nodes(rightIdx).lineNo Then Return 0
+    Return IIf(ps.ast.nodes(leftIdx).colNo < ps.ast.nodes(rightIdx).colNo, 1, 0)
+End Function
+
+Private Function SemStrictRoutineKind(ByVal kindText As String) As Integer
+    Select Case UCase(kindText)
+    Case "FUNCTION_STMT", "SUB_STMT", "THREAD_STMT", "PARALEL_STMT", "EVENT_STMT", "PIPE_STMT", _
+         "CLASS_METHOD_DECL", "CLASS_CONSTRUCTOR_DECL", "CLASS_DESTRUCTOR_DECL", "CLASS_OPERATOR_DECL", _
+         "CLASS_PROPERTY_GET_STMT", "CLASS_PROPERTY_SET_STMT"
+        Return 1
+    End Select
+    Return 0
+End Function
+
+Private Function SemStrictLexicalOwner(ByRef ps As ParseState, ByVal nodeIdx As Integer) As Integer
+    Dim owner As Integer = ps.ast.nodes(nodeIdx).parent
+    Do While owner >= 0
+        Dim k As String = UCase(Trim(ps.ast.nodes(owner).kind))
+        If k = "MAIN_STMT" Or SemStrictRoutineKind(k) <> 0 Then Return owner
+        owner = ps.ast.nodes(owner).parent
+    Loop
+    Return -1
+End Function
+
+Private Function SemValidateStrictDimOrder(ByRef ps As ParseState, ByRef errText As String) As Integer
+    For declIdx As Integer = 0 To ps.ast.count - 1
+        If UCase(Trim(ps.ast.nodes(declIdx).kind)) <> "DIM_DECL" Then Continue For
+        Dim wanted As String = UCase(Trim(ps.ast.nodes(declIdx).value))
+        If wanted = "" Then Continue For
+        Dim declOwner As Integer = SemStrictLexicalOwner(ps, declIdx)
+        For useIdx As Integer = 0 To ps.ast.count - 1
+            If UCase(Trim(ps.ast.nodes(useIdx).kind)) <> "IDENT" Then Continue For
+            If SemStrictLexicalOwner(ps, useIdx) <> declOwner Then Continue For
+            If UCase(Trim(ps.ast.nodes(useIdx).value)) <> wanted Then Continue For
+            If useIdx = declIdx Then Continue For
+            Dim parentKind As String = ""
+            If ps.ast.nodes(useIdx).parent >= 0 Then parentKind = UCase(Trim(ps.ast.nodes(ps.ast.nodes(useIdx).parent).kind))
+            If parentKind = "DIM_DECL" Or parentKind = "TYPE_REF" Then Continue For
+            If SemStrictSourceBefore(ps, useIdx, declIdx) <> 0 Then
+                errText = "semantic: UXB_STRICT_DECLARATION_ORDER: variable " & ps.ast.nodes(declIdx).value & " must be declared before use in --strict (line " & LTrim(Str(ps.ast.nodes(useIdx).lineNo)) & ")"
+                Return 0
+            End If
+        Next useIdx
+    Next declIdx
+    Return 1
+End Function
+
+Private Function SemStrictFindRoutineDefinition(ByRef ps As ParseState, ByRef wanted As String) As Integer
+    Dim ch As Integer = ps.ast.nodes(ps.rootNode).firstChild
+    Do While ch <> -1
+        Dim k As String = UCase(Trim(ps.ast.nodes(ch).kind))
+        If (k = "SUB_STMT" Or k = "FUNCTION_STMT" Or k = "EVENT_STMT" Or k = "THREAD_STMT" Or k = "PARALEL_STMT" Or k = "PIPE_STMT") AndAlso UCase(Trim(ps.ast.nodes(ch).value)) = UCase(Trim(wanted)) Then Return ch
+        ch = ps.ast.nodes(ch).nextSibling
+    Loop
+    Return -1
+End Function
+
+Private Function SemStrictHasPriorDeclare(ByRef ps As ParseState, ByRef wanted As String, ByVal callIdx As Integer) As Integer
+    Dim ch As Integer = ps.ast.nodes(ps.rootNode).firstChild
+    Do While ch <> -1
+        Dim k As String = UCase(Trim(ps.ast.nodes(ch).kind))
+        If (k = "DECLARE_SUB_STMT" Or k = "DECLARE_FUNCTION_STMT" Or k = "DECLARE_STMT") AndAlso UCase(Trim(ps.ast.nodes(ch).value)) = UCase(Trim(wanted)) Then
+            If SemStrictSourceBefore(ps, ch, callIdx) <> 0 Then Return 1
+        End If
+        ch = ps.ast.nodes(ch).nextSibling
+    Loop
+    Return 0
+End Function
+
+Private Function SemValidateStrictRoutineOrder(ByRef ps As ParseState, ByRef errText As String) As Integer
+    For callIdx As Integer = 0 To ps.ast.count - 1
+        If UCase(Trim(ps.ast.nodes(callIdx).kind)) <> "CALL_EXPR" Then Continue For
+        Dim wanted As String = Trim(ps.ast.nodes(callIdx).value)
+        If wanted = "" Then Continue For
+        Dim defIdx As Integer = SemStrictFindRoutineDefinition(ps, wanted)
+        If defIdx < 0 OrElse SemStrictSourceBefore(ps, defIdx, callIdx) <> 0 Then Continue For
+        If SemStrictHasPriorDeclare(ps, wanted, callIdx) <> 0 Then Continue For
+        errText = "semantic: UXB_STRICT_ROUTINE_ORDER: routine " & ps.ast.nodes(defIdx).value & " must be declared or defined before use in --strict (line " & LTrim(Str(ps.ast.nodes(callIdx).lineNo)) & ")"
+        Return 0
+    Next callIdx
+    Return 1
+End Function
+
+Private Function SemValidateStrictProgramLayout(ByRef ps As ParseState, ByRef errText As String) As Integer
+    If gUXBStrictMode = 0 Then Return 1
+    If ps.rootNode < 0 Or ps.rootNode >= ps.ast.count Then Return 1
+
+    Dim mainIdx As Integer = -1
+    Dim mainCount As Integer = 0
+    Dim ch As Integer = ps.ast.nodes(ps.rootNode).firstChild
+    Do While ch <> -1
+        Dim k As String = UCase(Trim(ps.ast.nodes(ch).kind))
+        If k = "MAIN_STMT" Then
+            mainCount += 1
+            mainIdx = ch
+        ElseIf SemIsExecutableTopLevelKind(k) <> 0 Then
+            errText = "semantic: UXB_STRICT_MAIN_REQUIRED: executable statement outside MAIN is not allowed in --strict (" & k & " at line " & LTrim(Str(ps.ast.nodes(ch).lineNo)) & ")"
+            Return 0
+        End If
+        ch = ps.ast.nodes(ch).nextSibling
+    Loop
+
+    If mainCount = 0 Then
+        errText = "semantic: UXB_STRICT_MAIN_REQUIRED: --strict requires exactly one MAIN ... END MAIN program body"
+        Return 0
+    End If
+    If mainCount > 1 Then
+        errText = "semantic: UXB_STRICT_MAIN_COUNT: --strict allows exactly one MAIN ... END MAIN program body"
+        Return 0
+    End If
+
+    Dim badDecl As Integer = SemStrictFindDeclaration(ps, mainIdx)
+    If badDecl >= 0 Then
+        errText = "semantic: UXB_STRICT_DECLARATION_PLACEMENT: " & UCase(Trim(ps.ast.nodes(badDecl).kind)) & " must be in the file declaration section outside MAIN (line " & LTrim(Str(ps.ast.nodes(badDecl).lineNo)) & ")"
+        Return 0
+    End If
+    If SemValidateStrictDimOrder(ps, errText) = 0 Then Return 0
+    If SemValidateStrictRoutineOrder(ps, errText) = 0 Then Return 0
+    Return 1
+End Function
+
 Private Function SemNormalizeIffCalls(ByRef ps As ParseState, ByRef errText As String) As Integer
     For i As Integer = 0 To ps.ast.count - 1
         If UCase(Trim(ps.ast.nodes(i).kind)) <> "CALL_EXPR" Then Continue For
@@ -2048,6 +2218,8 @@ Function SemanticAnalyze(ByRef ps As ParseState, ByRef errText As String, ByRef 
         errText = "semantic: bos AST"
         Return 0
     End If
+
+    If SemValidateStrictProgramLayout(ps, errText) = 0 Then Return 0
 
     ' S-434: OPEN + hata THROW cifti (BLOCK SEQ) ust deyim listesine acilir; sonraki her gecis duz iki deyim gorur.
     SemSpliceSeqBlocks ps

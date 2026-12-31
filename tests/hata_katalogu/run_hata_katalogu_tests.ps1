@@ -20,8 +20,18 @@ function Sonuc([string]$ad, [bool]$ok, [string]$not = '') {
     if ($ok) { $script:pass++; Write-Host "PASS $ad" -ForegroundColor Green } else { $script:fail++; Write-Host "FAIL $ad  $not" -ForegroundColor Red }
 }
 function Invoke-Uxb([string[]]$argv) {
-    $o = (& $Uxb @argv --out-root (Join-Path $work 'o') 2>&1 | Out-String)
-    return [pscustomobject]@{ Exit = $LASTEXITCODE; Text = ($o -replace "`r", '') }
+    # Native uXBasic writes informational diagnostics to stderr on Windows.
+    # Do not let PowerShell's global Stop policy turn that valid stream into a
+    # NativeCommandError before the exit code and combined text are inspected.
+    $oldAction = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $o = (& $Uxb @argv --out-root (Join-Path $work 'o') 2>&1 | Out-String)
+        $exitCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $oldAction
+    }
+    return [pscustomobject]@{ Exit = $exitCode; Text = ($o -replace "`r", '') }
 }
 try {
     Set-Location $work
@@ -58,7 +68,7 @@ try {
     $bos = Join-Path $work 'bos_home'; New-Item -ItemType Directory -Force $bos | Out-Null
     $eski = $env:UXB_HOME; $env:UXB_HOME = $bos
     try { $r = Invoke-Uxb @('run', 'const.uxb', '--language', 'tr') } finally { $env:UXB_HOME = $eski }
-    Sonuc 'dosya_yokken_gomulu_yedek' ($r.Exit -ne 0 -and $r.Text -match 'CONST degerine atama yapilamaz' -and $r.Text -match 'cannot assign to CONST a') $r.Text
+    Sonuc 'dosya_yokken_gomulu_yedek' ($r.Exit -ne 0 -and $r.Text -match 'CONST değerine atama yapılamaz' -and $r.Text -match 'cannot assign to CONST a') $r.Text
     # 8) info katalogu gosterir
     $r = Invoke-Uxb @('info')
     Sonuc 'info_katalog_satiri' ($r.Text -match 'hata katalogu\s*:\s*\S*hata_katalogu\.csv \((\d+) kod\)' -and [int]$Matches[1] -ge 150) (($r.Text -split "`n" | Where-Object { $_ -match 'hata katalogu' }) -join ' ')

@@ -808,7 +808,7 @@ Dördüncü proje dilin en özgün katmanına girer: eşzamanlılık. uXBasic'in
 
 Paylaşılan durum iki adettir ve ikisi de bilinçli olarak sade seçilmiştir. Birincisi sonuç tuvali `tuval()`: her işçi **yalnız kendi kapattığı satıra** yazar; iki işçinin asla aynı hücreye yazmaması tasarım garantisi olduğu için tuval üzerinde kilit gerekmez. İkincisi iş sayacı `sira`: `DIM ATOMIC sira AS I64` bildirimi değişkene `LOAD/STORE/ADD/SUB/EXCHANGE/CAS` üye fonksiyonlarını bağlar (8.6). İş çalma döngüsü bu üyelerin üçlü anlaşmasıyla kurulur: işçi `LOAD` ile sıradaki satırı okur, `CAS(eski, eski+1)` ile yazmayı dener; `CAS` yalnız sayaç hâlâ `eski` değerini taşıyorsa 1 döndürür ve satırı kapatan tek işçi olur. Yarışı kaybeden işçi döngüye geri döner — başarısızlık, burada yeniden denemenin adıdır.
 
-`PARALEL` bildirimi, `THREAD` ile aynı imza kuralını taşır (8.1): görev gövdesi bir bloktur ve `SPAWN Isci()` ifadesiyle doğar. Görevler `TASKGROUP`'a `g.ADD(...)` ile toplanır ve `g.JOINALL()` ile toplu beklenir — ana akış, tüm işçiler satır bulamayıp döngüden çıkana kadar orada durur.
+`PARALEL` bildirimi, `THREAD` ile aynı imza kuralını taşır (8.1): görev gövdesi bir bloktur ve `SPAWN Isci()` ifadesiyle doğar. Görevler `TASKGROUP`'a `g.ADD(...)` ile toplanır ve `g.JOIN()` ile toplu beklenir — ana akış, tüm işçiler satır bulamayıp döngüden çıkana kadar orada durur.
 
 Programın tamamı; önce matematik ve işçi:
 
@@ -931,7 +931,7 @@ MAIN
     FOR i = 1 TO isciSayisi
         g.ADD(SPAWN Isci())
     NEXT i
-    g.JOINALL()
+    g.JOIN()
     parSure = TIMER(bas, TIMER("ms"), "ms")
     IzgaraYaz()
     PRINT "seri sure:   "; seriSure; " ms"
@@ -943,7 +943,7 @@ MAIN
 END MAIN
 ```
 
-`sira.STORE(0)` satırı ikinci ölçümün sigortasıdır: seri tur sayacı kullanmamış olsa da, paralel turun sıfırdan başlaması tek bir yerden garantilenir — görev başlatmadan önceki tek hazırlık budur. İvme oranı, `TASKGROUP`'un `JOINALL`'ı döndürdüğü anda hesaplanır; işçiler o noktada bıraktıkları tuvalin sahibidirler ve `IzgaraYaz` tam görüntüyü okur.
+`sira.STORE(0)` satırı ikinci ölçümün sigortasıdır: seri tur sayacı kullanmamış olsa da, paralel turun sıfırdan başlaması tek bir yerden garantilenir — görev başlatmadan önceki tek hazırlık budur. İvme oranı, `TASKGROUP`'un `JOIN()`'i döndürdüğü anda hesaplanır; işçiler o noktada bıraktıkları tuvalin sahibidirler ve `IzgaraYaz` tam görüntüyü okur.
 
 ## 46.3 Kullanılan yüzey
 
@@ -951,7 +951,7 @@ END MAIN
 |---|---|---|
 | `PARALEL` | `PARALEL ad[(paramlar)] [AS tip]` gövde `END PARALEL` | paralel hedef bildirimi; gövdesi `SPAWN` ile doğan görevin işidir |
 | `SPAWN` | `g.ADD(SPAWN Isci())` | görevi başlatıp `TASK` tutamacı döndürür; burada tutamaç doğrudan gruba teslim edilir |
-| `TASKGROUP` | `DIM g AS TASKGROUP` | tutamaç kümesi; `.ADD` toplar, `.JOINALL` tümünü bekler |
+| `TASKGROUP` | `DIM g AS TASKGROUP` | tutamaç kümesi; `.ADD` toplar, `.JOIN()` tümünü bekler |
 | `ATOMIC` | `DIM ATOMIC sira AS I64` | değişkene atomik üye fonksiyonları bağlar; tek işlem güvenliği LOCK'suz sağlanır |
 | `ATOMIC.LOAD` | `eski = sira.LOAD()` | sayacın anlık değerini okur; iş çalmanın ilk adımı |
 | `ATOMIC.CAS` | `sira.CAS(eski, eski + 1) = 1` | karşılaştır-ve-değiştir; yalnız sayaç `eski` ise yazar ve 1 döndürür — satırın tek sahibini bu belirler |

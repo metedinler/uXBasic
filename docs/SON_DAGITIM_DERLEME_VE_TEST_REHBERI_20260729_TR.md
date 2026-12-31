@@ -10923,6 +10923,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tool_py\tools\Stools\run_val
 
 Parametreler: `-SrcRoot` (verilmezse `src\main.bas`'ı içeren depo kökü, önce çalışma klasöründen sonra betik klasöründen yukarı doğru aranır; bulunamazsa `UXB_GATE_ROOT_NOT_FOUND`, çıkış 2), `-RunId` (alt rapor klasörü, varsayılan `validate_all`), `-BuildRoot` (varsayılan `<depo>\build`; raporlar `<BuildRoot>\json\<RunId>\` altına), `-OutJson` (özet rapor), `-FailFast` (ilk FAIL'den sonra kalanları atlar), `-SkipBuild`. Herhangi bir alt denetim FAIL verirse özet `status=FAIL` ve çıkış 1 olur (S-751). Alt araçların çıktısı konsolda görünür. 13 alt denetim aynı klasördedir: `lexer_surface_manifest`, `full_surface_lifecycle_matrix`, `uxb_full_surface_coverage_gate`, `include_graph_check`, `no_placeholder_check`, `validation_required_tests_check`, `artifact_schema_check`, `cli_registry_check`, `runtime_handler_existence_check`, `runtime_dummy_services_report`, `mir_x64_required_opcode_gate`, `wasm_surface_matrix`, `classify_sources`.
 
+**S-465 güncel CLI sözleşmesi (2026-12-31):** `--validate-all-fail-fast` ilk
+başarısız kapıda keser; geçerli koşu ve kasıtlı eksik kaynak koşusu ayrı
+`tests/kv_codex/s465_cli_fail_fast.py` kapısında sınanır. `--parse-only`
+kaldırılmıştır ve sessizce yok sayılmayıp `CLI_OPTION_REMOVED` ile `par`
+fiiline yönlendirir. `--emit-nasm` de kaldırılmıştır; NASM için
+`--emit-x64-nasm` veya `--emit-x64-nasm-out <dosya.asm>` kullanılır. `--strict`
+ise R2 K3'te hangi kuralları katılaştıracağı kararlaştırılana kadar açık
+`UXB_NOT_IMPLEMENTED` uyarısı verir; bu belirsizlik çözülmeden etkisizliğini
+gizleyen bir uygulama yapılmaz.
+
 Denetimlere 2026-12-11'de yapılan düzeltmeler:
 - `include_graph_check`: `main.bas` ile birlikte `wrappers/*` girişlerini de kök sayar (S-756).
 - `lexer_surface_manifest`: emekli sözcükleri yalnız tırnaklı tam sözcük olarak arar (S-753).

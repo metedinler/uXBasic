@@ -1907,6 +1907,19 @@ Private Function MIRFindPropertyAccessorBody(ByRef ps As ParseState, ByVal prope
     Return 0
 End Function
 
+' S-877: yontem adlari SINIF_YONTEM bicimindedir; sinif adinin kendisi '_' icerebilir (Kara_Arac).
+' Sahip sinif, sagdan sola her '_' konumunda denenen ve bildirilmis olan en uzun on ektir.
+Private Function MIROwnerClassFromRoutine(ByRef ps As ParseState, ByRef routineNameRaw As String) As String
+    Dim nm As String = UCase(Trim(routineNameRaw))
+    Dim p As Integer = InStrRev(nm, "_")
+    Do While p > 1
+        Dim cand As String = Left(nm, p - 1)
+        If MIRFindClassDeclNode(ps, cand) <> -1 Then Return cand
+        p = InStrRev(nm, "_", p - 1)
+    Loop
+    Return ""
+End Function
+
 Private Function MIRResolveFieldRootType(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef rootNameRaw As String, ByRef rootTypeOut As String) As Integer
     rootTypeOut = ""
 
@@ -1971,13 +1984,9 @@ Private Function MIRResolveFieldRootType(ByRef ps As ParseState, ByVal nodeIdx A
 
             Dim routineName As String
             routineName = UCase(Trim(ps.ast.nodes(i).value))
-            Dim sepPos As Integer
-            sepPos = InStr(routineName, "_")
-            If sepPos <= 1 Then Continue For
-
             Dim classCandidate As String
-            classCandidate = Left(routineName, sepPos - 1)
-            If MIRFindClassDeclNode(ps, classCandidate) <> -1 Then
+            classCandidate = MIROwnerClassFromRoutine(ps, routineName)
+            If classCandidate <> "" Then
                 rootTypeOut = classCandidate
                 Return 1
             End If

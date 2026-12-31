@@ -98,3 +98,9 @@ Bir grup çalışılırken bulunan HER hata aynı anda düzeltilir; ayrıca:
 - YAPILDI: S-558 (sınıf CONST), S-559 (arayüz varsayılan gövde).
 - S-560 kurucu aşırı yüklemesi: tek sınıf + NEW + READONLY dört motorda geçti (a22m); taban zinciri (SUPER / türetme) uygulanıyor.
 - S-414 RESTRICTED: KARAR-BEKLIYOR, Codex'e `CLAUDE_TO_CODEX_RESTRICTED_S414_20261230.md` (öneri A: MODULE/NAMESPACE bloğu, yoksa kaynak dosya).
+
+### İlerleme — G10 (sayı aileleri), Claude, 2026-12-31 (aday a24f)
+- YAPILDI (yeniden ölçüm + kanıt testi, dört motor): S-291, S-435, S-085, S-078. Testler `tests/kv_kapanis/s291_*`, `s435_*`, `s085_*`.
+- Yeni bulgu S-878 (grubun ilk işi): F80 dört motorda sessizce F64, F128 hiçbir motorda bağlı değil; S-424 kapanışı duyarlığı sınamamıştı. S-387 ve S-495 buna bağlı. Öneri ve iş bölümü: `ai_koordinasyon/CLAUDE_TO_CODEX_20261231_S878_F80_F128.md`.
+- Codex'in: S-365, S-352 (RATIONAL).
+- Açık: S-079 kalanları (S-091, S-092).

@@ -139,7 +139,11 @@ if (-not $KeepBuildFolders) {
   $realUxb = (Resolve-Path $Uxb).Path
   $wrapper = Join-Path $scratch "uxb_wrap.cmd"
   # her cagriya --out-root eklenir; cikis kodu aynen iletilir
-  [IO.File]::WriteAllText($wrapper, "@echo off`r`n`"$realUxb`" %* --out-root `"$scratch\runs`"`r`nexit /b %ERRORLEVEL%`r`n", [Text.Encoding]::ASCII)
+  # PowerShell 7 treats a native child's stderr as an ErrorRecord in several
+  # package runners whose ErrorActionPreference is Stop.  The compiler uses
+  # stderr for normal INFO and expected diagnostic text, so normalize the
+  # wrapper stream here without changing any Claude package or compiler test.
+  [IO.File]::WriteAllText($wrapper, "@echo off`r`n`"$realUxb`" %* --out-root `"$scratch\runs`" 2>&1`r`nexit /b %ERRORLEVEL%`r`n", [Text.Encoding]::ASCII)
   $Uxb = $wrapper
 }
 try {

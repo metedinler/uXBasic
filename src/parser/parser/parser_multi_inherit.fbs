@@ -1,0 +1,1489 @@
+#ifndef UXB_PARSER_MULTI_INHERIT_FBS
+#define UXB_PARSER_MULTI_INHERIT_FBS
+
+' S-555 M1 (Mete "B ile devam", tasarim docs/tasarim/UXB_S555_COKLU_KALITIM_B_VE_CAKISMA_DENETIMI_20261016_TR.md):
+' `CLASS C EXTENDS A, B` ayristirmadan once belirtec duzeyinde kopru nesnelerine indirgenir:
+'   * ilk taban (A) gercek tek kalitimdir;
+'   * sonraki her taban Bk icin gizli `UXBMIB__C_Bk EXTENDS Bk` kopru sinifi uretilir; C, `UXBMI__Bk`
+'     alaninda bu sinifin bir ornegini tasir ve kurucusunda olusturur (soldan saga), yikicisinda siler (tersine);
+'   * Bk'nin yuzeyindeki metotlar C'de yonlendirici METHOD, alanlar/ozellikler yonlendirici PROPERTY olur;
+'   * C'nin kendi yazdigi (Bk'de sanal) metotlar koprude OVERRIDE ile dis nesneye iletilir, boylece Bk gorunumu
+'     de C'nin metodunu cagirir; `SUPER[Bk].m()` koprudeki `UXBMIS__m` (Bk'nin dogrudan uygulamasi) olur.
+' Ayni adli uye iki tabandan gelir ve karar yoksa derleme durur (UXB_AMBIGUOUS_MEMBER); karar cumleleri
+' PREFER / RENAME ... AS / EXCLUDE baglamsal sozcuklerdir. Elmas (M2): ortak tabanin alanlari tek depo nesnesine
+' tasinir (UXBMIST__X), alanlar ayni adli PROPERTY olur; koprudeki ikinci kurulum depoyu baglar, kurucu govdesi bir kez calisir.
+' Taban gorunumune atama (DIM b AS B = c) semantic_step3_gate'te `c.UXBMI__B` alt nesnesine cevrilir.
+
+Type UxbMiMem
+    cls As Integer
+    kind As Integer        ' 1 METHOD, 2 alan, 3 PROPERTY, 4 CONSTRUCTOR
+    nameU As String
+    nameD As String
+    acc As Integer         ' 0 PUBLIC, 1 PROTECTED, 2 PRIVATE
+    isVirt As Integer
+    isStatic As Integer
+    isArr As Integer
+    pA As Integer          ' parametre belirtecleri [pA, pB)
+    pB As Integer
+    rA As Integer          ' donus / alan tipi belirtecleri [rA, rB); rA = -1 yok
+    rB As Integer
+    hasSet As Integer
+    hasDefaultOnly As Integer ' CONSTRUCTOR: parametresiz cagrilabilir
+    implName As String     ' yonlendiricide gercek uye adi (RENAME oncesi ad)
+    iA As Integer          ' alan ilk deger belirtecleri [iA, iB); iA = -1 yok
+    iB As Integer
+    sA As Integer          ' alan: bildirim deyiminin ilk belirteci; kurucu: CONSTRUCTOR belirteci
+    sB As Integer          ' alan: deyimin EOL'u; kurucu: END CONSTRUCTOR'daki END
+End Type
+
+Type UxbMiCls
+    nameU As String
+    nameD As String
+    hdr As Integer
+    classAt As Integer
+    bodyStart As Integer
+    endAt As Integer       ' END CLASS satirindaki END belirteci
+    lastTok As Integer     ' END CLASS satirinin son belirteci
+    baseD As String        ' tabanlarin gorunen adlari, "|" ile
+    nBases As Integer
+    extEnd As Integer      ' ilk taban adindan sonraki belirtec (MI ise ", B ..." buradan baslar)
+    listEnd As Integer     ' taban listesinden sonraki ilk belirtec
+    ctorCount As Integer
+    hasPlainCtor As Integer
+    hasDtor As Integer
+    isMi As Integer
+    isShared As Integer    ' S-555 M2: bir elmasin ortak tabani (alanlari ortak depoya tasinir)
+End Type
+
+Type UxbMiRes
+    cls As Integer
+    op As String
+    baseU As String
+    baseD As String
+    memU As String
+    memD As String
+    newD As String
+    ln As Integer
+    cn As Integer
+End Type
+
+Dim Shared gMiMem(Any) As UxbMiMem
+Dim Shared gMiMemN As Integer
+Dim Shared gMiCls(Any) As UxbMiCls
+Dim Shared gMiClsN As Integer
+Dim Shared gMiRes(Any) As UxbMiRes
+Dim Shared gMiResN As Integer
+Dim Shared gMiTokRef As TokenList
+
+Private Function MiW(ByRef tk As Token) As String
+    If tk.kind <> "KEYWORD" AndAlso tk.kind <> "IDENT" Then Return ""
+    Return UCase(tk.lexeme)
+End Function
+
+Private Function MiIsOp(ByRef tk As Token, ByRef s As String) As Integer
+    If tk.kind = "OP" AndAlso tk.lexeme = s Then Return 1
+    Return 0
+End Function
+
+Private Function MiIsEnd(ByRef tk As Token) As Integer
+    If tk.kind = "EOL" OrElse tk.kind = "EOF" Then Return 1
+    If tk.kind = "OP" AndAlso tk.lexeme = ":" Then Return 1
+    Return 0
+End Function
+
+Private Function MiAt(ByRef tk As Token) As String
+    Return " [" & LTrim(Str(tk.lineNo)) & ":" & LTrim(Str(tk.colNo)) & "]"
+End Function
+
+Private Function MiEolFrom(ByRef t As TokenList, ByVal i As Integer) As Integer
+    Do While i < t.count
+        Dim tk As Token = TokenListAt(t, i)
+        If tk.kind = "EOL" OrElse tk.kind = "EOF" Then Return i
+        i += 1
+    Loop
+    Return t.count - 1
+End Function
+
+Private Function MiMatchParen(ByRef t As TokenList, ByVal i As Integer) As Integer
+    Dim depth As Integer = 0
+    Do While i < t.count
+        Dim tk As Token = TokenListAt(t, i)
+        If tk.kind = "OP" Then
+            If tk.lexeme = "(" Then depth += 1
+            If tk.lexeme = ")" Then
+                depth -= 1
+                If depth = 0 Then Return i
+            End If
+        End If
+        If tk.kind = "EOL" OrElse tk.kind = "EOF" Then Return -1
+        i += 1
+    Loop
+    Return -1
+End Function
+
+' i'den sonra satir basinda `END kw` arar; END belirtecinin yerini verir
+Private Function MiFindEnd(ByRef t As TokenList, ByVal i As Integer, ByRef kw As String, ByVal limit As Integer) As Integer
+    Dim k As Integer = i + 1
+    Do While k < limit
+        If UxbNcIsStmtStart(t, k) <> 0 AndAlso MiW(TokenListAt(t, k)) = "END" AndAlso MiW(TokenListAt(t, k + 1)) = kw Then Return k
+        k += 1
+    Loop
+    Return -1
+End Function
+
+Private Function MiFindCls(ByRef nameU As String) As Integer
+    For i As Integer = 0 To gMiClsN - 1
+        If gMiCls(i).nameU = nameU Then Return i
+    Next i
+    Return -1
+End Function
+
+Private Function MiBaseName(ByVal ci As Integer, ByVal j As Integer) As String
+    Dim s As String = gMiCls(ci).baseD
+    Dim n As Integer = 0
+    Dim p As Integer = 1
+    Do
+        Dim q As Integer = InStr(p, s, "|")
+        Dim part As String
+        If q = 0 Then part = Mid(s, p) Else part = Mid(s, p, q - p)
+        If n = j Then Return part
+        If q = 0 Then Return ""
+        n += 1
+        p = q + 1
+    Loop
+End Function
+
+Private Function MiRender(ByRef t As TokenList, ByVal a As Integer, ByVal b As Integer) As String
+    Dim r As String = ""
+    For i As Integer = a To b - 1
+        Dim tk As Token = TokenListAt(t, i)
+        Dim s As String
+        If tk.kind = "STRING" Then
+            Dim raw As String = tk.lexeme
+            Dim esc As String = ""
+            For c As Integer = 1 To Len(raw)
+                If Mid(raw, c, 1) = Chr(34) Then esc &= Chr(34) & Chr(34) Else esc &= Mid(raw, c, 1)
+            Next c
+            s = Chr(34) & esc & Chr(34)
+        ElseIf Trim(tk.rawLexeme) <> "" Then
+            s = tk.rawLexeme
+        Else
+            s = tk.lexeme
+        End If
+        If r <> "" Then r &= " "
+        r &= s
+    Next i
+    Return r
+End Function
+
+' parametre listesinden cagri argumanlari: her bolumun BYVAL/BYREF/OPTIONAL disindaki ilk adi
+Private Function MiArgs(ByRef t As TokenList, ByVal a As Integer, ByVal b As Integer, ByRef errText As String) As String
+    Dim r As String = ""
+    Dim depth As Integer = 0
+    Dim want As Integer = 1
+    For i As Integer = a To b - 1
+        Dim tk As Token = TokenListAt(t, i)
+        If tk.kind = "OP" Then
+            If tk.lexeme = "(" Then depth += 1
+            If tk.lexeme = ")" Then depth -= 1
+            If tk.lexeme = "," AndAlso depth = 0 Then want = 1
+            If tk.lexeme = "..." Then errText = "UXB_MI_UNSUPPORTED_MEMBER: variadic parameter list cannot be forwarded from a second base" & MiAt(tk): Return ""
+            Continue For
+        End If
+        If want <> 0 AndAlso depth = 0 AndAlso (tk.kind = "IDENT" OrElse tk.kind = "KEYWORD") Then
+            Dim w As String = UCase(tk.lexeme)
+            If w = "BYVAL" OrElse w = "BYREF" OrElse w = "OPTIONAL" OrElse w = "CONST" Then Continue For
+            If r <> "" Then r &= ", "
+            r &= tk.lexeme
+            want = 0
+        End If
+    Next i
+    Return r
+End Function
+
+Private Sub MiAddMem(ByRef m As UxbMiMem)
+    ReDim Preserve gMiMem(gMiMemN)
+    gMiMem(gMiMemN) = m
+    gMiMemN += 1
+End Sub
+
+' alan bildirimleri: `ad [()] AS tip [= deger] [, ...]`; i ilk adin yeri
+Private Function MiScanFields(ByRef t As TokenList, ByVal ci As Integer, ByVal i As Integer, ByVal acc As Integer, ByVal stat As Integer, ByVal stmtStart As Integer) As Integer
+    Dim p As Integer = i
+    Dim firstMem As Integer = gMiMemN
+    Do
+        Dim nm As Token = TokenListAt(t, p)
+        If nm.kind <> "IDENT" AndAlso nm.kind <> "KEYWORD" Then Return MiEolFrom(t, p)
+        Dim m As UxbMiMem
+        m.cls = ci: m.kind = 2: m.nameU = UCase(nm.lexeme): m.nameD = UxbNcDisplayName(nm)
+        m.acc = acc: m.isStatic = stat: m.pA = -1: m.pB = -1: m.rA = -1: m.rB = -1
+        m.implName = m.nameD
+        p += 1
+        If MiIsOp(TokenListAt(t, p), "(") Then
+            m.isArr = 1
+            Dim q As Integer = MiMatchParen(t, p)
+            If q < 0 Then Return MiEolFrom(t, p)
+            p = q + 1
+        End If
+        If MiW(TokenListAt(t, p)) <> "AS" Then Return MiEolFrom(t, p)
+        p += 1
+        m.rA = p
+        Dim depth As Integer = 0
+        Do While p < t.count
+            Dim tk As Token = TokenListAt(t, p)
+            If MiIsEnd(tk) Then Exit Do
+            If tk.kind = "OP" Then
+                If tk.lexeme = "(" Then depth += 1
+                If tk.lexeme = ")" Then depth -= 1
+                If depth = 0 AndAlso (tk.lexeme = "," OrElse tk.lexeme = "=") Then Exit Do
+            End If
+            p += 1
+        Loop
+        m.rB = p
+        m.iA = -1: m.iB = -1: m.sA = stmtStart: m.sB = MiEolFrom(t, p)
+        If MiIsOp(TokenListAt(t, p), "=") Then
+            m.iA = p + 1
+            depth = 0
+            Do While p < t.count
+                Dim tk2 As Token = TokenListAt(t, p)
+                If MiIsEnd(tk2) Then Exit Do
+                If tk2.kind = "OP" Then
+                    If tk2.lexeme = "(" Then depth += 1
+                    If tk2.lexeme = ")" Then depth -= 1
+                    If depth = 0 AndAlso tk2.lexeme = "," Then Exit Do
+                End If
+                p += 1
+            Loop
+            m.iB = p
+        End If
+        MiAddMem m
+        If MiIsOp(TokenListAt(t, p), ",") Then
+            p += 1
+            Continue Do
+        End If
+        Return p
+    Loop
+End Function
+
+' sinif govdesindeki uyeleri ve karar cumlelerini toplar
+Private Function MiScanBody(ByRef t As TokenList, ByVal ci As Integer, ByRef errText As String) As Integer
+    Dim acc As Integer = 0
+    Dim k As Integer = gMiCls(ci).bodyStart
+    Dim lim As Integer = gMiCls(ci).endAt
+    Do While k < lim
+        Dim tk As Token = TokenListAt(t, k)
+        If MiIsEnd(tk) Then k += 1: Continue Do
+        Dim k0 As Integer = k
+        Dim inl As Integer = -1, virt As Integer = 0, stat As Integer = 0, sectionOnly As Integer = 0
+        Do
+            Dim w0 As String = MiW(TokenListAt(t, k))
+            Dim code As Integer = -1
+            If w0 = "PUBLIC" Then code = 0
+            If w0 = "PROTECTED" OrElse w0 = "RESTRICTED" Then code = 1
+            If w0 = "PRIVATE" Then code = 2
+            If code >= 0 Then
+                If MiIsEnd(TokenListAt(t, k + 1)) Then
+                    acc = code: sectionOnly = 1: k += 1: Exit Do
+                End If
+                inl = code: k += 1: Continue Do
+            End If
+            If w0 = "VIRTUAL" OrElse w0 = "OVERRIDE" Then virt = 1: k += 1: Continue Do
+            If w0 = "ABSTRACT" OrElse w0 = "FINAL" OrElse w0 = "SEALED" Then k += 1: Continue Do
+            If w0 = "STATIC" OrElse w0 = "SHARED" Then stat = 1: k += 1: Continue Do
+            Exit Do
+        Loop
+        If sectionOnly <> 0 Then Continue Do
+        Dim a As Integer = acc
+        If inl >= 0 Then a = inl
+        Dim st As Token = TokenListAt(t, k)
+        Dim w As String = MiW(st)
+        Select Case w
+        Case "METHOD", "FUNCTION", "SUB"
+            Dim m As UxbMiMem
+            Dim nm As Token = TokenListAt(t, k + 1)
+            m.cls = ci: m.kind = 1: m.nameU = UCase(nm.lexeme): m.nameD = UxbNcDisplayName(nm)
+            m.acc = a: m.isVirt = virt: m.isStatic = stat: m.pA = -1: m.pB = -1: m.rA = -1: m.rB = -1
+            m.implName = m.nameD
+            Dim p As Integer = k + 2
+            If MiIsOp(TokenListAt(t, p), "(") Then
+                Dim q As Integer = MiMatchParen(t, p)
+                If q > 0 Then m.pA = p + 1: m.pB = q: p = q + 1
+            End If
+            If MiW(TokenListAt(t, p)) = "AS" Then m.rA = p + 1: m.rB = MiEolFrom(t, p)
+            MiAddMem m
+            Dim e As Integer = MiFindEnd(t, k, w, lim)
+            If e < 0 Then Return 1
+            k = e + 2
+        Case "CONSTRUCTOR"
+            Dim m As UxbMiMem
+            m.cls = ci: m.kind = 4: m.nameU = "CONSTRUCTOR": m.nameD = "CONSTRUCTOR": m.acc = a
+            m.pA = -1: m.pB = -1: m.rA = -1: m.rB = -1
+            Dim p As Integer = k + 1
+            m.hasDefaultOnly = 1
+            If MiIsOp(TokenListAt(t, p), "(") Then
+                Dim q As Integer = MiMatchParen(t, p)
+                If q > 0 Then
+                    m.pA = p + 1: m.pB = q
+                    ' her parametrenin varsayilani varsa parametresiz cagrilabilir
+                    Dim depth As Integer = 0, segHasEq As Integer = 0, segAny As Integer = 0
+                    For x As Integer = p + 1 To q
+                        Dim tx As Token = TokenListAt(t, x)
+                        Dim segEnd As Integer = 0
+                        If x = q Then
+                            segEnd = 1
+                        ElseIf tx.kind = "OP" Then
+                            If tx.lexeme = "(" Then depth += 1
+                            If tx.lexeme = ")" Then depth -= 1
+                            If depth = 0 AndAlso tx.lexeme = "=" Then segHasEq = 1
+                            If depth = 0 AndAlso tx.lexeme = "," Then segEnd = 1
+                        End If
+                        If segEnd = 0 Then segAny = 1
+                        If segEnd <> 0 Then
+                            If segAny <> 0 AndAlso segHasEq = 0 Then m.hasDefaultOnly = 0
+                            segHasEq = 0: segAny = 0
+                        End If
+                    Next x
+                End If
+            End If
+            Dim e As Integer = MiFindEnd(t, k, "CONSTRUCTOR", lim)
+            m.sA = k: m.sB = e
+            MiAddMem m
+            gMiCls(ci).ctorCount += 1
+            If m.hasDefaultOnly <> 0 Then gMiCls(ci).hasPlainCtor = 1
+            If e < 0 Then Return 1
+            k = e + 2
+        Case "DESTRUCTOR"
+            gMiCls(ci).hasDtor = 1
+            Dim e As Integer = MiFindEnd(t, k, "DESTRUCTOR", lim)
+            If e < 0 Then Return 1
+            k = e + 2
+        Case "OPERATOR"
+            Dim e As Integer = MiFindEnd(t, k, "OPERATOR", lim)
+            If e < 0 Then Return 1
+            k = e + 2
+        Case "PROPERTY"
+            Dim m As UxbMiMem
+            Dim nm As Token = TokenListAt(t, k + 1)
+            m.cls = ci: m.kind = 3: m.nameU = UCase(nm.lexeme): m.nameD = UxbNcDisplayName(nm)
+            m.acc = a: m.isStatic = stat: m.pA = -1: m.pB = -1: m.rA = -1: m.rB = -1
+            m.implName = m.nameD
+            If MiW(TokenListAt(t, k + 2)) = "AS" Then m.rA = k + 3: m.rB = MiEolFrom(t, k + 2)
+            Dim p As Integer = MiEolFrom(t, k)
+            Do
+                Do While p < lim AndAlso MiIsEnd(TokenListAt(t, p)) <> 0
+                    p += 1
+                Loop
+                Dim pw As String = MiW(TokenListAt(t, p))
+                If pw <> "GET" AndAlso pw <> "SET" Then Exit Do
+                If pw = "SET" Then m.hasSet = 1
+                Dim e As Integer = MiFindEnd(t, p, pw, lim)
+                If e < 0 Then Exit Do
+                p = e + 2
+            Loop
+            MiAddMem m
+            k = p
+        Case "DIM"
+            k = MiScanFields(t, ci, k + 1, a, stat, k0)
+        Case "CONST", "FRIEND", "MIXIN", "DECORATOR"
+            k = MiEolFrom(t, k)
+        Case Else
+            Dim n1 As Token = TokenListAt(t, k + 1)
+            If (w = "PREFER" OrElse w = "RENAME" OrElse w = "EXCLUDE") AndAlso n1.kind = "IDENT" AndAlso MiIsOp(TokenListAt(t, k + 2), ".") Then
+                Dim r As UxbMiRes
+                r.cls = ci: r.op = w: r.baseU = UCase(n1.lexeme): r.baseD = UxbNcDisplayName(n1)
+                Dim mt As Token = TokenListAt(t, k + 3)
+                r.memU = UCase(mt.lexeme): r.memD = UxbNcDisplayName(mt): r.ln = st.lineNo: r.cn = st.colNo
+                Dim p As Integer = k + 4
+                If w = "RENAME" Then
+                    If MiW(TokenListAt(t, p)) <> "AS" OrElse TokenListAt(t, p + 1).kind <> "IDENT" Then
+                        errText = "UXB_RESOLUTION_SYNTAX: RENAME " & r.baseD & "." & r.memD & " expects AS <new name>" & MiAt(st)
+                        Return 0
+                    End If
+                    r.newD = UxbNcDisplayName(TokenListAt(t, p + 1))
+                    p += 2
+                End If
+                If MiIsEnd(TokenListAt(t, p)) = 0 Then
+                    errText = "UXB_RESOLUTION_SYNTAX: unexpected tokens after " & w & " " & r.baseD & "." & r.memD & MiAt(st)
+                    Return 0
+                End If
+                ReDim Preserve gMiRes(gMiResN)
+                gMiRes(gMiResN) = r
+                gMiResN += 1
+                k = p
+            ElseIf st.kind = "IDENT" AndAlso MiW(n1) = "AS" Then
+                k = MiScanFields(t, ci, k, a, stat, k0)
+            Else
+                k = MiEolFrom(t, k)
+            End If
+        End Select
+    Loop
+    Return 1
+End Function
+
+' sinifin dis yuzeyi: kendi (ozel ve paylasimli olmayan) uyeleri + ilk tabanin yuzeyi (ayni ad bir kez)
+Private Sub MiSurface(ByVal ci As Integer, outIdx() As Integer, ByRef n As Integer, ByVal depth As Integer)
+    If ci < 0 OrElse depth > 64 Then Exit Sub
+    For i As Integer = 0 To gMiMemN - 1
+        If gMiMem(i).cls <> ci Then Continue For
+        If gMiMem(i).kind = 4 OrElse gMiMem(i).acc = 2 OrElse gMiMem(i).isStatic <> 0 Then Continue For
+        Dim dup As Integer = 0
+        For j As Integer = 0 To n - 1
+            If gMiMem(outIdx(j)).nameU = gMiMem(i).nameU Then dup = 1: Exit For
+        Next j
+        If dup <> 0 Then Continue For
+        ReDim Preserve outIdx(n)
+        outIdx(n) = i
+        n += 1
+    Next i
+    If gMiCls(ci).nBases > 0 Then MiSurface MiFindCls(UCase(MiBaseName(ci, 0))), outIdx(), n, depth + 1
+End Sub
+
+Private Function MiSurfaceFind(ByVal ci As Integer, ByRef nameU As String) As Integer
+    Dim ids(Any) As Integer
+    Dim n As Integer = 0
+    MiSurface ci, ids(), n, 0
+    For i As Integer = 0 To n - 1
+        If gMiMem(ids(i)).nameU = nameU Then Return ids(i)
+    Next i
+    Return -1
+End Function
+
+' bir sinifa ulasilan tum siniflar (kendisi dahil), "|AD|" bicimi
+Private Function MiAncestors(ByVal ci As Integer, ByVal depth As Integer) As String
+    If ci < 0 OrElse depth > 64 Then Return ""
+    Dim r As String = "|" & gMiCls(ci).nameU & "|"
+    For j As Integer = 0 To gMiCls(ci).nBases - 1
+        r &= MiAncestors(MiFindCls(UCase(MiBaseName(ci, j))), depth + 1)
+    Next j
+    Return r
+End Function
+
+' "|A|B|" listesinin k. adi (0'dan); yoksa ""
+Private Function MiListAt(ByRef lst As String, ByVal k As Integer) As String
+    Dim n As Integer = 0
+    Dim p As Integer = 1
+    Do While p < Len(lst)
+        Dim q As Integer = InStr(p + 1, lst, "|")
+        If q = 0 Then Exit Do
+        If q > p + 1 Then
+            If n = k Then Return Mid(lst, p + 1, q - p - 1)
+            n += 1
+        End If
+        p = q
+    Loop
+    Return ""
+End Function
+
+' S-555 M2: ci'nin iki ayri tabanindan ulasilan siniflar ortak tabandir (elmas); alanlari ortak depoya tasinir
+Private Function MiMarkShared(ByVal ci As Integer, ByRef errText As String) As Integer
+    Dim hdrTok As Token = TokenListAt(gMiTokRef, gMiCls(ci).classAt)
+    For j As Integer = 1 To gMiCls(ci).nBases - 1
+        Dim aj As String = MiAncestors(MiFindCls(UCase(MiBaseName(ci, j))), 0)
+        For j0 As Integer = 0 To j - 1
+            Dim a0 As String = MiAncestors(MiFindCls(UCase(MiBaseName(ci, j0))), 0)
+            Dim k As Integer = 0
+            Do
+                Dim nm As String = MiListAt(aj, k)
+                If nm = "" Then Exit Do
+                k += 1
+                If InStr(a0, "|" & nm & "|") = 0 Then Continue Do
+                Dim sx As Integer = MiFindCls(nm)
+                If sx < 0 Then Continue Do
+                If gMiCls(sx).isMi <> 0 Then
+                    errText = "UXB_DIAMOND_NOT_YET: " & gMiCls(ci).nameD & " reaches " & gMiCls(sx).nameD & " through both " & MiBaseName(ci, j0) & " and " & MiBaseName(ci, j) & ", and " & gMiCls(sx).nameD & " itself has several bases; such a shared base is not supported yet (S-555)" & MiAt(hdrTok)
+                    Return 0
+                End If
+                For x As Integer = 0 To gMiMemN - 1
+                    If gMiMem(x).cls = sx AndAlso gMiMem(x).kind = 2 AndAlso gMiMem(x).isStatic = 0 AndAlso gMiMem(x).isArr <> 0 Then
+                        errText = "UXB_MI_UNSUPPORTED_MEMBER: array field " & gMiCls(sx).nameD & "." & gMiMem(x).nameD & " of the shared base " & gMiCls(sx).nameD & " (diamond in " & gMiCls(ci).nameD & ") cannot be shared yet" & MiAt(hdrTok)
+                        Return 0
+                    End If
+                Next x
+                gMiCls(sx).isShared = 1
+            Loop
+        Next j0
+    Next j
+    Return 1
+End Function
+
+' bci sinifinin (kalitimla birlikte) yuzeyinde nameU adli uye: gMiMem dizini + 1, yoksa 0; bci < 0 ise 0
+Private Function MiSurfaceHas(ByVal bci As Integer, ByRef nameU As String) As Integer
+    If bci < 0 Then Return 0
+    Dim ids(Any) As Integer
+    Dim n As Integer = 0
+    MiSurface bci, ids(), n, 0
+    For x As Integer = 0 To n - 1
+        If gMiMem(ids(x)).nameU = nameU Then Return ids(x) + 1
+    Next x
+    Return 0
+End Function
+
+Private Function MiOwnHas(ByVal ci As Integer, ByRef nameU As String) As Integer
+    For i As Integer = 0 To gMiMemN - 1
+        If gMiMem(i).cls = ci AndAlso gMiMem(i).kind <> 4 AndAlso gMiMem(i).nameU = nameU Then Return i + 1
+    Next i
+    Return 0
+End Function
+
+Private Function MiBridgeName(ByVal ci As Integer, ByVal j As Integer) As String
+    Return "UXBMIB__" & gMiCls(ci).nameD & "_" & MiBaseName(ci, j)
+End Function
+
+Private Function MiSlotName(ByVal ci As Integer, ByVal j As Integer) As String
+    Return "UXBMI__" & MiBaseName(ci, j)
+End Function
+
+Private Function MiBaseIndex(ByVal ci As Integer, ByRef nameU As String) As Integer
+    For j As Integer = 0 To gMiCls(ci).nBases - 1
+        If UCase(MiBaseName(ci, j)) = nameU Then Return j
+    Next j
+    Return -1
+End Function
+
+Private Function MiWordTok(ByRef srcTok As Token, ByRef w As String) As Token
+    Dim r As Token = srcTok
+    r.kind = "KEYWORD": r.lexeme = w
+    Return r
+End Function
+
+
+Private Sub MiPush(ByRef nt As TokenList, ByRef tk As Token)
+    TokenListEnsureCapacity nt, nt.count + 1
+    nt.items(nt.count) = tk
+    nt.count += 1
+End Sub
+
+Private Sub MiEmitText(ByRef nt As TokenList, ByRef code As String, ByVal ln As Integer, ByVal cn As Integer)
+    Dim lx As LexerState
+    LexerInit lx, code
+    For i As Integer = 0 To lx.tokens.count - 1
+        Dim tk As Token = TokenListAt(lx.tokens, i)
+        If tk.kind = "EOF" Then Continue For
+        tk.lineNo = ln: tk.colNo = cn
+        MiPush nt, tk
+    Next i
+End Sub
+
+Private Function MiMethodHead(ByRef t As TokenList, ByVal mi As Integer, ByRef nm As String, ByRef prefix As String) As String
+    Dim s As String = prefix & "METHOD " & nm & "("
+    If gMiMem(mi).pA >= 0 Then s &= MiRender(t, gMiMem(mi).pA, gMiMem(mi).pB)
+    s &= ")"
+    If gMiMem(mi).rA >= 0 Then s &= " AS " & MiRender(t, gMiMem(mi).rA, gMiMem(mi).rB)
+    Return s & Chr(10)
+End Function
+
+Private Function MiCallLine(ByRef t As TokenList, ByVal mi As Integer, ByRef target As String, ByRef errText As String) As String
+    Dim args As String = ""
+    If gMiMem(mi).pA >= 0 Then args = MiArgs(t, gMiMem(mi).pA, gMiMem(mi).pB, errText)
+    If errText <> "" Then Return ""
+    Dim s As String = target & "(" & args & ")"
+    If gMiMem(mi).rA >= 0 Then s = "RETURN " & s
+    Return s & Chr(10)
+End Function
+
+' karar cumleleri uygulandiktan sonra her yuzey adi icin kazanan (taban, uye)
+Type UxbMiEntry
+    nameU As String
+    nameD As String
+    j As Integer
+    mi As Integer
+    alive As Integer
+End Type
+
+Private Function MiResolve(ByRef t As TokenList, ByVal ci As Integer, ent() As UxbMiEntry, ByRef en As Integer, ByRef errText As String) As Integer
+    Dim cname As String = gMiCls(ci).nameD
+    Dim hdrTok As Token = TokenListAt(t, gMiCls(ci).classAt)
+    ' tabanlar: tekrar, bilinmeyen, elmas
+    For j As Integer = 0 To gMiCls(ci).nBases - 1
+        Dim bj As String = UCase(MiBaseName(ci, j))
+        For j2 As Integer = 0 To j - 1
+            If UCase(MiBaseName(ci, j2)) = bj Then
+                errText = "UXB_DUPLICATE_BASE: " & MiBaseName(ci, j) & " appears twice in the EXTENDS list of " & cname & MiAt(hdrTok)
+                Return 0
+            End If
+        Next j2
+        Dim bci As Integer = MiFindCls(bj)
+        If bci < 0 OrElse bci >= ci Then
+            If j = 0 Then Continue For
+            errText = "UXB_RESOLUTION_TARGET_UNKNOWN: base class " & MiBaseName(ci, j) & " of " & cname & " must be a CLASS declared before " & cname & MiAt(hdrTok)
+            Return 0
+        End If
+    Next j
+    ' yuzey girdileri
+    en = 0
+    For j As Integer = 0 To gMiCls(ci).nBases - 1
+        Dim ids(Any) As Integer
+        Dim n As Integer = 0
+        MiSurface MiFindCls(UCase(MiBaseName(ci, j))), ids(), n, 0
+        For x As Integer = 0 To n - 1
+            ReDim Preserve ent(en)
+            ent(en).nameU = gMiMem(ids(x)).nameU: ent(en).nameD = gMiMem(ids(x)).nameD
+            ent(en).j = j: ent(en).mi = ids(x): ent(en).alive = 1
+            en += 1
+        Next x
+    Next j
+    ' karar cumleleri
+    For r As Integer = 0 To gMiResN - 1
+        If gMiRes(r).cls <> ci Then Continue For
+        Dim rr As UxbMiRes = gMiRes(r)
+        Dim at As String = " [" & LTrim(Str(rr.ln)) & ":" & LTrim(Str(rr.cn)) & "]"
+        Dim j As Integer = MiBaseIndex(ci, rr.baseU)
+        If j < 0 Then
+            errText = "UXB_RESOLUTION_TARGET_UNKNOWN: " & rr.op & " " & rr.baseD & "." & rr.memD & ": " & rr.baseD & " is not a direct base of " & cname & at
+            Return 0
+        End If
+        Dim found As Integer = -1
+        For x As Integer = 0 To en - 1
+            If ent(x).j = j AndAlso ent(x).mi >= 0 AndAlso gMiMem(ent(x).mi).nameU = rr.memU AndAlso ent(x).nameU = rr.memU Then found = x: Exit For
+        Next x
+        If found < 0 Then
+            errText = "UXB_RESOLUTION_TARGET_UNKNOWN: " & rr.op & " " & rr.baseD & "." & rr.memD & ": " & rr.baseD & " has no inheritable member " & rr.memD & at
+            Return 0
+        End If
+        Dim inFirst As Integer = 0
+        For x As Integer = 0 To en - 1
+            If ent(x).j = 0 AndAlso ent(x).nameU = rr.memU Then inFirst = 1
+        Next x
+        Select Case rr.op
+        Case "PREFER"
+            For r2 As Integer = 0 To r - 1
+                If gMiRes(r2).cls = ci AndAlso gMiRes(r2).memU = rr.memU AndAlso gMiRes(r2).baseU <> rr.baseU AndAlso (gMiRes(r2).op = "PREFER") Then
+                    errText = "UXB_RESOLUTION_CONFLICT: PREFER " & gMiRes(r2).baseD & "." & rr.memD & " and PREFER " & rr.baseD & "." & rr.memD & " in " & cname & at
+                    Return 0
+                End If
+                If gMiRes(r2).cls = ci AndAlso gMiRes(r2).memU = rr.memU AndAlso gMiRes(r2).baseU = rr.baseU AndAlso gMiRes(r2).op <> "PREFER" Then
+                    errText = "UXB_RESOLUTION_CONFLICT: " & gMiRes(r2).op & " " & rr.baseD & "." & rr.memD & " and PREFER " & rr.baseD & "." & rr.memD & " in " & cname & at
+                    Return 0
+                End If
+            Next r2
+            If j <> 0 AndAlso inFirst <> 0 Then
+                errText = "UXB_MI_FIRST_BASE_FIXED: " & rr.memD & " of the first base " & MiBaseName(ci, 0) & " stays on " & cname & "; write PREFER " & MiBaseName(ci, 0) & "." & rr.memD & ", or OVERRIDE METHOD " & rr.memD & " calling SUPER[" & rr.baseD & "]." & rr.memD & "()" & at
+                Return 0
+            End If
+            For x As Integer = 0 To en - 1
+                If ent(x).nameU = rr.memU AndAlso ent(x).j <> j Then ent(x).alive = 0
+            Next x
+        Case "EXCLUDE", "RENAME"
+            If j = 0 Then
+                errText = "UXB_MI_FIRST_BASE_FIXED: " & rr.op & " " & rr.baseD & "." & rr.memD & ": members of the first base " & rr.baseD & " stay on " & cname & "; resolve the other base instead" & at
+                Return 0
+            End If
+            For r2 As Integer = 0 To r - 1
+                If gMiRes(r2).cls = ci AndAlso gMiRes(r2).memU = rr.memU AndAlso gMiRes(r2).baseU = rr.baseU Then
+                    errText = "UXB_RESOLUTION_CONFLICT: " & gMiRes(r2).op & " and " & rr.op & " both name " & rr.baseD & "." & rr.memD & " in " & cname & at
+                    Return 0
+                End If
+            Next r2
+            If rr.op = "EXCLUDE" Then
+                ent(found).alive = 0
+            Else
+                ent(found).nameU = UCase(rr.newD)
+                ent(found).nameD = rr.newD
+            End If
+        End Select
+    Next r
+    ' cakisma denetimi
+    For x As Integer = 0 To en - 1
+        If ent(x).alive = 0 Then Continue For
+        If MiOwnHas(ci, ent(x).nameU) <> 0 Then
+            ' RENAME hedefi sinifin kendi uyesiyle cakisamaz
+            If ent(x).nameU <> gMiMem(ent(x).mi).nameU Then
+                errText = "UXB_RESOLUTION_CONFLICT: RENAME target " & ent(x).nameD & " is already a member of " & cname & MiAt(hdrTok)
+                Return 0
+            End If
+            Continue For
+        End If
+        For y As Integer = x + 1 To en - 1
+            If ent(y).alive = 0 OrElse ent(y).nameU <> ent(x).nameU OrElse ent(y).j = ent(x).j Then Continue For
+            ' S-555 M2: elmasta ayni tanim iki yoldan gelir (tek depo, cakisma degil); tasarim 3.3 ustunluk:
+            ' bir kolda gecersiz kilinan uye, ortak atadaki tanima baskin gelir
+            If ent(y).mi = ent(x).mi Then ent(y).alive = 0: Continue For
+            Dim cxU As String = "|" & gMiCls(gMiMem(ent(x).mi).cls).nameU & "|"
+            Dim cyU As String = "|" & gMiCls(gMiMem(ent(y).mi).cls).nameU & "|"
+            If InStr(MiAncestors(gMiMem(ent(x).mi).cls, 0), cyU) > 0 Then ent(y).alive = 0: Continue For
+            If InStr(MiAncestors(gMiMem(ent(y).mi).cls, 0), cxU) > 0 Then ent(x).alive = 0: Exit For
+            Dim rn As String = ent(x).nameD
+            If ent(x).nameU <> gMiMem(ent(x).mi).nameU OrElse ent(y).nameU <> gMiMem(ent(y).mi).nameU Then
+                errText = "UXB_RESOLUTION_CONFLICT: RENAME target " & rn & " collides with a member inherited from " & MiBaseName(ci, ent(x).j) & " and " & MiBaseName(ci, ent(y).j) & " in " & cname & MiAt(hdrTok)
+                Return 0
+            End If
+            Dim ba As String = MiBaseName(ci, ent(x).j), bb As String = MiBaseName(ci, ent(y).j)
+            errText = "UXB_AMBIGUOUS_MEMBER: '" & rn & "' is inherited from both " & ba & " and " & bb & " in " & cname & _
+                      "; resolve it with OVERRIDE METHOD " & rn & ", PREFER " & ba & "." & rn & ", RENAME " & bb & "." & rn & " AS <ad> or EXCLUDE " & bb & "." & rn & MiAt(hdrTok)
+            Return 0
+        Next y
+    Next x
+    Return 1
+End Function
+
+' kopru sinifi metni
+Private Function MiBridgeText(ByRef t As TokenList, ByVal ci As Integer, ByVal j As Integer, ent() As UxbMiEntry, ByVal en As Integer, ByRef errText As String) As String
+    Dim bci As Integer = MiFindCls(UCase(MiBaseName(ci, j)))
+    Dim nl As String = Chr(10)
+    Dim s As String = "CLASS " & MiBridgeName(ci, j) & " EXTENDS " & MiBaseName(ci, j) & nl & "PUBLIC" & nl
+    s &= "DIM UXBMIOUT__ AS " & gMiCls(ci).nameD & nl
+    For i As Integer = 0 To gMiMemN - 1
+        If gMiMem(i).cls <> bci OrElse gMiMem(i).kind <> 4 OrElse gMiMem(i).acc = 2 Then Continue For
+        s &= "CONSTRUCTOR("
+        If gMiMem(i).pA >= 0 Then s &= MiRender(t, gMiMem(i).pA, gMiMem(i).pB)
+        s &= ")" & nl
+        Dim args As String = ""
+        If gMiMem(i).pA >= 0 Then args = MiArgs(t, gMiMem(i).pA, gMiMem(i).pB, errText)
+        If errText <> "" Then Return ""
+        If args <> "" Then s &= "SUPER(" & args & ")" & nl
+        s &= "END CONSTRUCTOR" & nl
+    Next i
+    Dim ids(Any) As Integer
+    Dim n As Integer = 0
+    MiSurface bci, ids(), n, 0
+    For x As Integer = 0 To n - 1
+        Dim mi As Integer = ids(x)
+        Dim nmD As String = gMiMem(mi).nameD
+        Select Case gMiMem(mi).kind
+        Case 1
+            s &= MiMethodHead(t, mi, "UXBMIS__" & nmD, "")
+            s &= MiCallLine(t, mi, "SUPER." & nmD, errText)
+            If errText <> "" Then Return ""
+            s &= "END METHOD" & nl
+            Dim own As Integer = MiOwnHas(ci, gMiMem(mi).nameU)
+            ' S-555 M2 ustunluk: bu tabandaki tanimi baska bir kolda gecersiz kilan uye kazandiysa, bu tabanin
+            ' gorunumu de o son uygulamayi cagirir (dis nesneye iletilir)
+            Dim dom As Integer = 0
+            If gMiMem(mi).isVirt <> 0 Then
+                For w As Integer = 0 To en - 1
+                    If ent(w).alive = 0 OrElse ent(w).mi = mi OrElse ent(w).nameU <> gMiMem(mi).nameU Then Continue For
+                    If gMiMem(ent(w).mi).kind <> 1 Then Continue For
+                    If InStr(MiAncestors(gMiMem(ent(w).mi).cls, 0), "|" & gMiCls(gMiMem(mi).cls).nameU & "|") > 0 Then dom = 1
+                Next w
+            End If
+            If gMiMem(mi).isVirt <> 0 AndAlso ((own <> 0 AndAlso gMiMem(own - 1).kind = 1) OrElse dom <> 0) Then
+                s &= MiMethodHead(t, mi, nmD, "OVERRIDE ")
+                s &= MiCallLine(t, mi, "UXBMIOUT__." & nmD, errText)
+                If errText <> "" Then Return ""
+                s &= "END METHOD" & nl
+            End If
+        Case 2, 3
+            If gMiMem(mi).isArr <> 0 Then
+                errText = "UXB_MI_UNSUPPORTED_MEMBER: array field " & MiBaseName(ci, j) & "." & nmD & " cannot be inherited through a second base of " & gMiCls(ci).nameD & " yet; make it the first base or wrap the array in a method" & MiAt(TokenListAt(t, gMiCls(ci).classAt))
+                Return ""
+            End If
+            If gMiMem(mi).rA < 0 Then Continue For
+            s &= "PROPERTY UXBMIF__" & nmD & " AS " & MiRender(t, gMiMem(mi).rA, gMiMem(mi).rB) & nl
+            s &= "GET" & nl & "RETURN THIS." & nmD & nl & "END GET" & nl
+            If gMiMem(mi).kind = 2 OrElse gMiMem(mi).hasSet <> 0 Then
+                s &= "SET" & nl & "THIS." & nmD & " = value" & nl & "END SET" & nl
+            End If
+        End Select
+    Next x
+    s &= "END CLASS" & nl
+    Return s
+End Function
+
+' C'nin sonuna eklenen gizli alanlar ve yonlendiriciler; yonlendiriciler sinifin yuzey kaydina da eklenir
+Private Function MiForwardText(ByRef t As TokenList, ByVal ci As Integer, ent() As UxbMiEntry, ByVal en As Integer, ByRef errText As String) As String
+    Dim nl As String = Chr(10)
+    Dim s As String = "PUBLIC" & nl
+    For j As Integer = 1 To gMiCls(ci).nBases - 1
+        s &= "DIM " & MiSlotName(ci, j) & " AS " & MiBridgeName(ci, j) & nl
+    Next j
+    For pass As Integer = 0 To 1
+        Dim header As Integer = 0
+        For x As Integer = 0 To en - 1
+            If ent(x).alive = 0 OrElse ent(x).j = 0 Then Continue For
+            Dim mi As Integer = ent(x).mi
+            If gMiMem(mi).acc <> pass Then Continue For
+            If MiOwnHas(ci, ent(x).nameU) <> 0 Then Continue For
+            If header = 0 Then
+                s &= IIf(pass = 0, "PUBLIC", "PROTECTED") & nl
+                header = 1
+            End If
+            Dim slot As String = MiSlotName(ci, ent(x).j)
+            Select Case gMiMem(mi).kind
+            Case 1
+                s &= MiMethodHead(t, mi, ent(x).nameD, IIf(gMiMem(mi).isVirt <> 0, "VIRTUAL ", ""))
+                s &= MiCallLine(t, mi, slot & ".UXBMIS__" & gMiMem(mi).nameD, errText)
+                If errText <> "" Then Return ""
+                s &= "END METHOD" & nl
+            Case 2, 3
+                If gMiMem(mi).rA < 0 Then Continue For
+                s &= "PROPERTY " & ent(x).nameD & " AS " & MiRender(t, gMiMem(mi).rA, gMiMem(mi).rB) & nl
+                s &= "GET" & nl & "RETURN " & slot & ".UXBMIF__" & gMiMem(mi).nameD & nl & "END GET" & nl
+                If gMiMem(mi).kind = 2 OrElse gMiMem(mi).hasSet <> 0 Then
+                    s &= "SET" & nl & slot & ".UXBMIF__" & gMiMem(mi).nameD & " = value" & nl & "END SET" & nl
+                End If
+            End Select
+            ' yuzey kaydi: sonraki siniflar bu sinifi taban olarak gorebilsin
+            Dim m As UxbMiMem = gMiMem(mi)
+            m.cls = ci: m.nameU = ent(x).nameU: m.nameD = ent(x).nameD: m.isArr = 0
+            If m.kind = 2 Then m.kind = 3: m.hasSet = 1
+            MiAddMem m
+        Next x
+    Next pass
+    Return s
+End Function
+
+' kurucu oncesi: SUPER[A](...) -> SUPER(...), SUPER[Bk](...) -> kopru olusturma
+Private Function MiCtorPrologue(ByVal ci As Integer, superArgs() As String, superGiven() As Integer, ByVal hdrTok As Token, ByRef errText As String) As String
+    Dim nl As String = Chr(10)
+    Dim s As String = ""
+    If superGiven(0) <> 0 Then s &= "SUPER(" & superArgs(0) & ")" & nl
+    For j As Integer = 1 To gMiCls(ci).nBases - 1
+        Dim bci As Integer = MiFindCls(UCase(MiBaseName(ci, j)))
+        If superGiven(j) = 0 AndAlso gMiCls(bci).ctorCount > 0 AndAlso gMiCls(bci).hasPlainCtor = 0 Then
+            errText = "UXB_BASE_CTOR_REQUIRED: " & gMiCls(ci).nameD & " must call SUPER[" & MiBaseName(ci, j) & "](...) because " & MiBaseName(ci, j) & " has no parameterless constructor" & MiAt(hdrTok)
+            Return ""
+        End If
+        ' S-555 M2: ortak tabanlarin deposu onceki yoldan alinir; kopruyu kuran zincirde o tabanin kurucu govdesi
+        ' calismaz (tek kurucu), yalniz bekleyen depoyu baglar
+        Dim aj As String = MiAncestors(bci, 0)
+        Dim done As String = "|"
+        Dim k As Integer = 0
+        Do
+            Dim nm As String = MiListAt(aj, k)
+            If nm = "" Then Exit Do
+            k += 1
+            If InStr(done, "|" & nm & "|") > 0 Then Continue Do
+            For j0 As Integer = 0 To j - 1
+                If InStr(MiAncestors(MiFindCls(UCase(MiBaseName(ci, j0))), 0), "|" & nm & "|") > 0 Then
+                    Dim sx As Integer = MiFindCls(nm)
+                    Dim src As String = "THIS"
+                    If j0 > 0 Then src = MiSlotName(ci, j0)
+                    s &= "UXBMIPS__" & gMiCls(sx).nameD & " = " & src & ".UXBMIV__" & gMiCls(sx).nameD & nl
+                    s &= "UXBMIPV__" & gMiCls(sx).nameD & " = 1" & nl
+                    done &= nm & "|"
+                    Exit For
+                End If
+            Next j0
+        Loop
+        s &= MiSlotName(ci, j) & " = NEW " & MiBridgeName(ci, j) & "(" & superArgs(j) & ")" & nl
+        s &= MiSlotName(ci, j) & ".UXBMIOUT__ = THIS" & nl
+    Next j
+    Return s
+End Function
+
+' `SUPER[X]` / `SUPER.m` yeniden yazimi; k SUPER belirtecinde. Islenmediyse 0, islendiyse 1, hata -1
+Private Function MiRewriteSuper(ByRef t As TokenList, ByVal ci As Integer, ByRef k As Integer, ByRef nt As TokenList, ByRef errText As String) As Integer
+    Dim sp As Token = TokenListAt(t, k)
+    Dim cname As String = gMiCls(ci).nameD
+    If MiIsOp(TokenListAt(t, k + 1), "[") Then
+        Dim xt As Token = TokenListAt(t, k + 2)
+        If xt.kind <> "IDENT" OrElse MiIsOp(TokenListAt(t, k + 3), "]") = 0 Then
+            errText = "UXB_RESOLUTION_SYNTAX: SUPER[<base>] expects a direct base class name" & MiAt(sp)
+            Return -1
+        End If
+        Dim j As Integer = MiBaseIndex(ci, UCase(xt.lexeme))
+        If j < 0 Then
+            errText = "UXB_RESOLUTION_TARGET_UNKNOWN: SUPER[" & UxbNcDisplayName(xt) & "] in " & cname & ": " & UxbNcDisplayName(xt) & " is not a direct base of " & cname & MiAt(sp)
+            Return -1
+        End If
+        If MiIsOp(TokenListAt(t, k + 4), "(") Then
+            errText = "UXB_RESOLUTION_SYNTAX: SUPER[" & UxbNcDisplayName(xt) & "](...) base constructor call must be a statement of its own inside CONSTRUCTOR" & MiAt(sp)
+            Return -1
+        End If
+        If MiIsOp(TokenListAt(t, k + 4), ".") = 0 OrElse TokenListAt(t, k + 5).kind = "EOL" Then
+            errText = "UXB_RESOLUTION_SYNTAX: SUPER[" & UxbNcDisplayName(xt) & "] must be followed by .member or (arguments)" & MiAt(sp)
+            Return -1
+        End If
+        Dim mt As Token = TokenListAt(t, k + 5)
+        If j = 0 Then
+            MiPush nt, sp
+            MiPush nt, TokenListAt(t, k + 4)
+            MiPush nt, mt
+            k += 6
+            Return 1
+        End If
+        Dim mi As Integer = MiSurfaceFind(MiFindCls(UCase(xt.lexeme)), UCase(mt.lexeme))
+        If mi < 0 OrElse gMiMem(mi).kind <> 1 Then
+            errText = "UXB_RESOLUTION_TARGET_UNKNOWN: SUPER[" & UxbNcDisplayName(xt) & "]." & UxbNcDisplayName(mt) & ": " & UxbNcDisplayName(xt) & " has no inheritable method " & UxbNcDisplayName(mt) & MiAt(sp)
+            Return -1
+        End If
+        MiEmitText nt, MiSlotName(ci, j) & ".UXBMIS__" & gMiMem(mi).nameD, sp.lineNo, sp.colNo
+        k += 6
+        Return 1
+    End If
+    If MiIsOp(TokenListAt(t, k + 1), ".") Then
+        Dim mt As Token = TokenListAt(t, k + 2)
+        Dim mu As String = UCase(mt.lexeme)
+        Dim inFirst As Integer = 0
+        If gMiCls(ci).nBases > 0 AndAlso MiSurfaceFind(MiFindCls(UCase(MiBaseName(ci, 0))), mu) >= 0 Then inFirst = 1
+        Dim hits As Integer = 0, hitJ As Integer = -1, hitMi As Integer = -1
+        For j As Integer = 1 To gMiCls(ci).nBases - 1
+            Dim mi As Integer = MiSurfaceFind(MiFindCls(UCase(MiBaseName(ci, j))), mu)
+            If mi >= 0 AndAlso gMiMem(mi).kind = 1 Then hits += 1: hitJ = j: hitMi = mi
+        Next j
+        If hits + inFirst > 1 Then
+            errText = "UXB_AMBIGUOUS_SUPER: SUPER." & UxbNcDisplayName(mt) & " in " & cname & " is ambiguous because more than one base has " & UxbNcDisplayName(mt) & "; write SUPER[<base>]." & UxbNcDisplayName(mt) & MiAt(sp)
+            Return -1
+        End If
+        If inFirst = 0 AndAlso hits = 1 Then
+            MiEmitText nt, MiSlotName(ci, hitJ) & ".UXBMIS__" & gMiMem(hitMi).nameD, sp.lineNo, sp.colNo
+            k += 3
+            Return 1
+        End If
+    End If
+    Return 0
+End Function
+
+' C govdesini [a, b) yeniden yazarak kopyalar; kurucu/yikici bloklarini kendisi isler
+Private Function MiCopyBody(ByRef t As TokenList, ByVal ci As Integer, ByVal a As Integer, ByVal b As Integer, ByRef nt As TokenList, ByRef errText As String) As Integer
+    Dim k As Integer = a
+    Do While k < b
+        Dim tk As Token = TokenListAt(t, k)
+        Dim w As String = MiW(tk)
+        ' S-594: ikincil tabanin (karisimin) sanal yontemini OVERRIDE eden uye: ilk taban zincirinde o yontem yoktur;
+        ' kopru gecersiz kilip dis nesneye ilettigi icin sinifta VIRTUAL olarak yazilir
+        If w = "OVERRIDE" Then
+            Dim mw As String = MiW(TokenListAt(t, k + 1))
+            If mw = "METHOD" OrElse mw = "FUNCTION" OrElse mw = "SUB" Then
+                Dim nmU As String = UCase(TokenListAt(t, k + 2).lexeme)
+                If MiSurfaceHas(MiFindCls(UCase(MiBaseName(ci, 0))), nmU) = 0 Then
+                    Dim turned As Integer = 0
+                    For j As Integer = 1 To gMiCls(ci).nBases - 1
+                        Dim hit As Integer = MiSurfaceHas(MiFindCls(UCase(MiBaseName(ci, j))), nmU)
+                        If hit > 0 AndAlso gMiMem(hit - 1).kind = 1 AndAlso gMiMem(hit - 1).isVirt <> 0 Then turned = 1: Exit For
+                    Next j
+                    If turned <> 0 Then
+                        MiPush nt, MiWordTok(tk, "VIRTUAL")
+                        k += 1
+                        Continue Do
+                    End If
+                End If
+            End If
+        End If
+        If UxbNcIsStmtStart(t, k) <> 0 AndAlso (w = "PREFER" OrElse w = "RENAME" OrElse w = "EXCLUDE") _
+           AndAlso TokenListAt(t, k + 1).kind = "IDENT" AndAlso MiIsOp(TokenListAt(t, k + 2), ".") Then
+            k = MiEolFrom(t, k) + 1
+            Continue Do
+        End If
+        If w = "CONSTRUCTOR" AndAlso MiIsOp(TokenListAt(t, k - 1), ".") = 0 Then
+            Dim e As Integer = MiFindEnd(t, k, "CONSTRUCTOR", b)
+            If e < 0 Then MiPush nt, tk: k += 1: Continue Do
+            Dim hEol As Integer = MiEolFrom(t, k)
+            For q As Integer = k To hEol
+                MiPush nt, TokenListAt(t, q)
+            Next q
+            Dim nb As Integer = gMiCls(ci).nBases
+            Dim sArgs(nb - 1) As String, sGiven(nb - 1) As Integer
+            ' govdedeki SUPER[X](...) deyimleri ve bastaki duz SUPER(...)
+            Dim skipA(Any) As Integer, skipB(Any) As Integer
+            Dim sn As Integer = 0
+            Dim leadA As Integer = -1, leadB As Integer = -1
+            Dim firstStmt As Integer = 1
+            Dim q2 As Integer = hEol + 1
+            Do While q2 < e
+                Dim qt As Token = TokenListAt(t, q2)
+                If MiIsEnd(qt) Then q2 += 1: Continue Do
+                Dim qe As Integer = MiEolFrom(t, q2)
+                If MiW(qt) = "SUPER" AndAlso MiIsOp(TokenListAt(t, q2 + 1), "[") AndAlso MiIsOp(TokenListAt(t, q2 + 3), "]") AndAlso MiIsOp(TokenListAt(t, q2 + 4), "(") Then
+                    Dim xt As Token = TokenListAt(t, q2 + 2)
+                    Dim j As Integer = MiBaseIndex(ci, UCase(xt.lexeme))
+                    If j < 0 Then
+                        errText = "UXB_RESOLUTION_TARGET_UNKNOWN: SUPER[" & UxbNcDisplayName(xt) & "] in " & gMiCls(ci).nameD & ": " & UxbNcDisplayName(xt) & " is not a direct base of " & gMiCls(ci).nameD & MiAt(qt)
+                        Return 0
+                    End If
+                    Dim pe As Integer = MiMatchParen(t, q2 + 4)
+                    If pe < 0 OrElse MiIsEnd(TokenListAt(t, pe + 1)) = 0 Then
+                        errText = "UXB_RESOLUTION_SYNTAX: SUPER[" & UxbNcDisplayName(xt) & "](...) must be a statement of its own" & MiAt(qt)
+                        Return 0
+                    End If
+                    If sGiven(j) <> 0 Then
+                        errText = "UXB_RESOLUTION_CONFLICT: SUPER[" & UxbNcDisplayName(xt) & "](...) is called twice in one constructor of " & gMiCls(ci).nameD & MiAt(qt)
+                        Return 0
+                    End If
+                    sGiven(j) = 1
+                    sArgs(j) = MiRender(t, q2 + 5, pe)
+                    ReDim Preserve skipA(sn): ReDim Preserve skipB(sn)
+                    skipA(sn) = q2: skipB(sn) = qe
+                    sn += 1
+                ElseIf firstStmt <> 0 AndAlso MiW(qt) = "SUPER" AndAlso MiIsOp(TokenListAt(t, q2 + 1), "(") Then
+                    leadA = q2: leadB = qe
+                End If
+                firstStmt = 0
+                q2 = qe + 1
+            Loop
+            If leadA >= 0 AndAlso sGiven(0) <> 0 Then
+                errText = "UXB_RESOLUTION_CONFLICT: both SUPER(...) and SUPER[" & MiBaseName(ci, 0) & "](...) in one constructor of " & gMiCls(ci).nameD & MiAt(TokenListAt(t, leadA))
+                Return 0
+            End If
+            If leadA >= 0 Then
+                For q As Integer = leadA To leadB
+                    MiPush nt, TokenListAt(t, q)
+                Next q
+            End If
+            Dim pro As String = MiCtorPrologue(ci, sArgs(), sGiven(), tk, errText)
+            If errText <> "" Then Return 0
+            MiEmitText nt, pro, tk.lineNo, tk.colNo
+            ' govde: atlanacak deyimler disinda yeniden yazarak
+            Dim bq As Integer = hEol + 1
+            Do While bq < e
+                Dim skipped As Integer = 0
+                For z As Integer = 0 To sn - 1
+                    If bq = skipA(z) Then bq = skipB(z) + 1: skipped = 1: Exit For
+                Next z
+                If skipped = 0 AndAlso bq = leadA Then bq = leadB + 1: skipped = 1
+                If skipped <> 0 Then Continue Do
+                Dim bt As Token = TokenListAt(t, bq)
+                If MiW(bt) = "SUPER" Then
+                    Dim rr As Integer = MiRewriteSuper(t, ci, bq, nt, errText)
+                    If rr < 0 Then Return 0
+                    If rr > 0 Then Continue Do
+                End If
+                MiPush nt, bt
+                bq += 1
+            Loop
+            k = e
+            Continue Do
+        End If
+        If w = "DESTRUCTOR" AndAlso MiIsOp(TokenListAt(t, k - 1), ".") = 0 Then
+            Dim e As Integer = MiFindEnd(t, k, "DESTRUCTOR", b)
+            If e < 0 Then MiPush nt, tk: k += 1: Continue Do
+            Dim bq As Integer = k
+            Do While bq < e
+                Dim bt As Token = TokenListAt(t, bq)
+                If MiW(bt) = "SUPER" Then
+                    Dim rr As Integer = MiRewriteSuper(t, ci, bq, nt, errText)
+                    If rr < 0 Then Return 0
+                    If rr > 0 Then Continue Do
+                End If
+                MiPush nt, bt
+                bq += 1
+            Loop
+            Dim dels As String = ""
+            For j As Integer = gMiCls(ci).nBases - 1 To 1 Step -1
+                dels &= "DELETE " & MiSlotName(ci, j) & Chr(10)
+            Next j
+            If nt.count > 0 AndAlso nt.items(nt.count - 1).kind <> "EOL" Then dels = Chr(10) & dels
+            MiEmitText nt, dels, tk.lineNo, tk.colNo
+            k = e
+            Continue Do
+        End If
+        If w = "SUPER" Then
+            Dim rr As Integer = MiRewriteSuper(t, ci, k, nt, errText)
+            If rr < 0 Then Return 0
+            If rr > 0 Then Continue Do
+        End If
+        MiPush nt, tk
+        k += 1
+    Loop
+    Return 1
+End Function
+
+' S-555 M2: ortak taban X icin depo sinifi ve bekleyen-depo genel degiskenleri (X'ten once yazilir)
+Private Function MiSharedPreText(ByRef t As TokenList, ByVal sx As Integer) As String
+    Dim nl As String = Chr(10)
+    Dim xd As String = gMiCls(sx).nameD
+    Dim s As String = "CLASS UXBMIST__" & xd & nl & "PUBLIC" & nl
+    For i As Integer = 0 To gMiMemN - 1
+        If gMiMem(i).cls <> sx OrElse gMiMem(i).kind <> 2 OrElse gMiMem(i).isStatic <> 0 Then Continue For
+        s &= "DIM " & gMiMem(i).nameD & " AS " & MiRender(t, gMiMem(i).rA, gMiMem(i).rB)
+        If gMiMem(i).iA >= 0 Then s &= " = " & MiRender(t, gMiMem(i).iA, gMiMem(i).iB)
+        s &= nl
+    Next i
+    s &= "END CLASS" & nl
+    s &= "DIM UXBMIPS__" & xd & " AS UXBMIST__" & xd & nl
+    s &= "DIM UXBMIPV__" & xd & " AS I32" & nl
+    Return s
+End Function
+
+Private Function MiGuardOpen(ByVal sx As Integer) As String
+    Dim xd As String = gMiCls(sx).nameD
+    Return "IF UXBMIPV__" & xd & " = 0 THEN" & Chr(10) & "UXBMIV__" & xd & " = NEW UXBMIST__" & xd & "()" & Chr(10)
+End Function
+
+Private Function MiGuardClose(ByVal sx As Integer) As String
+    Dim xd As String = gMiCls(sx).nameD
+    Return "ELSE" & Chr(10) & "UXBMIV__" & xd & " = UXBMIPS__" & xd & Chr(10) & "UXBMIPV__" & xd & " = 0" & Chr(10) & "END IF" & Chr(10)
+End Function
+
+' ortak taban X'in govdesi: kendi alan bildirimleri atilir (depoya tasindi), kurucular tek-kurulum korumasi alir,
+' sona depo alani + alan adlariyla ayni ozellikler eklenir
+Private Function MiCopyShared(ByRef t As TokenList, ByVal sx As Integer, ByRef nt As TokenList, ByRef errText As String) As Integer
+    Dim hdrTok As Token = TokenListAt(t, gMiCls(sx).classAt)
+    Dim nl As String = Chr(10)
+    Dim xd As String = gMiCls(sx).nameD
+    Dim q As Integer = gMiCls(sx).bodyStart
+    Dim lim As Integer = gMiCls(sx).endAt
+    Do While q < lim
+        Dim jumped As Integer = 0
+        For i As Integer = 0 To gMiMemN - 1
+            If gMiMem(i).cls <> sx Then Continue For
+            If gMiMem(i).kind = 2 AndAlso gMiMem(i).isStatic = 0 AndAlso gMiMem(i).sA = q Then
+                q = gMiMem(i).sB + 1: jumped = 1: Exit For
+            End If
+            If gMiMem(i).kind = 4 AndAlso gMiMem(i).sA = q AndAlso gMiMem(i).sB > q Then
+                Dim hEol As Integer = MiEolFrom(t, q)
+                For z As Integer = q To hEol
+                    MiPush nt, TokenListAt(t, z)
+                Next z
+                Dim b As Integer = hEol + 1
+                Do While b < gMiMem(i).sB AndAlso MiIsEnd(TokenListAt(t, b)) <> 0
+                    b += 1
+                Loop
+                ' bastaki SUPER(...) korumanin disinda kalir (taban kurucusu once calisir)
+                If MiW(TokenListAt(t, b)) = "SUPER" AndAlso MiIsOp(TokenListAt(t, b + 1), "(") Then
+                    Dim se As Integer = MiEolFrom(t, b)
+                    For z As Integer = b To se
+                        MiPush nt, TokenListAt(t, z)
+                    Next z
+                    b = se + 1
+                End If
+                MiEmitText nt, MiGuardOpen(sx), hdrTok.lineNo, hdrTok.colNo
+                For z As Integer = b To gMiMem(i).sB - 1
+                    MiPush nt, TokenListAt(t, z)
+                Next z
+                If nt.count > 0 AndAlso nt.items(nt.count - 1).kind <> "EOL" Then MiEmitText nt, nl, hdrTok.lineNo, hdrTok.colNo
+                MiEmitText nt, MiGuardClose(sx), hdrTok.lineNo, hdrTok.colNo
+                q = gMiMem(i).sB: jumped = 1
+                Exit For
+            End If
+        Next i
+        If jumped <> 0 Then Continue Do
+        MiPush nt, TokenListAt(t, q)
+        q += 1
+    Loop
+    If nt.count > 0 AndAlso nt.items(nt.count - 1).kind <> "EOL" Then MiEmitText nt, nl, hdrTok.lineNo, hdrTok.colNo
+    Dim s As String = "PUBLIC" & nl & "DIM UXBMIV__" & xd & " AS UXBMIST__" & xd & nl
+    For i As Integer = 0 To gMiMemN - 1
+        If gMiMem(i).cls <> sx OrElse gMiMem(i).kind <> 2 OrElse gMiMem(i).isStatic <> 0 Then Continue For
+        Dim accText As String = "PUBLIC"
+        If gMiMem(i).acc = 1 Then accText = "PROTECTED"
+        If gMiMem(i).acc = 2 Then accText = "PRIVATE"
+        Dim f As String = gMiMem(i).nameD
+        s &= accText & nl & "PROPERTY " & f & " AS " & MiRender(t, gMiMem(i).rA, gMiMem(i).rB) & nl
+        s &= "GET" & nl & "RETURN UXBMIV__" & xd & "." & f & nl & "END GET" & nl
+        s &= "SET" & nl & "UXBMIV__" & xd & "." & f & " = value" & nl & "END SET" & nl
+    Next i
+    If gMiCls(sx).ctorCount = 0 Then
+        s &= "PUBLIC" & nl & "CONSTRUCTOR()" & nl & MiGuardOpen(sx) & MiGuardClose(sx) & "END CONSTRUCTOR" & nl
+    End If
+    MiEmitText nt, s, hdrTok.lineNo, hdrTok.colNo
+    Return 1
+End Function
+
+' S-594 (S-555 M3): karisim sozdizimi coklu kalitim bicimine indirilir.
+' 1) `MIXIN Ad ... END MIXIN` blogu bir CLASS olur; blogun yontemleri ortuk VIRTUAL'dir (karisim tipiyle tutulan
+'    nesnede sinifin kendi uygulamasi calisir, tasarim "Mixin Tip Degiskeni ile Cagri").
+' 2) Baslikta `CLASS C [EXTENDS B] MIXIN A, D` ve govdede `MIXIN A, D` cumleleri EXTENDS listesinin sonuna eklenir.
+' Cakisma, gorunum ve durum kurallari boylece coklu kalitimla ayni olur (S-595).
+Private Function MiLowerMixinSyntax(ByRef t As TokenList, ByRef nt As TokenList, ByRef errText As String) As Integer
+    ' asama A: bloklar
+    Dim a As TokenList
+    TokenListInit a
+    Dim changed As Integer = 0
+    Dim classDepth As Integer = 0
+    Dim inMixin As Integer = 0
+    Dim mixTok As Token
+    Dim i As Integer = 0
+    Do While i < t.count
+        Dim tk As Token = TokenListAt(t, i)
+        If UxbNcIsStmtStart(t, i) <> 0 Then
+            Dim w As String = MiW(tk)
+            If w = "END" AndAlso MiW(TokenListAt(t, i + 1)) = "MIXIN" Then
+                If inMixin = 0 Then
+                    errText = "UXB_MIXIN_SYNTAX: END MIXIN without MIXIN" & MiAt(tk)
+                    Return -1
+                End If
+                MiPush a, tk
+                MiPush a, MiWordTok(TokenListAt(t, i + 1), "CLASS")
+                inMixin = 0
+                i += 2
+                Continue Do
+            End If
+            Dim ca As Integer, pv As Integer
+            If UxbNcClassHeader(t, i, ca, pv) <> 0 Then classDepth += 1
+            If UxbNcIsEndClass(t, i) <> 0 Then classDepth -= 1
+            If w = "MIXIN" AndAlso classDepth = 0 AndAlso inMixin = 0 AndAlso TokenListAt(t, i + 1).kind = "IDENT" AndAlso MiIsEnd(TokenListAt(t, i + 2)) <> 0 Then
+                inMixin = 1: changed = 1: mixTok = tk
+                MiPush a, MiWordTok(tk, "CLASS")
+                i += 1
+                Continue Do
+            End If
+            If inMixin <> 0 Then
+                ' ortuk VIRTUAL: niteleyicilerden sonra METHOD/FUNCTION/SUB gelir ve VIRTUAL/OVERRIDE/STATIC yoksa
+                Dim k As Integer = i
+                Dim hasV As Integer = 0
+                Do
+                    Dim mw As String = MiW(TokenListAt(t, k))
+                    Select Case mw
+                    Case "PUBLIC", "PRIVATE", "PROTECTED", "RESTRICTED", "ABSTRACT", "FINAL", "SEALED"
+                        k += 1
+                    Case "VIRTUAL", "OVERRIDE", "STATIC", "SHARED"
+                        hasV = 1: k += 1
+                    Case Else
+                        Exit Do
+                    End Select
+                Loop
+                Dim kw As String = MiW(TokenListAt(t, k))
+                If hasV = 0 AndAlso (kw = "METHOD" OrElse kw = "FUNCTION" OrElse kw = "SUB") AndAlso MiIsEnd(TokenListAt(t, k + 1)) = 0 Then
+                    For z As Integer = i To k - 1
+                        MiPush a, TokenListAt(t, z)
+                    Next z
+                    MiPush a, MiWordTok(TokenListAt(t, k), "VIRTUAL")
+                    i = k
+                    ' METHOD belirtecinin kendisi asagida kopyalanir
+                    MiPush a, TokenListAt(t, i)
+                    i += 1
+                    Continue Do
+                End If
+                If w = "CONSTRUCTOR" AndAlso MiIsOp(TokenListAt(t, i + 1), "(") AndAlso MiIsOp(TokenListAt(t, i + 2), ")") = 0 Then
+                    errText = "UXB_MIXIN_SYNTAX: a MIXIN cannot have a constructor with parameters (it is built by the class that uses it)" & MiAt(tk)
+                    Return -1
+                End If
+            End If
+        End If
+        MiPush a, tk
+        i += 1
+    Loop
+    If inMixin <> 0 Then
+        errText = "UXB_MIXIN_SYNTAX: MIXIN block is not closed with END MIXIN" & MiAt(mixTok)
+        Return -1
+    End If
+    ' asama B: baslik ve govde MIXIN listeleri -> EXTENDS
+    TokenListInit nt
+    i = 0
+    Do While i < a.count
+        Dim ca As Integer, pv As Integer
+        If UxbNcClassHeader(a, i, ca, pv) = 0 Then
+            MiPush nt, TokenListAt(a, i)
+            i += 1
+            Continue Do
+        End If
+        Dim hTok As Token = TokenListAt(a, ca)
+        Dim bases As String = ""
+        Dim k As Integer = ca + 2
+        If MiW(TokenListAt(a, k)) = "EXTENDS" Then
+            k += 1
+            Do
+                If TokenListAt(a, k).kind <> "IDENT" Then Exit Do
+                If bases <> "" Then bases &= ", "
+                bases &= UxbNcDisplayName(TokenListAt(a, k))
+                k += 1
+                If MiIsOp(TokenListAt(a, k), ",") = 0 Then Exit Do
+                k += 1
+            Loop
+        End If
+        Dim mixins As String = ""
+        If MiW(TokenListAt(a, k)) = "MIXIN" Then
+            k += 1
+            Do
+                If TokenListAt(a, k).kind <> "IDENT" Then
+                    errText = "UXB_MIXIN_SYNTAX: MIXIN name expected in the header of " & TokenListAt(a, ca + 1).lexeme & MiAt(TokenListAt(a, k))
+                    Return -1
+                End If
+                If mixins <> "" Then mixins &= ", "
+                mixins &= UxbNcDisplayName(TokenListAt(a, k))
+                k += 1
+                If MiIsOp(TokenListAt(a, k), ",") = 0 Then Exit Do
+                k += 1
+            Loop
+        End If
+        Dim hEnd As Integer = k
+        Dim lastTok As Integer = UxbNcClassEnd(a, i)
+        If lastTok < 0 Then lastTok = a.count - 1
+        ' govde MIXIN cumleleri (yalniz bu sinifin kendi duzeyinde)
+        Dim skipA(Any) As Integer, skipB(Any) As Integer
+        Dim nSkip As Integer = 0
+        Dim depth As Integer = 0
+        Dim q As Integer = MiEolFrom(a, hEnd)
+        Do While q < lastTok
+            Dim c2 As Integer, p2 As Integer
+            If UxbNcClassHeader(a, q, c2, p2) <> 0 Then depth += 1
+            If UxbNcIsEndClass(a, q) <> 0 Then depth -= 1
+            If depth = 0 AndAlso UxbNcIsStmtStart(a, q) <> 0 AndAlso MiW(TokenListAt(a, q)) = "MIXIN" AndAlso TokenListAt(a, q + 1).kind = "IDENT" Then
+                Dim r As Integer = q + 1
+                Do
+                    If TokenListAt(a, r).kind <> "IDENT" Then Exit Do
+                    If mixins <> "" Then mixins &= ", "
+                    mixins &= UxbNcDisplayName(TokenListAt(a, r))
+                    r += 1
+                    If MiIsOp(TokenListAt(a, r), ",") = 0 Then Exit Do
+                    r += 1
+                Loop
+                If MiIsEnd(TokenListAt(a, r)) = 0 Then
+                    errText = "UXB_MIXIN_SYNTAX: unexpected tokens after MIXIN list" & MiAt(TokenListAt(a, r))
+                    Return -1
+                End If
+                ReDim Preserve skipA(nSkip), skipB(nSkip)
+                skipA(nSkip) = q: skipB(nSkip) = r
+                nSkip += 1
+                q = r
+            End If
+            q += 1
+        Loop
+        If mixins = "" Then
+            MiPush nt, TokenListAt(a, i)
+            i += 1
+            Continue Do
+        End If
+        changed = 1
+        For z As Integer = i To ca + 1
+            MiPush nt, TokenListAt(a, z)
+        Next z
+        Dim allB As String = bases
+        If allB <> "" Then allB &= ", "
+        allB &= mixins
+        MiEmitText nt, "EXTENDS " & allB, hTok.lineNo, hTok.colNo
+        Dim z2 As Integer = hEnd
+        Do While z2 <= lastTok
+            Dim sk As Integer = -1
+            For s As Integer = 0 To nSkip - 1
+                If skipA(s) = z2 Then sk = s: Exit For
+            Next s
+            If sk >= 0 Then
+                z2 = skipB(sk)
+                If TokenListAt(a, z2).kind = "OP" Then z2 += 1
+                Continue Do
+            End If
+            MiPush nt, TokenListAt(a, z2)
+            z2 += 1
+        Loop
+        i = lastTok + 1
+    Loop
+    Return changed
+End Function
+
+Function ParserLowerMultipleInheritance(ByRef ps As ParseState) As Integer
+    ' hizli cikis: EXTENDS listesinde virgul ya da karar sozcugu yoksa is yok
+    Dim t As TokenList = ps.lx.tokens
+    Scope
+        Dim mt As TokenList
+        Dim mErr As String = ""
+        Dim mr As Integer = MiLowerMixinSyntax(t, mt, mErr)
+        If mr < 0 Then ps.lastError = mErr: Return 0
+        If mr > 0 Then
+            t = mt
+            ps.lx.tokens = mt
+        End If
+    End Scope
+    Erase gMiMem: gMiMemN = 0
+    Erase gMiCls: gMiClsN = 0
+    Erase gMiRes: gMiResN = 0
+    Dim anyMi As Integer = 0
+    Dim i As Integer = 0
+    Do While i < t.count
+        Dim ca As Integer, pv As Integer
+        If UxbNcClassHeader(t, i, ca, pv) <> 0 Then
+            Dim c As UxbMiCls
+            Dim nm As Token = TokenListAt(t, ca + 1)
+            c.nameU = UCase(nm.lexeme): c.nameD = UxbNcDisplayName(nm)
+            c.hdr = i: c.classAt = ca
+            Dim k As Integer = ca + 2
+            c.extEnd = -1: c.listEnd = k
+            If MiW(TokenListAt(t, k)) = "EXTENDS" Then
+                k += 1
+                Do
+                    Dim bt As Token = TokenListAt(t, k)
+                    If bt.kind <> "IDENT" Then Exit Do
+                    If c.nBases > 0 Then c.baseD &= "|"
+                    c.baseD &= UxbNcDisplayName(bt)
+                    c.nBases += 1
+                    k += 1
+                    If c.nBases = 1 Then c.extEnd = k
+                    If MiIsOp(TokenListAt(t, k), ",") = 0 Then Exit Do
+                    k += 1
+                Loop
+                c.listEnd = k
+            End If
+            If c.nBases > 1 Then c.isMi = 1: anyMi = 1
+            c.bodyStart = MiEolFrom(t, ca + 2) + 1
+            c.lastTok = UxbNcClassEnd(t, i)
+            If c.lastTok < 0 Then Return 1
+            c.endAt = c.lastTok - 1
+            If TokenListAt(t, c.lastTok).kind = "EOL" Then c.endAt = c.lastTok - 2
+            ReDim Preserve gMiCls(gMiClsN)
+            gMiCls(gMiClsN) = c
+            gMiClsN += 1
+            i = c.bodyStart
+            Continue Do
+        End If
+        i += 1
+    Loop
+    Dim errText As String = ""
+    For ci As Integer = 0 To gMiClsN - 1
+        If MiScanBody(t, ci, errText) = 0 Then ps.lastError = errText: Return 0
+    Next ci
+    For r As Integer = 0 To gMiResN - 1
+        If gMiCls(gMiRes(r).cls).isMi = 0 Then
+            Dim rr As UxbMiRes = gMiRes(r)
+            ps.lastError = "UXB_RESOLUTION_TARGET_UNKNOWN: " & rr.op & " " & rr.baseD & "." & rr.memD & " is only meaningful in a CLASS with several bases (EXTENDS A, B)" & " [" & LTrim(Str(rr.ln)) & ":" & LTrim(Str(rr.cn)) & "]"
+            Return 0
+        End If
+    Next r
+    If anyMi = 0 Then Return 1
+    gMiTokRef = t
+    For ci As Integer = 0 To gMiClsN - 1
+        If gMiCls(ci).isMi = 0 Then Continue For
+        If MiMarkShared(ci, errText) = 0 Then ps.lastError = errText: Return 0
+    Next ci
+
+    Dim nt As TokenList
+    TokenListInit nt
+    Dim wpos As Integer = 0
+    For ci As Integer = 0 To gMiClsN - 1
+        If gMiCls(ci).isShared <> 0 Then
+            Dim shTok As Token = TokenListAt(t, gMiCls(ci).classAt)
+            For q As Integer = wpos To gMiCls(ci).hdr - 1
+                MiPush nt, TokenListAt(t, q)
+            Next q
+            If nt.count > 0 AndAlso nt.items(nt.count - 1).kind <> "EOL" Then MiEmitText nt, Chr(10), shTok.lineNo, shTok.colNo
+            MiEmitText nt, MiSharedPreText(t, ci), shTok.lineNo, shTok.colNo
+            For q As Integer = gMiCls(ci).hdr To gMiCls(ci).bodyStart - 1
+                MiPush nt, TokenListAt(t, q)
+            Next q
+            If MiCopyShared(t, ci, nt, errText) = 0 Then ps.lastError = errText: Return 0
+            wpos = gMiCls(ci).endAt
+            Continue For
+        End If
+        If gMiCls(ci).isMi = 0 Then Continue For
+        Dim ent(Any) As UxbMiEntry
+        Dim en As Integer = 0
+        If MiResolve(t, ci, ent(), en, errText) = 0 Then ps.lastError = errText: Return 0
+        Dim hdrTok As Token = TokenListAt(t, gMiCls(ci).classAt)
+        ' sinif oncesi kaynak
+        For q As Integer = wpos To gMiCls(ci).hdr - 1
+            MiPush nt, TokenListAt(t, q)
+        Next q
+        If nt.count > 0 AndAlso nt.items(nt.count - 1).kind <> "EOL" Then MiEmitText nt, Chr(10), hdrTok.lineNo, hdrTok.colNo
+        ' kopru siniflari
+        For j As Integer = 1 To gMiCls(ci).nBases - 1
+            Dim bt As String = MiBridgeText(t, ci, j, ent(), en, errText)
+            If errText <> "" Then ps.lastError = errText: Return 0
+            MiEmitText nt, bt, hdrTok.lineNo, hdrTok.colNo
+        Next j
+        ' baslik: EXTENDS A (sonraki tabanlar atilir)
+        For q As Integer = gMiCls(ci).hdr To gMiCls(ci).extEnd - 1
+            MiPush nt, TokenListAt(t, q)
+        Next q
+        For q As Integer = gMiCls(ci).listEnd To gMiCls(ci).bodyStart - 1
+            MiPush nt, TokenListAt(t, q)
+        Next q
+        ' govde
+        If MiCopyBody(t, ci, gMiCls(ci).bodyStart, gMiCls(ci).endAt, nt, errText) = 0 Then ps.lastError = errText: Return 0
+        If nt.count > 0 AndAlso nt.items(nt.count - 1).kind <> "EOL" Then MiEmitText nt, Chr(10), hdrTok.lineNo, hdrTok.colNo
+        Dim tail As String = MiForwardText(t, ci, ent(), en, errText)
+        If errText <> "" Then ps.lastError = errText: Return 0
+        If gMiCls(ci).ctorCount = 0 Then
+            Dim nb As Integer = gMiCls(ci).nBases
+            Dim sArgs(nb - 1) As String, sGiven(nb - 1) As Integer
+            Dim pro As String = MiCtorPrologue(ci, sArgs(), sGiven(), hdrTok, errText)
+            If errText <> "" Then ps.lastError = errText: Return 0
+            tail &= "CONSTRUCTOR()" & Chr(10) & pro & "END CONSTRUCTOR" & Chr(10)
+        End If
+        If gMiCls(ci).hasDtor = 0 Then
+            tail &= "DESTRUCTOR()" & Chr(10)
+            For j As Integer = gMiCls(ci).nBases - 1 To 1 Step -1
+                tail &= "DELETE " & MiSlotName(ci, j) & Chr(10)
+            Next j
+            tail &= "END DESTRUCTOR" & Chr(10)
+        End If
+        MiEmitText nt, tail, hdrTok.lineNo, hdrTok.colNo
+        wpos = gMiCls(ci).endAt
+    Next ci
+    For q As Integer = wpos To t.count - 1
+        MiPush nt, TokenListAt(t, q)
+    Next q
+    ps.lx.tokens = nt
+    Return 1
+End Function
+
+#endif

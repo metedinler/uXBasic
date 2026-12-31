@@ -40,6 +40,8 @@ Declare Function SemFindClassNode(ByRef ps As ParseState, ByRef classNameRaw As 
 Declare Function SemClassBaseName(ByRef ps As ParseState, ByVal classNode As Integer, ByRef baseNameOut As String) As Integer
 Declare Function SemClassHasFlag(ByRef ps As ParseState, ByVal classNode As Integer, ByRef flagRaw As String) As Integer
 Declare Function SemCanAssignClassType(ByRef ps As ParseState, ByRef declTypeRaw As String, ByRef actualTypeRaw As String) As Integer
+Declare Function SemMiWrapView(ByRef ps As ParseState, ByVal exprNode As Integer, ByRef declTypeRaw As String, ByRef actualTypeRaw As String) As Integer
+Declare Function SemMiViewField(ByRef ps As ParseState, ByRef declTypeRaw As String, ByRef actualTypeRaw As String, ByRef fieldOut As String, ByRef fieldTypeOut As String, ByVal depth As Integer) As Integer
 Declare Function SemFindDimDeclTypeByName(ByRef ps As ParseState, ByRef varNameRaw As String, ByRef declTypeOut As String) As Integer
 Declare Function SemFindInterfaceNode(ByRef ps As ParseState, ByRef interfaceNameRaw As String) As Integer
 Declare Function SemClassMethodNode(ByRef ps As ParseState, ByVal classNode As Integer, ByRef methodNameRaw As String) As Integer
@@ -1401,6 +1403,70 @@ Private Function SemCanAssignClassType(ByRef ps As ParseState, ByRef declTypeRaw
     Return SemClassIsOrDerivedFrom(ps, actualType, declType)
 End Function
 
+' S-555 M1: coklu kalitimda ikinci taban gorunumu. `CLASS C EXTENDS A, B` ayristirmadan once kopru
+' nesnelerine indirgenir (parser_multi_inherit.fbs): C, B parcasini gizli `UXBMI__B` alaninda tasir.
+' C (ya da ondan tureyen) bir deger B'ye (ya da B'nin atasina/arayuzune) atanirken ifade bu alt nesneye cevrilir.
+Private Function SemMiViewField(ByRef ps As ParseState, ByRef declTypeRaw As String, ByRef actualTypeRaw As String, ByRef fieldOut As String, ByRef fieldTypeOut As String, ByVal depth As Integer) As Integer
+    If depth > 16 Then Return 0
+    Dim cur As String = UCase(Trim(actualTypeRaw))
+    Dim guard As Integer = 0
+    Do While cur <> "" AndAlso guard < 64
+        guard += 1
+        Dim cn As Integer = SemFindClassNode(ps, cur)
+        If cn = -1 Then Return 0
+        Dim ch As Integer = ps.ast.nodes(cn).firstChild
+        Do While ch <> -1
+            If UCase(ps.ast.nodes(ch).kind) = "CLASS_FIELD" AndAlso Left(UCase(Trim(ps.ast.nodes(ch).value)), 7) = "UXBMI__" Then
+                Dim tc As Integer = ps.ast.nodes(ch).firstChild
+                Do While tc <> -1
+                    If UCase(ps.ast.nodes(tc).kind) = "TYPE_REF" Then
+                        Dim ft As String = UCase(Trim(ps.ast.nodes(tc).value))
+                        Dim f2 As String, t2 As String
+                        If SemCanAssignClassType(ps, declTypeRaw, ft) <> 0 OrElse SemMiViewField(ps, declTypeRaw, ft, f2, t2, depth + 1) <> 0 Then
+                            fieldOut = Trim(ps.ast.nodes(ch).value)
+                            fieldTypeOut = ft
+                            Return 1
+                        End If
+                    End If
+                    tc = ps.ast.nodes(tc).nextSibling
+                Loop
+            End If
+            ch = ps.ast.nodes(ch).nextSibling
+        Loop
+        Dim nextBase As String
+        If SemClassBaseName(ps, cn, nextBase) = 0 Then Return 0
+        cur = UCase(Trim(nextBase))
+    Loop
+    Return 0
+End Function
+
+' exprNode yerine `exprNode.UXBMI__X[...]` koyar; donus: yeni ifade dugumu (yapilamazsa -1)
+Private Function SemMiWrapView(ByRef ps As ParseState, ByVal exprNode As Integer, ByRef declTypeRaw As String, ByRef actualTypeRaw As String) As Integer
+    Dim cur As String = UCase(Trim(actualTypeRaw))
+    Dim node As Integer = exprNode
+    For hop As Integer = 1 To 16
+        If SemCanAssignClassType(ps, declTypeRaw, cur) <> 0 Then Return node
+        Dim f As String, ft As String
+        If SemMiViewField(ps, declTypeRaw, cur, f, ft, 0) = 0 Then Return -1
+        Dim fe As Integer = ASTNewNode(ps.ast, "FIELD_EXPR", f, ".", ps.ast.nodes(node).lineNo, ps.ast.nodes(node).colNo)
+        For i As Integer = 0 To ps.ast.count - 1
+            If i = fe Then Continue For
+            If ps.ast.nodes(i).left = node Then ps.ast.nodes(i).left = fe
+            If ps.ast.nodes(i).right = node Then ps.ast.nodes(i).right = fe
+            If ps.ast.nodes(i).firstChild = node Then ps.ast.nodes(i).firstChild = fe
+            If ps.ast.nodes(i).nextSibling = node Then ps.ast.nodes(i).nextSibling = fe
+        Next i
+        ps.ast.nodes(fe).nextSibling = ps.ast.nodes(node).nextSibling
+        ps.ast.nodes(fe).parent = ps.ast.nodes(node).parent
+        ps.ast.nodes(node).nextSibling = -1
+        ps.ast.nodes(fe).left = node
+        ps.ast.nodes(node).parent = fe
+        node = fe
+        cur = ft
+    Next hop
+    Return -1
+End Function
+
 Private Function SemFindDimDeclTypeByName(ByRef ps As ParseState, ByRef varNameRaw As String, ByRef declTypeOut As String) As Integer
     declTypeOut = ""
 
@@ -1432,13 +1498,16 @@ Private Function SemIsMethodRoutineName(ByRef ps As ParseState, ByRef routineNam
     routineName = UCase(Trim(routineNameRaw))
     If routineName = "" Then Return 0
 
+    ' S-877: sinif adi '_' icerebilir; sagdan sola her on ek denenir
     Dim sepPos As Integer
-    sepPos = InStr(routineName, "_")
-    If sepPos <= 1 Then Return 0
-
-    Dim classPrefix As String
-    classPrefix = Left(routineName, sepPos - 1)
-    Return SemHasClassName(ps, classPrefix)
+    sepPos = InStrRev(routineName, "_")
+    Do While sepPos > 1
+        Dim classPrefix As String
+        classPrefix = Left(routineName, sepPos - 1)
+        If SemHasClassName(ps, classPrefix) <> 0 Then Return 1
+        sepPos = InStrRev(routineName, "_", sepPos - 1)
+    Loop
+    Return 0
 End Function
 
 Private Function SemValidateThisMeNode(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByVal inMethodContext As Integer, ByRef errText As String) As Integer

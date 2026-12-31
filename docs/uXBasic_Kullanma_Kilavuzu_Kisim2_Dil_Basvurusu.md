@@ -457,7 +457,7 @@ END SUB
 DECLARE SUB|FUNCTION ad [(parametreler)] [AS Tip] [CDECL|STDCALL] [LIB "dosya"] [ALIAS "ad"]
 ```
 
-DECLARE, gövdesi DLL'de yaşayan fonksiyonu programa tanıtır. Üç nitelik sırasız yazılabilir: CDECL veya STDCALL çağrı düzeni; LIB, DLL dosyası adı; ALIAS, DLL içindeki gerçek sembol adı. Bu tanımdan sonra fonksiyon adıyla doğrudan çağrılır; içeride CALL(DLL, ...) düzenine iner (Bölüm 7.6). Dizi parametresi STRING[] gibi yazılmaya devam eder; parametre adı anahtar kelime olamaz.
+DECLARE, gövdesi DLL'de yaşayan dış rutini ya da gövdesi ileride gelecek yerel SUB/FUNCTION imzasını programa tanıtır. `LIB` verilirse dış DLL bildirimi olur; `LIB` verilmezse yerel ileri bildirimdir. `CDECL`/`STDCALL`, `LIB` ve `ALIAS` nitelikleri sırasız yazılabilir; yazılmış bildirimin imzası ve gövde tanımı birbiriyle uyuşmalıdır. `DECLARE` genel yerel çağrılar için zorunlu değildir; tanımın derleyici tarafından toplanabildiği durumda çağrı önce de gelebilir. Dizi parametresi `STRING[]` gibi yazılmaya devam eder; parametre adı anahtar kelime olamaz.
 
 ```basic
 DECLARE FUNCTION puts CDECL LIB "msvcrt.dll" ALIAS "puts" (BYVAL s AS STRPTR) AS I32
@@ -486,7 +486,7 @@ USING NitelenmisAd [, NitelenmisAd ...]
 ALIAS ad = hedef-metin
 ```
 
-NAMESPACE, ad alanı içinde bildirilen her şeyi önekli bir düzleme yerleştirir: `NAMESPACE Grafik` içindeki `DIM kalem AS I32` dışarıdan `Grafik.kalem` olarak görünür. MODULE de aynı yapıyı kurar; ikisinin farkı kullanım niyetidir: modül kendi başına derlenebilir bir dosya birimi, ad alanı ise ad düzenleme aracıdır. İçinde birkaç ad alanı kullanan dosyalarda USING, önek yazma yükünü kaldırır: `USING Grafik` dedikten sonra kalem doğrudan görünür. Aynı önek çakışan iki USING'te tanı verir; adları nitelendirmek güvenli yoldur. ALIAS ise uzun nitelenmiş adlara kısa ad verir: `ALIAS ekran = Grafik.Tuval` gibi.
+NAMESPACE, ad alanı içinde bildirilen her şeyi önekli bir düzleme yerleştirir: `NAMESPACE Grafik` içindeki `DIM kalem AS I32` dışarıdan `Grafik.kalem` olarak görünür. MODULE de aynı yapıyı kurar; ikisinin farkı kullanım niyetidir: modül kendi başına derlenebilir bir dosya birimi, ad alanı ise ad düzenleme aracıdır. İçinde birkaç ad alanı kullanan dosyalarda USING, önek yazma yükünü kaldırır: `USING Grafik` dedikten sonra kalem doğrudan görünür. Aynı ada iki `USING` yolundan erişilebiliyorsa derleme zamanı belirsizlik tanısı verir; adları nitelendirmek güvenli yoldur. ALIAS ise uzun nitelenmiş adlara kısa ad verir: `ALIAS ekran = Grafik.Tuval` gibi.
 
 ```basic
 NAMESPACE Mat
@@ -1109,7 +1109,7 @@ SPAWN, adlandırılmış bir THREAD ya da PARALEL görevini eşzamansız başlat
 | `t.ERRORTEXT` | hata durumunda ileti metni |
 | `g.ADD(t)` | görevi kümeye ekler |
 | `g.JOIN()` | kümedeki bir görevi bekler |
-| `g.JOINALL()` | kümenin tamamını bekler |
+| `g.JOIN()` | kümenin tamamını bekler |
 
 ```basic
 DIM t AS TASK OF I64 = SPAWN Hesapla(100000)
@@ -1120,7 +1120,7 @@ PRINT t.JOIN()            ' sonuc: 5000050000
 TASKGROUP Koşu
     Koşu.ADD(SPAWN Hesapla(100))
     Koşu.ADD(SPAWN Hesapla(200))
-    Koşu.JOINALL()
+    Koşu.JOIN()
 END TASKGROUP
 ```
 

@@ -52,7 +52,7 @@
 ### 2.3 Bildirim ve yordamlar
 | Karar | Kural | Kayıt |
 |---|---|---|
-| DECLARE | **İsteğe bağlı** (ileri çağrı dahil); yazılmışsa imza tanımla uyuşmalı | S-544, S-706 |
+| `--strict` program düzeni | **Mete'nin 2026-12-31 kararı:** Yalnız `--strict` etkin olduğunda ana programın çalıştırılabilir gövdesi `MAIN` içinde olur. `INCLUDE`, `IMPORT`, `NAMESPACE` grupları ile `DECLARE`, `EVENT`, `PARALEL`, `PIPE`, `THREAD`, `SUB`, `FUNCTION`, değişken ve `TYPE` bildirim/tanımları `MAIN` dışında, dosyanın bildirim/tanım bölümünde bulunur; `MAIN` içine serpiştirilemez. Normal kipte mevcut uyumluluk korunur. | S-544, S-706 (katı mod kararı: Mete, 2026-12-31) |
 | Tanımsız çağrı | Her motorda tek derleme hatası | S-329 |
 | Yerleşik çağrısı | **Her zaman parantez**: `TIMER()`, `RND()`, `ARGC()`; parantezsiz = `UXB_CALL_PAREN_REQUIRED` | S-783 |
 | Lambda | `==>` (`=>` değil): `FUNCTION(x AS I32) AS I32 ==> ifade` | S-813, S-843 |

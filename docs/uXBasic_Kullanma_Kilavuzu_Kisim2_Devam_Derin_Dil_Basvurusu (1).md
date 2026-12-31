@@ -395,7 +395,7 @@ CONST Isim = "uXBasic"
 
 | Komut | Sözdizimi şablonu | Tekil davranış |
 |---|---|---|
-| DECLARE | `DECLARE SUB|FUNCTION ad [CDECL|STDCALL] [LIB "lib"] [ALIAS "ad"] (paramlar) [AS tip]` | Dış rutin bildirimi; niteleyiciler adın önünde ya da ardında tekrarlı kabul edilir; FUNCTION'da `AS` zorunludur. Üst düzey ad, yerleşik ya da ayrılmış olamaz |
+| DECLARE | `DECLARE SUB|FUNCTION ad [CDECL|STDCALL] [LIB "lib"] [ALIAS "ad"] (paramlar) [AS tip]` | Dış DLL veya yerel ileri bildirim; `LIB` varsa dış rutin, yoksa yerel imza; yazılmış bildirim ile gövde imzası denetlenir. `DECLARE` yerel çağrılar için genel olarak isteğe bağlıdır. |
 | param | `[BYVAL|BYREF] ad AS tip["[]"][TASK OF T]` | Varsayılan BYVAL'dır; dizi parametresi `tip[]` yazımıyla alınır; görev parametresi TASK OF ile |
 | SUB | `SUB ad(paramlar)` ... `END SUB` | Değer döndürmeyen yordam; içinden değerli RETURN geçersizdir |
 | FUNCTION | `FUNCTION ad(paramlar) AS tip` ... `END FUNCTION` | Dönüş tipi zorunludur ve TASK OF olabilir |

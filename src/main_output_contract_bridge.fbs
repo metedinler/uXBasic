@@ -782,6 +782,8 @@ Function UXBOutputContractStandardizeRequestedJson(ByRef paths As UXBOutputContr
     artifactPaths(40) = paths.mirLiveJsonOutPath
 
     Dim i As Integer
+    Dim standardStatus As String = "PASS"
+    If UCase(Trim(gUxbRunAttemptStatus)) = "FAIL" Then standardStatus = "FAIL"
     For i = 0 To 40
         If UXBOutputPathRequested(artifactPaths(i)) = 0 Then Continue For
         If Dir(artifactPaths(i)) = "" Then
@@ -795,7 +797,7 @@ Function UXBOutputContractStandardizeRequestedJson(ByRef paths As UXBOutputContr
         Dim headerText As String
         headerText = Left(existingText, 768)
         If InStr(headerText, Chr(34) & "schema" & Chr(34)) = 0 Or InStr(headerText, Chr(34) & "status" & Chr(34)) = 0 Then
-            If UXBArtifactWrapExistingJsonFile(artifactPaths(i), paths.runId, "", "CLI_ARTIFACT", "PASS", gUxbArtifactRunDiagnosticsCount, errText) = 0 Then Return 0
+            If UXBArtifactWrapExistingJsonFile(artifactPaths(i), paths.runId, "", "CLI_ARTIFACT", standardStatus, gUxbArtifactRunDiagnosticsCount, errText) = 0 Then Return 0
         End If
     Next i
 
@@ -829,7 +831,7 @@ Function UXBOutputContractStandardizeRequestedJson(ByRef paths As UXBOutputContr
         Dim aliasHeader As String
         aliasHeader = Left(aliasText, 768)
         If InStr(aliasHeader, Chr(34) & "schema" & Chr(34)) = 0 Or InStr(aliasHeader, Chr(34) & "status" & Chr(34)) = 0 Then
-            If UXBArtifactWrapExistingJsonFile(aliasPaths(i), paths.runId, "", "CLI_ARTIFACT", "PASS", gUxbArtifactRunDiagnosticsCount, errText) = 0 Then Return 0
+            If UXBArtifactWrapExistingJsonFile(aliasPaths(i), paths.runId, "", "CLI_ARTIFACT", standardStatus, gUxbArtifactRunDiagnosticsCount, errText) = 0 Then Return 0
         End If
     Next i
     Return 1
@@ -901,6 +903,14 @@ Function UXBOutputContractWriteDiagnosticList(ByRef paths As UXBOutputContractPa
         Dim vscodeJson As String
         UXBDiagnosticListToVSCodeJson list, vscodeJson
         If UXBOutputWriteText(paths.vscodeDiagnosticsJsonOutPath, vscodeJson, writeErr) = 0 Then
+            errText = writeErr
+            Return 0
+        End If
+        ' S-410/S-468: target-validation and other early diagnostic exits use
+        ' this writer before the later standardization pass. Wrap immediately
+        ' so VS Code output cannot remain a bare array with an implicit PASS.
+        Dim vscodeStatus As String = IIf(UXBDiagnosticErrorCount(list) > 0, "FAIL", "PASS")
+        If UXBArtifactWrapExistingJsonFile(paths.vscodeDiagnosticsJsonOutPath, paths.runId, "", "DIAGNOSTICS", vscodeStatus, list.count, writeErr) = 0 Then
             errText = writeErr
             Return 0
         End If

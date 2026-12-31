@@ -337,7 +337,7 @@ uxbasic bld oyun.uxb --quiet --all-diagnostics-json-out tani.json --run-report-j
 
 ## 31.7 Kaldırılmış yazımlar ve dikkat kutuları
 
-Beş eski yazım kayıt defterinde "kaldırıldı" etiketiyle durur: `--ayikla`, `--sessiz`, `--semantik`, `--emit-x86`, `--target-x86`. Bunlar yazıldığında derleyici komutu reddetmez — ama hiçbir işleyici de okumaz; komut fiilen etkisizdir. Bu davranışı bilmenin değeri şudur: eski derleme betiklerinizde bu yazımlar varsa, betik sessizce "işini yapıyormuş gibi" çalışır; asıl karar, etkin anahtarlarınkindir. Kuralımız her zaman aynıdır: **bir anahtarın etkisini tablodan doğrulayın, betikten değil.**
+Beş eski yazım kayıt defterinde "kaldırıldı" etiketiyle durur: `--ayikla`, `--sessiz`, `--semantik`, `--emit-x86`, `--target-x86`. `--emit-x86` ve `--target-x86` artık x86 emeklilik kapısında açıkça `CLI_TARGET_RETIRED` hatası verir; sessizce x64 üretmez. Diğer kaldırılmış yazımlar da kanonik CLI kapısında açık kaldırılma tanısıyla reddedilir. Eski betikleri çalıştırmadan önce bu seçenekleri kaldırın; kuralımız her zaman aynıdır: **bir anahtarın etkisini güncel CLI sözleşmesinden doğrulayın.**
 
 **Dikkat:** `--emit-nasm` adı aldatıcıdır. Yardım metni onu "üretimi tetikler" diye tanıtır, ancak derleyici bu anahtarı **çıktı-yol takma adı** olarak okur ve emit modunu tek başına açmaz. NASM üretiminin doğru anahtarı `--emit-x64-nasm`, doğru çıktı anahtarı `--emit-x64-nasm-out`'tur. Benzer biçimde `hlp` çıktısında geçen `--verbose` gibi, kayıt defterinde olmayan bir anahtar yazarsanız derleyici 20 numarayla durur — yardım metni bir öneri listesi, kayıt defteri ise yasa kitabıdır.
 

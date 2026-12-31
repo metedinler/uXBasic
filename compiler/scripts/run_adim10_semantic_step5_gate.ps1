@@ -33,7 +33,7 @@ if (Test-Path "compiler/scripts/run_step3_semantic_type_layout_gate.bat") {
 $compiler = Join-Path $RepoRoot "bin\uxb.exe"
 $buildScript = Join-Path $RepoRoot "compiler\scripts\build_uxb_main_64.ps1"
 if (!(Test-Path $compiler)) {
-    & powershell -NoProfile -ExecutionPolicy Bypass -File $buildScript -Root $RepoRoot -Release -SkipX86
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $buildScript -Root $RepoRoot -Release
     Write-Output "CANONICAL_FBC_EXIT=$LASTEXITCODE"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
