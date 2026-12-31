@@ -2060,16 +2060,19 @@ End Function
 
 ' S-414 A (Codex+Claude ortak karar 2026-12-30): RESTRICTED siniri en ic MODULE/NAMESPACE blogudur; blok yoksa dosya
 ' tek modul (-1). #INCLUDE metinsel oldugundan ayni modulde kalir.
-Private Function Step3RestrictedModuleOf(ByRef ps As ParseState, ByVal nodeIdx As Integer) As Integer
+' S-414 A (Mete 2026-12-31): the module of a node is its innermost MODULE/NAMESPACE block; outside any
+' block it is the node's own source file (an INCLUDEd .uxb is a module of its own).
+Private Function Step3RestrictedModuleOf(ByRef ps As ParseState, ByVal nodeIdx As Integer) As String
     Dim up As Integer = nodeIdx
     Dim guard As Integer = 0
     Do While up >= 0 AndAlso up < ps.ast.count AndAlso guard < 100000
         guard += 1
         Dim k As String = UCase(Trim(ps.ast.nodes(up).kind))
-        If k = "MODULE_STMT" Or k = "NAMESPACE_STMT" Then Return up
+        If k = "MODULE_STMT" Or k = "NAMESPACE_STMT" Then Return "B" & LTrim(Str(up))
         up = ps.ast.nodes(up).parent
     Loop
-    Return -1
+    If nodeIdx < 0 OrElse nodeIdx >= ps.ast.count Then Return ""
+    Return "F" & UCase(Trim(ps.ast.nodes(nodeIdx).sourceFile))
 End Function
 
 Private Function Step3ValidateMemberAccess(ByRef ps As ParseState, ByRef errText As String, ByRef failureNodeOut As Integer) As Integer
@@ -2119,7 +2122,7 @@ Private Function Step3ValidateMemberAccess(ByRef ps As ParseState, ByRef errText
         If accessText = "RESTRICTED" Then
             Dim rDecl As Integer = Step3AccessFindClassNode(ps, declClass)
             If Step3RestrictedModuleOf(ps, rDecl) <> Step3RestrictedModuleOf(ps, f) Then
-                errText = "type: UXB_ACCESS_DENIED: RESTRICTED field " & declClass & "." & member & " can only be used inside the module (MODULE/NAMESPACE) that declares class " & declClass
+                errText = "type: UXB_ACCESS_DENIED: RESTRICTED field " & declClass & "." & member & " can only be used inside the module that declares class " & declClass & " (its MODULE/NAMESPACE block, or its source file when it is in no block)"
                 failureNodeOut = f
                 Return 0
             End If

@@ -49,6 +49,18 @@ Type UXBInterpHeapSlot
     rawData(Any) As UByte
     ' S-056: name shown in MemoryRef diagnostics ("array a"); set by DIM.
     ownerName As String
+    ' S-546 (2026-12-31): an ARRAY of a TYPE / UNION record (not a CLASS) also gets rawData, elemStride = the
+    ' record's ABI size, laid out exactly as native x64 lays it out. Every numeric field (I8..U64, F32/F64/F80,
+    ' BOOL, PTR) lives ONLY there, so VARPTR(e) + k * SIZEOF(T) + OFFSETOF(T, "f") reaches the same bytes that
+    ' e(k).f reads. STRING / object fields stay in the per-element object of values(). recField* lists the numeric
+    ' fields (flattened: "POS.Y") so a whole element handed out as an object can be filled from / written back to
+    ' the raw bytes (see UXBInterpHeapRecordPull / UXBInterpHeapRecordPush).
+    isRecordRaw As Integer
+    recFieldCount As Integer
+    recFieldName(Any) As String
+    recFieldOff(Any) As Integer
+    recFieldType(Any) As String
+    recFieldWidth(Any) As Integer
 End Type
 
 Type UXBInterpHeap
@@ -101,6 +113,12 @@ Function UXBInterpHeapAlloc(ByRef h As UXBInterpHeap, ByVal kindText As String, 
     h.slots(id).isNativeScalar = 0
     h.slots(id).elemStride = 0
     Erase h.slots(id).rawData
+    h.slots(id).isRecordRaw = 0
+    h.slots(id).recFieldCount = 0
+    Erase h.slots(id).recFieldName
+    Erase h.slots(id).recFieldOff
+    Erase h.slots(id).recFieldType
+    Erase h.slots(id).recFieldWidth
     If h.slots(id).slotKind = "ARRAY" Then
         If ExecDeclTypeIsNativeScalar(h.slots(id).typeName) <> 0 Then
             Dim allocStride As Integer = ExecNativeScalarByteWidth(h.slots(id).typeName)
@@ -163,11 +181,9 @@ Private Sub UXBInterpF80StoreRaw(ByVal baseAddr As UByte Ptr, ByVal value As Dou
     *CPtr(UShort Ptr, baseAddr + 8) = signWord Or CUShort(exp80)
 End Sub
 
-Private Sub UXBInterpHeapRawGet(ByRef slot As UXBInterpHeapSlot, ByVal storageIndex As Integer, ByRef valueOut As UXBInterpValue)
-    Dim t As String = UCase(Trim(slot.typeName))
+Private Sub UXBInterpRawGetAt(ByRef typeText As String, ByVal baseAddr As UByte Ptr, ByRef valueOut As UXBInterpValue)
+    Dim t As String = UCase(Trim(typeText))
     If Left(t, 5) = "TYPE_" Then t = Mid(t, 6)
-    Dim baseAddr As UByte Ptr
-    baseAddr = @slot.rawData(storageIndex * slot.elemStride)
     Select Case t
     Case "F32", "SINGLE"
         valueOut = UXBInterpApplyDeclaredType(UXBInterpValueFloat(CDbl(*CPtr(Single Ptr, baseAddr))), "F32")
@@ -196,11 +212,13 @@ Private Sub UXBInterpHeapRawGet(ByRef slot As UXBInterpHeapSlot, ByVal storageIn
     End Select
 End Sub
 
-Private Sub UXBInterpHeapRawSet(ByRef slot As UXBInterpHeapSlot, ByVal storageIndex As Integer, ByRef valueIn As UXBInterpValue)
-    Dim t As String = UCase(Trim(slot.typeName))
+Private Sub UXBInterpHeapRawGet(ByRef slot As UXBInterpHeapSlot, ByVal storageIndex As Integer, ByRef valueOut As UXBInterpValue)
+    UXBInterpRawGetAt slot.typeName, @slot.rawData(storageIndex * slot.elemStride), valueOut
+End Sub
+
+Private Sub UXBInterpRawSetAt(ByRef typeText As String, ByVal baseAddr As UByte Ptr, ByRef valueIn As UXBInterpValue)
+    Dim t As String = UCase(Trim(typeText))
     If Left(t, 5) = "TYPE_" Then t = Mid(t, 6)
-    Dim baseAddr As UByte Ptr
-    baseAddr = @slot.rawData(storageIndex * slot.elemStride)
     Select Case t
     Case "F32", "SINGLE"
         Dim singleValue As UXBInterpValue
@@ -231,6 +249,148 @@ Private Sub UXBInterpHeapRawSet(ByRef slot As UXBInterpHeapSlot, ByVal storageIn
     End Select
 End Sub
 
+Private Sub UXBInterpHeapRawSet(ByRef slot As UXBInterpHeapSlot, ByVal storageIndex As Integer, ByRef valueIn As UXBInterpValue)
+    UXBInterpRawSetAt slot.typeName, @slot.rawData(storageIndex * slot.elemStride), valueIn
+End Sub
+
+' S-546: a record field of the given ABI width. BOOL is 1 byte in the record ABI (type_abi.fbs) while a BOOL
+' array element is a 4-byte cell, so a narrow BOOL is read/written as one byte (true = &hFF, like native x64).
+Private Sub UXBInterpRecordRawGet(ByRef typeText As String, ByVal widthBytes As Integer, ByVal addr As UByte Ptr, ByRef valueOut As UXBInterpValue)
+    Dim t As String = UCase(Trim(typeText))
+    If Left(t, 5) = "TYPE_" Then t = Mid(t, 6)
+    If (t = "BOOL" Or t = "BOOLEAN") And widthBytes > 0 And widthBytes < 4 Then
+        valueOut = UXBInterpValueBool(IIf(*addr <> 0, 1, 0))
+        Exit Sub
+    End If
+    UXBInterpRawGetAt typeText, addr, valueOut
+End Sub
+
+Private Sub UXBInterpRecordRawSet(ByRef typeText As String, ByVal widthBytes As Integer, ByVal addr As UByte Ptr, ByRef valueIn As UXBInterpValue)
+    Dim t As String = UCase(Trim(typeText))
+    If Left(t, 5) = "TYPE_" Then t = Mid(t, 6)
+    If (t = "BOOL" Or t = "BOOLEAN") And widthBytes > 0 And widthBytes < 4 Then
+        Dim truth As Integer = 0
+        If valueIn.kind = UXB_VAL_BOOL Then
+            truth = IIf(valueIn.boolValue <> 0, 1, 0)
+        Else
+            truth = IIf(valueIn.intValue <> 0 Or valueIn.uintValue <> 0, 1, 0)
+        End If
+        *addr = IIf(truth <> 0, &hFF, 0)
+        Exit Sub
+    End If
+    UXBInterpRawSetAt typeText, addr, valueIn
+End Sub
+
+' S-546: 1 when the slot keeps its elements (or its records' numeric fields) in rawData.
+Private Function UXBInterpHeapHasRaw(ByRef slot As UXBInterpHeapSlot) As Integer
+    If slot.isNativeScalar <> 0 Or slot.isRecordRaw <> 0 Then Return 1
+    Return 0
+End Function
+
+' S-546: storage index of an element, -1 outside the bounds / the allocated elements.
+Function UXBInterpHeapStorageIndex(ByRef h As UXBInterpHeap, ByVal id As Integer, ByVal indexValue As Integer) As Integer
+    If id < 0 Or id >= h.slotCount Then Return -1
+    If h.slots(id).active = 0 Then Return -1
+    Dim storageIndex As Integer = indexValue
+    If h.slots(id).boundsDeclared <> 0 Then
+        If indexValue < h.slots(id).lowerBound Or indexValue > h.slots(id).upperBound Then Return -1
+        storageIndex = indexValue - h.slots(id).lowerBound
+    End If
+    If storageIndex < 0 Or storageIndex >= h.slots(id).count Then Return -1
+    Return storageIndex
+End Function
+
+' S-546: switch a freshly allocated ARRAY slot (before its bounds are set) to raw record storage.
+Sub UXBInterpHeapEnableRecordRaw(ByRef h As UXBInterpHeap, ByVal id As Integer, ByVal recordBytes As Integer)
+    If id < 0 Or id >= h.slotCount Or recordBytes <= 0 Then Exit Sub
+    h.slots(id).isRecordRaw = 1
+    h.slots(id).elemStride = recordBytes
+End Sub
+
+Sub UXBInterpHeapAddRecordField(ByRef h As UXBInterpHeap, ByVal id As Integer, ByRef fieldName As String, ByVal offsetBytes As Integer, ByRef typeText As String, ByVal widthBytes As Integer)
+    If id < 0 Or id >= h.slotCount Then Exit Sub
+    With h.slots(id)
+        Dim n As Integer = .recFieldCount
+        ReDim Preserve .recFieldName(n)
+        ReDim Preserve .recFieldOff(n)
+        ReDim Preserve .recFieldType(n)
+        ReDim Preserve .recFieldWidth(n)
+        .recFieldName(n) = UCase(Trim(fieldName))
+        .recFieldOff(n) = offsetBytes
+        .recFieldType(n) = UCase(Trim(typeText))
+        .recFieldWidth(n) = widthBytes
+        .recFieldCount = n + 1
+    End With
+End Sub
+
+' S-546: copy the raw record layout of one ARRAY slot onto another (REDIM's replacement generation).
+Private Sub UXBInterpHeapCopyRecordLayout(ByRef h As UXBInterpHeap, ByVal fromId As Integer, ByVal toId As Integer)
+    If h.slots(fromId).isRecordRaw = 0 Then Exit Sub
+    UXBInterpHeapEnableRecordRaw h, toId, h.slots(fromId).elemStride
+    For fi As Integer = 0 To h.slots(fromId).recFieldCount - 1
+        UXBInterpHeapAddRecordField h, toId, h.slots(fromId).recFieldName(fi), h.slots(fromId).recFieldOff(fi), h.slots(fromId).recFieldType(fi), h.slots(fromId).recFieldWidth(fi)
+    Next fi
+End Sub
+
+' S-546: read (isStore = 0) or write one numeric field of record element indexValue in place.
+' 1 = done, 0 = index out of bounds, -1 = not a raw field (the caller uses the element object).
+Function UXBInterpHeapRecordFieldRaw(ByRef h As UXBInterpHeap, ByVal id As Integer, ByVal indexValue As Integer, ByVal offsetBytes As Integer, ByVal widthBytes As Integer, ByRef typeText As String, ByRef v As UXBInterpValue, ByVal isStore As Integer) As Integer
+    If id < 0 Or id >= h.slotCount Then Return -1
+    If h.slots(id).isRecordRaw = 0 Then Return -1
+    If Trim(typeText) = "" Then Return -1
+    If ExecDeclTypeIsNativeScalar(typeText) = 0 Then Return -1
+    ' The field's own ABI width (the MIR operand); an F80 field is 10 bytes of a 16-byte-aligned slot.
+    Dim w As Integer = widthBytes
+    If w <= 0 Then w = ExecNativeScalarByteWidth(typeText)
+    If w <= 0 Or offsetBytes < 0 Or offsetBytes + w > h.slots(id).elemStride Then Return -1
+    Dim si As Integer = UXBInterpHeapStorageIndex(h, id, indexValue)
+    If si < 0 Then Return 0
+    Dim addr As UByte Ptr = @h.slots(id).rawData(si * h.slots(id).elemStride + offsetBytes)
+    If isStore <> 0 Then
+        UXBInterpRecordRawSet typeText, w, addr, v
+        h.slots(id).names(si) = LTrim(Str(indexValue))
+    Else
+        UXBInterpRecordRawGet typeText, w, addr, v
+    End If
+    Return 1
+End Function
+
+Declare Function UXBInterpHeapSetField(ByRef h As UXBInterpHeap, ByVal id As Integer, ByVal fieldName As String, ByRef valueIn As UXBInterpValue) As Integer
+Declare Function UXBInterpHeapGetField(ByRef h As UXBInterpHeap, ByVal id As Integer, ByVal fieldName As String, ByRef outValue As UXBInterpValue) As Integer
+
+' S-546: the element object of a record array element (created empty the first time; never through
+' SetIndex, which would write the empty object's fields back over the raw bytes). -1 = out of bounds.
+Function UXBInterpHeapRecordElementObject(ByRef h As UXBInterpHeap, ByVal id As Integer, ByVal indexValue As Integer, ByRef elemType As String) As Integer
+    Dim si As Integer = UXBInterpHeapStorageIndex(h, id, indexValue)
+    If si < 0 Then Return -1
+    If h.slots(id).values(si).kind = UXB_VAL_OBJECT Then Return h.slots(id).values(si).objectId
+    Dim objType As String = elemType
+    If Trim(objType) = "" Then objType = h.slots(id).typeName
+    Dim objId As Integer = UXBInterpHeapAlloc(h, "OBJECT", objType)
+    h.slots(id).values(si) = UXBInterpValueHandle("OBJECT", objId)
+    Return objId
+End Function
+
+' S-546: raw numeric fields of element storageIndex -> its element object (before the object is handed out).
+Private Sub UXBInterpHeapRecordPull(ByRef h As UXBInterpHeap, ByVal id As Integer, ByVal storageIndex As Integer, ByVal objId As Integer)
+    For fi As Integer = 0 To h.slots(id).recFieldCount - 1
+        Dim fv As UXBInterpValue
+        UXBInterpRecordRawGet h.slots(id).recFieldType(fi), h.slots(id).recFieldWidth(fi), @h.slots(id).rawData(storageIndex * h.slots(id).elemStride + h.slots(id).recFieldOff(fi)), fv
+        UXBInterpHeapSetField h, objId, h.slots(id).recFieldName(fi), fv
+    Next fi
+End Sub
+
+' S-546: a whole record stored into element storageIndex -> its numeric fields into the raw bytes
+' (a field the object never got is a zero field of the assigned record).
+Private Sub UXBInterpHeapRecordPush(ByRef h As UXBInterpHeap, ByVal id As Integer, ByVal storageIndex As Integer, ByVal objId As Integer)
+    For fi As Integer = 0 To h.slots(id).recFieldCount - 1
+        Dim fv As UXBInterpValue = UXBInterpValueInt(0)
+        If UXBInterpHeapGetField(h, objId, h.slots(id).recFieldName(fi), fv) = 0 Then fv = UXBInterpValueInt(0)
+        If fv.kind = UXB_VAL_VOID Then fv = UXBInterpValueInt(0)
+        UXBInterpRecordRawSet h.slots(id).recFieldType(fi), h.slots(id).recFieldWidth(fi), @h.slots(id).rawData(storageIndex * h.slots(id).elemStride + h.slots(id).recFieldOff(fi)), fv
+    Next fi
+End Sub
+
 Function UXBInterpHeapSetIndex(ByRef h As UXBInterpHeap, ByVal id As Integer, ByVal indexValue As Integer, ByRef valueIn As UXBInterpValue) As Integer
     If id < 0 Or id >= h.slotCount Then Return 0
     If h.slots(id).active = 0 Then Return 0
@@ -244,6 +404,13 @@ Function UXBInterpHeapSetIndex(ByRef h As UXBInterpHeap, ByVal id As Integer, By
     UXBInterpHeapEnsureIndex h, id, storageIndex
     If h.slots(id).isNativeScalar <> 0 Then
         UXBInterpHeapRawSet h.slots(id), storageIndex, valueIn
+        h.slots(id).names(storageIndex) = LTrim(Str(indexValue))
+        Return 1
+    End If
+    If h.slots(id).isRecordRaw <> 0 Then
+        ' S-546: a whole record assigned to a record-array element.
+        If valueIn.kind = UXB_VAL_OBJECT And valueIn.objectId >= 0 And valueIn.objectId < h.slotCount Then UXBInterpHeapRecordPush h, id, storageIndex, valueIn.objectId
+        h.slots(id).values(storageIndex) = valueIn
         h.slots(id).names(storageIndex) = LTrim(Str(indexValue))
         Return 1
     End If
@@ -270,6 +437,13 @@ Function UXBInterpHeapGetIndex(ByRef h As UXBInterpHeap, ByVal id As Integer, By
     If storageIndex < 0 Or storageIndex >= h.slots(id).count Then Return 0
     If h.slots(id).isNativeScalar <> 0 Then
         UXBInterpHeapRawGet h.slots(id), storageIndex, outValue
+        Return 1
+    End If
+    If h.slots(id).isRecordRaw <> 0 Then
+        ' S-546: the whole element is handed out as its object, filled from the raw bytes first.
+        Dim recObjId As Integer = UXBInterpHeapRecordElementObject(h, id, indexValue, h.slots(id).typeName)
+        If recObjId >= 0 Then UXBInterpHeapRecordPull h, id, storageIndex, recObjId
+        outValue = h.slots(id).values(storageIndex)
         Return 1
     End If
     outValue = h.slots(id).values(storageIndex)
@@ -320,7 +494,7 @@ Function UXBInterpHeapSetArrayBounds(ByRef h As UXBInterpHeap, ByVal id As Integ
     newCount = upperValue - lowerValue + 1
     With h.slots(id)
         ' S-056: re-bounding replaces the backing store -- the old one goes stale.
-        If .isNativeScalar <> 0 And .count > 0 Then UXBMemRefRelease CULngInt(@.rawData(0))
+        If UXBInterpHeapHasRaw(h.slots(id)) <> 0 And .count > 0 Then UXBMemRefRelease CULngInt(@.rawData(0))
         If newCount = 0 Then
             ' S-385: empty array (REDIM a(-1) / ERASE a)
             Erase .values
@@ -334,7 +508,7 @@ Function UXBInterpHeapSetArrayBounds(ByRef h As UXBInterpHeap, ByVal id As Integ
         .upperBound = upperValue
         .boundsDeclared = 1
         UXBInterpHeapInitTextElements h.slots(id), 0
-        If .isNativeScalar <> 0 And newCount > 0 Then
+        If UXBInterpHeapHasRaw(h.slots(id)) <> 0 And newCount > 0 Then
             ReDim .rawData(newCount * .elemStride - 1)
             Dim rawZeroPos As Integer
             For rawZeroPos = 0 To newCount * .elemStride - 1
@@ -373,7 +547,7 @@ Function UXBInterpHeapRedimArray(ByRef h As UXBInterpHeap, ByVal id As Integer, 
 
     oldLower = h.slots(id).lowerBound
     oldCount = h.slots(id).count
-    oldIsNativeScalar = h.slots(id).isNativeScalar
+    oldIsNativeScalar = UXBInterpHeapHasRaw(h.slots(id))
     oldElemStride = h.slots(id).elemStride
 
     If preserveFlag <> 0 And oldCount > 0 Then
@@ -395,7 +569,7 @@ Function UXBInterpHeapRedimArray(ByRef h As UXBInterpHeap, ByVal id As Integer, 
 
     With h.slots(id)
         ' S-056: REDIM replaces the backing store -- pointers taken before it go stale.
-        If .isNativeScalar <> 0 And oldCount > 0 Then UXBMemRefRelease CULngInt(@.rawData(0))
+        If UXBInterpHeapHasRaw(h.slots(id)) <> 0 And oldCount > 0 Then UXBMemRefRelease CULngInt(@.rawData(0))
         Erase .values
         Erase .names
         Erase .rawData
@@ -406,7 +580,7 @@ Function UXBInterpHeapRedimArray(ByRef h As UXBInterpHeap, ByVal id As Integer, 
         .upperBound = newUpper
         .boundsDeclared = 1
         UXBInterpHeapInitTextElements h.slots(id), 0
-        If .isNativeScalar <> 0 Then
+        If UXBInterpHeapHasRaw(h.slots(id)) <> 0 Then
             ReDim .rawData(newCount * .elemStride - 1)
             Dim zeroPos As Integer
             For zeroPos = 0 To newCount * .elemStride - 1
@@ -429,7 +603,7 @@ Function UXBInterpHeapRedimArray(ByRef h As UXBInterpHeap, ByVal id As Integer, 
                 h.slots(id).values(keepIdx - newLower) = oldValues(keepIdx - oldLower)
                 h.slots(id).names(keepIdx - newLower) = oldNames(keepIdx - oldLower)
             Next keepIdx
-            If h.slots(id).isNativeScalar <> 0 And oldIsNativeScalar <> 0 And oldElemStride = h.slots(id).elemStride Then
+            If UXBInterpHeapHasRaw(h.slots(id)) <> 0 And oldIsNativeScalar <> 0 And oldElemStride = h.slots(id).elemStride Then
                 Dim srcBase As Integer
                 Dim dstBase As Integer
                 Dim b As Integer
@@ -458,7 +632,7 @@ Sub UXBInterpHeapRetireArray(ByRef h As UXBInterpHeap, ByVal id As Integer)
     ' S-056: invalidate the old raw MemoryRef registration before retiring the
     ' slot; otherwise PEEKD through a pointer captured before REDIM could still
     ' resolve the old byte buffer even though the array generation was replaced.
-    If h.slots(id).isNativeScalar <> 0 And h.slots(id).count > 0 Then UXBMemRefRelease CULngInt(@h.slots(id).rawData(0))
+    If UXBInterpHeapHasRaw(h.slots(id)) <> 0 And h.slots(id).count > 0 Then UXBMemRefRelease CULngInt(@h.slots(id).rawData(0))
     Erase h.slots(id).rawData
     h.slots(id).active = 0
 End Sub
@@ -479,6 +653,7 @@ Function UXBInterpHeapRedimArrayReplace(ByRef h As UXBInterpHeap, ByVal id As In
     Dim replacement As Integer = UXBInterpHeapAlloc(h, "ARRAY", elemType)
     If replacement < 0 Then Return 0
     h.slots(replacement).ownerName = ownerText
+    UXBInterpHeapCopyRecordLayout h, id, replacement
     If UXBInterpHeapSetArrayBounds(h, replacement, newLower, newUpper) = 0 Then Return 0
     If preserveFlag <> 0 And oldUpper >= oldLower Then
         Dim keepLower As Integer = IIf(newLower > oldLower, newLower, oldLower)

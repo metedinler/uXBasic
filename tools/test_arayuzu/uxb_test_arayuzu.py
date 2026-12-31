@@ -122,6 +122,15 @@ def motor_calistir(motor, prog, uxb, runtime='', sure=SURE, durdur=None):
         return o, kod, zaman
     try:
         prog = os.path.abspath(prog)
+        # expected/<ad>.directories.txt: programın göreli yolla kullandığı klasörler. Program geçici
+        # çalışma klasöründe koştuğu için bu klasörler onun içinde açılır (eski koşucu depo kökünde koşardı).
+        dl = os.path.join(os.path.dirname(prog), 'expected', os.path.splitext(os.path.basename(prog))[0] + '.directories.txt')
+        if os.path.isfile(dl):
+            with open(dl, encoding='utf-8-sig') as f:
+                for satir in f:
+                    satir = satir.strip()
+                    if satir and not os.path.isabs(satir) and '..' not in satir.replace('\\', '/').split('/'):
+                        os.makedirs(os.path.join(work, satir), exist_ok=True)
         if motor == 'AST':
             o, rc, za = calis([uxb, 'run', prog]); out = norm(o)
         elif motor == 'MIR':

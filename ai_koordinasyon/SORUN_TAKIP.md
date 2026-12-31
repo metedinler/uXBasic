@@ -5564,7 +5564,7 @@ EW Pt(10, 20)`, `p.x = 5`, `p.Sum()`, sanal çağrı argümanı artık WASM'da d
 **G3 kapanış (2026-12-29, Claude):** Kayıttaki belirti a19x adayında yeniden üretilemedi; dört motor (MIR, x64, JS, WASM) aynı ve doğru değeri veriyor. Önceki WASM işleriyle (S-085, S-150, S-344 hattı) düzelmiş, kayıt açık kalmıştı. Kalıcı test: `tests/compiler_consolidation/magic_dispatch_values` (`+`/`-` doğru; `STR(nesne)` kusuru S-855'te düzeltildi) ve `tests/kv_kapanis/s855_wasm_str_metin_tostring` (4/4).
 
 ## S-256 — [G-KUT-1] `uxpath` işlevlerinden `FileName`, `DirectoryName`, `Stem`, `IsInside` ayırıcılı yollarda yanlış sonuç verir … (AST, MIR, x64)
-**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** AST, MIR, x64 · **Kılavuz kaydı:** G-KUT-1 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
+**Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` (2027-01-01) · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** AST, MIR, x64 · **Kılavuz kaydı:** G-KUT-1 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 `uxpath` işlevlerinden `FileName`, `DirectoryName`, `Stem`, `IsInside` ayırıcılı yollarda yanlış sonuç verir (`FileName("C:\a\b.txt")` bütün yolu döndürür, `DirectoryName` boş döner, `IsInside` hep 0), `Join` ayırıcıyı ikiler (`C:\proje\\veri`), `IsAbsolute` ters bölülü yolda 0 verir (`/` ile 1). `Extension`, `ChangeExtension`, `HasExtension`, 
 ormalize`, `Full` doğru çalışır
 **Geçici çözüm (kılavuzda önerilen, sorunu ÇÖZMEZ):** Yol parçalamayı `INSTR`/`MID` ile kendiniz yazın; ayırıcı olarak `\` kullanıp birleştirmeyi `+` ile yapın
@@ -5572,6 +5572,7 @@ ormalize`, `Full` doğru çalışır
 **Kök neden:** araştırılmadı; gözlem kılavuz yazımı sırasında yapıldı. En küçük yeniden üretim, Kılavuz V2'nin ilgili bölümündeki örnek ve Ek G satırıdır (`docs/tasarim/uXBasic_Hedeflenen_Sistem_ve_Kullanma_Kilavuzu_V2_TR.md`).
 **Düzeltme:** yok. Kabul ölçütü: kayıttaki program AST, MIR, x64 ve JS'te (WASM destekliyorsa onda da) hedef davranışı verir; bu program yeni bir model testi olarak eklenir. Testi geçecek biçimde değiştirmek ya da beklentiyi gevşetmek çözüm sayılmaz.
 
+**Düzeltme (2027-01-01, Claude):** Kök neden: FreeBASIC metin yazımında kaçış yoktur; `runtime_ext\uxpath\uxpath.bas` ve ortak `runtime_ext\fb_common\uxb_fb_common.bi` ayırıcıyı `"\\"` (İKİ karakter), UNC denetimini dört karakter yazıyordu. Hepsi tek ters bölü (UNC iki) yapıldı. Ortak `uxb_ensure_parent` aynı kusurla iç içe klasör açamıyordu (`uxfs.WriteAllText("…\a\b\not.txt")` 0 dönüyordu); onu kullanan `uxfs`, `uxconfig`, `uxlog` da yeniden derlendi (fbc64 -dll; dışa aktarım listeleri eskiyle birebir: 30/48/34/28) ve `bin\` ile `dist\libraries\bin\` içine kondu. Eski DLL'ler `build\claude_yedek_fbdll_20270101\`. Testler: `tests/kv_kapanis/s256_uxpath_ayirici`, `s256_uxfs_ic_klasor` (MIR+x64 2/2); `tests/libraries/freebasic_a_group` duman testi iki motorda PASS. JS/WASM: bu kütüphaneler yerel DLL'dir, web hedefi kapsam dışı.
 ## S-257 — [G-KUT-6] `uxtensor`: hatalı boyutta (`Create2D(0, 3)`, `Create1D(-5)`) ya da uyumsuz işlemde (2x3 ile 2x3 `MatMul`) tutamaç … (AST, MIR, x64)
 **Bulundu:** 2026-10-07/08 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** SESSİZ (öncelik 1/6) · **Etkilenen:** AST, MIR, x64 · **Kılavuz kaydı:** G-KUT-6 · Denenen derleyici: `bin\uxb_kilavuz_20261007.exe`
 `uxtensor`: hatalı boyutta (`Create2D(0, 3)`, `Create1D(-5)`) ya da uyumsuz işlemde (2x3 ile 2x3 `MatMul`) tutamaç `0` döner ve hata iletisi yoktur; sınır dışı `Get2D(5, 5)` sessizce 
@@ -7357,6 +7358,14 @@ an` yazar; G-JS-3'ün asıl nedeni olabilir)
 **Düzeltme (2026-12-30, Claude; Codex+Claude ortak karar S-414 A):** RESTRICTED sınırı en iç `MODULE`/
 AMESPACE` bloğu; blok yoksa dosya tek modül; derleme zamanı `UXB_ACCESS_DENIED`. Alan: `semantic_step3_gate.fbs` `Step3ValidateMemberAccess` (+ `Step3RestrictedModuleOf`); metot: `semantic_pass_tail.fbs` `SemValidateExplicitMethodAccess` (+ `SemRestrictedModuleOf`); metot denetimi artık alıcısı bir İFADE olan çağrıları da (`Depo.Yeni().Kod()`) tür çıkarımıyla denetler (PRIVATE/PROTECTED için de). Testler `tests/kv_kapanis/s414_restricted_modul`, `s414_restricted_alan_disari_neg`, `s414_restricted_metot_disari_neg` (4 motor 3/3). Açık: IMPORT/USING ile gelen ayrı kaynak modül sınırı ölçülmedi; `DIM r AS Depo.Kayit` (noktalı ad alanı türü) S-354.
 **KARAR (Mete, 2026-12-31):** Öneri A onaylandı: RESTRICTED üye yalnız aynı MODULE/NAMESPACE bloğundan, blok yoksa aynı kaynak dosyadan erişilebilir.
+**Ek düzeltme (2027-01-01, Claude, aday a25l):** Açık kalan ayrı kaynak dosya sınırı ölçüldü: blok dışındaki bir CLASS'ın `RESTRICTED` metodu, `INCLUDE "kasa.uxb"` ile eklenen dosyadan ana dosyaya geçince dört motorda da çağrılabiliyordu. Bu A kararına aykırıydı.
+- **Kök neden:** `SemRestrictedModuleOf` / `Step3RestrictedModuleOf` blok yoksa `-1` döndürüyordu; iki dosya da `-1` olunca çağrı izinli sayılıyordu.
+- **Düzeltme:** Modül anahtarı artık blok varsa `B<düğüm>`, yoksa düğümün kendi kaynak dosyasıdır (`semantic_pass_tail.fbs`, `semantic_step3_gate.fbs`). İleti sınırı da söylüyor: "its MODULE/NAMESPACE block, or its source file when it is in no block".
+- `.uxbh` başlıkları gövde taşıyamadığı için (`UXB_HEADER_SIDE_EFFECT_NOT_ALLOWED`) yalnız `.uxb` eki bu sınırı kullanır.
+- Testler (`tests/kv_kapanis`, dört motor 5/5):
+  - `s414_restricted_ekli_dosya` (ekli dosyanın kendi içinden çağrı: `8`);
+  - `s414_restricted_ekli_dosya_neg` (ana dosyadan çağrı: `UXB_ACCESS_DENIED`).
+  - Ekli dosya: `tests/kv_kapanis/s414_ek/s414_kasa.uxb`.
 
 ## S-415 — [G-TIP-10] `F128` değişkenine ondalık değer atamak MIR ve x64'te kesir kısmını sessizce atar: `a = 1.5: PRINT a` → AST ve JS … (MIR, x64)
 **G1 2026-12-29 (Claude, aday a19b):** **Durum:** `YAPILDI` — `F128 = 1.5` dört motorda `1.5`, `f * 2` = `3`. Test `tests/kv_kapanis/s415_f128_ondalik` (4/4).
@@ -8875,7 +8884,7 @@ Tanımsız bir işlev ya da `SUB` çağrısı WASM'da derleme hatası vermez ve 
 **Güncelleme (2026-10-17, Codex):** `UXBWasmHostCallId` tablosunun varsayılan 1000 kimliği kaldırıldı; 1000 yalnız açık `PRINTLN` adına ayrıldı. `UXBWasmEmitHostCall4`, tanımlı WASM yordamı ya da kayıtlı host uygulaması bulunmayan hedefi `UXB_WASM_CALL_TARGET_UNBOUND` ile derlemede reddeder. Bu kapı CALL, HOST_IMPORT ve genel opcode yolunda ortaktır; desteklenmeyen işlem de satır sonu yazmaya dönüşmez. `BuYokSub(3)` ve `PRINT SAYILAR(3)` eski `oop1068` ile sırasıyla boş çıktı/0 ve çıkış 0 verirken yeni ikilide ikisi de sıfır olmayan çıkış ve açık tanı verir. Pozitif PRINT/PRINTLN ve gerçek yordamlar mevcut WASM paketiyle **57/57** doğrulandı; sıkı DECLARE **180/180**, Türkçe paket **140/140**. Kaynak: `src/codegen/wasm/{wasm_instr_emit,wasm_emitter}.fbs`; testler `tests/turkce_ad/hata_{ascii_cagri,tanimsiz_cagri}.uxb`. Altı motor için tek ön uçta tanımsız çağrı tanısı (S-329) hâlâ açık; bu kapanış WASM'ın sessiz kabul kusurunadır.
 
 ## S-546 — [G-VERI-17] Kayıt (`TYPE`) dizisinin adresinden eleman alanına yazmak motorlara göre değişir (VARPTR (kayıt dizisi))
-**Bulundu:** 2026-10-15 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `ACIK` · **Tür:** FARK (öncelik 3/6) · **Etkilenen:** VARPTR (kayıt dizisi) · **Kılavuz kaydı:** G-VERI-17 · Denenen derleyici: `bin\uxb_kilavuz_20261014_0253.exe (altı yol; soru partisi 2026-10-15)`
+**Bulundu:** 2026-10-15 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` · **Tür:** FARK (öncelik 3/6) · **Etkilenen:** VARPTR (kayıt dizisi) · **Kılavuz kaydı:** G-VERI-17 · Denenen derleyici: `bin\uxb_kilavuz_20261014_0253.exe (altı yol; soru partisi 2026-10-15)`
 Kayıt (`TYPE`) dizisinin adresinden eleman alanına yazmak motorlara göre değişir. `TYPE Entity` (`pos AS Vec2`, `hp AS I32`), `DIM e(0 TO 9) AS Entity`, `DIM p AS PTR = VARPTR(e)`, `POKED p + 3 * SIZEOF(Entity) + OFFSETOF(Entity, "hp"), 77`, `PRINT e(3).hp` → x64 `77` (doğru); AST 
 ATIVE POKED out of range` (çıkış 5); MIR `VARPTR requires a native-scalar-type` (çıkış 13); eski AST-x64 sessizce `0` yazar; JS ve WASM 
 ATIVE` bellek olduğu için reddeder. Tamsayı dizisi (`DIM a(3) AS I32`) aynı yazımla AST, MIR, x64 ve eski AST-x64'te doğrudur. Tasarım (`spec/NESTED_MEMORY_LAYOUT_SPEC.md`, 2026-04-10, "Proposed"): `adres = VARPTR(kök) + OFFSETOF(yol)`
@@ -8892,6 +8901,23 @@ ATIVE` bellek olduğu için reddeder. Tamsayı dizisi (`DIM a(3) AS I32`) aynı 
   3. `VARPTR` `@rawData(0)` döndürür.
   4. Öğenin tamamını kopyalama, `REDIM PRESERVE`, `SWAP`, `FOR EACH`, işleve öğe geçirme ve ERASE aynı tampona taşınır.
 - Yarım bir uygulama (yalnız VARPTR'den sonra ham kip) tüm öğe kopyasını bozacağı için yapılmadı. Durum `ACIK` kalıyor.
+**Düzeltme (2026-12-31, Claude, aday a25j):** MIR yorumlayıcısında TYPE/UNION kayıt dizileri artık ham bayt deposu kullanıyor (CLASS dizileri nesne yolunda kalıyor).
+- DIM, `gTypeLayouts`'tan kaydın boyunu ve sayısal alanlarını alır. İç içe alanlar düzleştirilir, örneğin `POS.Y`. Dizi `count × SIZEOF(T)` baytlık `rawData` alır; düzen yerel x64'ün düzeniyle aynıdır.
+- Sayısal alanlar (I8…U64, F32/F64/F80, BOOL, PTR) YALNIZ bu tamponda tutulur. `MIR_ARRAY_FIELD_LOAD/STORE`, komuttaki kayıklık ve alan tipiyle doğrudan buraya okur ve yazar.
+- STRING ve nesne alanları öğe nesnesinde kalır.
+- Bütün öğenin nesne olarak çıktığı yollarda sayısal alanlar tampondan nesneye doldurulur: `GetIndex`, `FOR EACH` kopyası.
+- Bir kayıt bütün olarak öğeye yazılınca alanları tampona geri yazılır: `SetIndex`.
+- REDIM, REDIM PRESERVE, ERASE ve yeni kuşak (REF emekliliği) tamponu taşır. `VARPTR(e)` ve `MEMORY_REF` tamponun adresini verir.
+- Kod:
+  - `src/interpreter/common/interp_heap.fbs` (`UXBInterpHeapRecordFieldRaw`, `RecordPull/Push`, `HasRaw`);
+  - `mir_interp_array_object.fbs` (`UXBMIRInterpEnableRecordArray`);
+  - `mir_interp_dispatch.fbs` (DIM);
+  - `mir_interp_memory.fbs` (VARPTR, MEMORY_REF);
+  - `mir_interp_iterator.fbs`.
+- Kayıttaki planda geçen `SWAP` R2'de yok (hiçbir testte de kullanılmıyor). Takas, geçici değişkenle bütün öğe kopyası olarak sınandı.
+- Testler (`tests/kv_kapanis`), MIR ve x64 satır satır aynı:
+  - `s546_kayit_dizisi_adres` (kayıttaki program: `77 9 77 77`);
+  - `s546_kayit_dizisi_genis` (STRING + iç içe Vec2 + F64 + U8 + I64 alanlar; POKEQ ile yazıp alanla okuma, BYREF/BYVAL öğe geçirme, bütün öğe kopyası, elle takas, REDIM PRESERVE, FOR EACH toplamı).
 
 ## S-547 — [G-NESNE-36] `INSTANCEOF(nesne, Sinif)` yalnız AST'de çalışır (`-1`); MIR çalışma anı hatası verir (`runtime library service has …` (INSTANCEOF (AST dışı))
 **Bulundu:** 2026-10-15 (Claude, Kılavuz V2 örnek doğrulaması ve yoklama koşuları) · **Durum:** `YAPILDI` (2026-12-17, Claude, aday `uxb_claude_a14l`) · **Tür:** FARK (öncelik 3/6) · **Etkilenen:** INSTANCEOF (AST dışı) · **Kılavuz kaydı:** G-NESNE-36 · Denenen derleyici: `bin\uxb_kilavuz_20261014_0253.exe (altı yol; soru partisi 2026-10-15)`
@@ -13024,6 +13050,24 @@ sözleşmeleri motorlar arasında beklenen biçimde eşleşti. S-879 kapanmışt
 **Etki:** S-113'teki öğe ölçeği bir `MUL` (I64) ürettiği için `PTR TO T` + değişken de WASM'da derlenmiyor.
 **Düzeltme:** WASM kod üretimi Codex'in alanında; bildirildi: `ai_koordinasyon/CLAUDE_TO_CODEX_20261231_S881_WASM_PTR_I64.md`.
 
+## S-882 — x64: 16 bayttan büyük TYPE dizisi üzerinde FOR EACH hiç dönmüyor (sessizce)
+**Bulundu:** 2026-12-31 (Claude, S-546 sınaması) · **Durum:** `YAPILDI` · Önceden var: aday a24z'de de x64 `0`.
+`TYPE Kayit` (`ad AS STRING`, `pos AS Vec2`, `hiz AS F64`, `b AS U8`, `n AS I64`, 40 bayt), `FOR EACH r IN e : toplam += r.n` → MIR `21`, x64 `0`. 16 bayt ve altındaki kayıtlarda x64 doğruydu.
+**Kök neden:** `native/uxb_runtime/uxb_runtime_mir.cpp` `iterator_create_native`, öğe boyu 16'dan büyükse yineleyici oluşturmayı `return 0` ile reddediyordu. Döngü bu yüzden hiç dönmüyor, hata da vermiyordu. Kayıt alanları zaten canlı hücreden `__uxb_rt_iter_field(kayıklık, genişlik)` ile okunduğu için bu sınıra gerek yoktu.
+**Düzeltme:** Sınır yalnız olanaksız boyutu (16 MiB üstü) reddedecek biçimde genişletildi. Yeni çalışma zamanı `build/runtime/claude_s882`. Test: `tests/kv_kapanis/s882_foreach_buyuk_kayit` (MIR, x64, JS `21`; WASM için bkz. S-883).
+
+## S-883 — WASM: I64 alanlı TYPE dizisi derlenmiyor (`WASM ARRAY_FIELD type not supported: I64`)
+**Bulundu:** 2026-12-31 (Claude, S-882 sınaması) · **Durum:** `ACIK` · **Sahibi:** Codex (WASM kod üretimi)
+`TYPE Kayit` içinde `n AS I64` alanı olan bir dizinin alanına (`e(1).n = 5`) erişen her program WASM'da `web backend pipeline basarisiz: WASM ARRAY_FIELD type not supported: I64` ile derlenmiyor. MIR, x64 ve JS doğru (`21`).
+**Kök neden:** WASM `ARRAY_FIELD` üreticisi I64 (ve büyük olasılıkla U64/F64 dışı 8 baytlık) alan tiplerini tanımıyor. Ayrıntılı araştırma Codex'e bırakıldı.
+**Düzeltme:** yok. Test: `tests/kv_kapanis/s882_foreach_buyuk_kayit` (WASM satırı bu kayıt kapanınca geçer). Bildirim: `ai_koordinasyon/CLAUDE_TO_CODEX_20261231_S883_WASM_I64_ALAN.md`.
+
+
+## S-884 — F80 dizisinde öğe adımı 10 sayılıyordu: `VARPTR(a(i))` ve `SIZEOF(a)` yanlış (MIR, x64)
+**Bulundu:** 2027-01-01 (Claude, a25j geniş regresyonu, `tests/abi_model`) · **Durum:** `YAPILDI` · a24x/a25d'de de vardı
+`DIM y(3) AS F80` için `VARPTR(y(1)) - VARPTR(y(0))` 10, `SIZEOF(y)` 40 veriyordu; R2 D30 tablosu ve `common/type_abi.fbs` F80 öğe hücresini 16 bayt sayar (yerel x64 depolaması da 16). Doğrusu 16 ve 64.
+**Kök neden:** `src/common/array_memory_ref.fbs` `UXBArrayMemoryInfoForDecl`, ABI tablosunun hücre boyunu (16) kullanıcı TYPE'ı için yazılmış `UXBStep3TypeSizeBytes` sonucuyla (yük boyu 10) eziyordu; VARPTR öğe yeniden yazımı ve SIZEOF bu bilgiyi kullanır.
+**Düzeltme:** Ezme yalnız ABI tablosunda olmayan (kullanıcı) tiplerde yapılır. Aynı turda MIR kayıt dizisi ham alanlarına alan genişliği eklendi (`interp_heap.fbs` `recFieldWidth`, `UXBInterpRecordRawGet/Set`; MIR işlenen 5/6): kayıt içindeki BOOLEAN 1 bayttır, eskiden 4 bayt yazılıp komşu alanı ezebilirdi. Aday `bin/uxb_claude_a25m.exe`. Testler: `tests/abi_model` MIR+x64 6/6 (önce 4/6), `tests/memoryref_model` 4 motor temiz, `s546_*` 2/2. Bellek dışı erişim testlerine `.rc.txt` (MIR=13, x64=1) eklendi; `array_pointer_in_bounds` MIR+x64'e bağlandı, web hedeflerinin NATIVE reddi ayrı `array_pointer_native_web_neg` testinde.
 ## G8 yeniden ölçüm özeti — 2026-12-31 Codex
 
 - S-410: `s410_artifact_envelope_matrix.py` 2 vaka/8 artefakt, `s410_diagnostic_engine_matrix.py` 5/5 ürün yolu ve `s410_legacy_session_matrix.py` 3/3 kontrol PASS. Tüm üretici ve tek nihai durum kapsamı açık olduğundan kayıt KISMEN-YAPILDI korunuyor.

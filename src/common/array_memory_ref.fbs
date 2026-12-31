@@ -163,8 +163,14 @@ Function UXBArrayMemoryInfoForDecl(ByRef ps As ParseState, ByVal declNode As Int
     ' TYPE arrays use the same packed record size as MIR_ARRAY_FIELD_STORE
     ' and the native descriptor allocator. Do not replace it with the
     ' platform-aligned iterator stride (which may round a 4-byte TYPE to 8).
-    Dim recBytes As Integer = UXBStep3TypeSizeBytes(info.elementType)
-    If recBytes > 0 Then info.elementBytes = recBytes
+    ' F80-1 (2027-01-01): only for a user TYPE -- a builtin scalar keeps the ABI table's element cell. The
+    ' payload size used to replace it, so an F80 array (cell 16, payload 10) got VARPTR(a(i)) = base + i * 10
+    ' and SIZEOF(a) = n * 10, while native x64 stores the elements 16 bytes apart (R2 D30: F80 stride 16).
+    Dim abiP As Integer, abiA As Integer, abiS As Integer
+    If UXBTypeAbi(info.elementType, abiP, abiA, abiS) = 0 Then
+        Dim recBytes As Integer = UXBStep3TypeSizeBytes(info.elementType)
+        If recBytes > 0 Then info.elementBytes = recBytes
+    End If
     If UXBArrayMemoryReadBounds(ps, boundsNode, info.lowerBound, info.upperBound, info.dynamicBounds, errText) = 0 Then Return 0
     If info.dynamicBounds <> 0 Then Return 1
     info.elementCount = info.upperBound - info.lowerBound + 1

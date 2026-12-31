@@ -51,6 +51,38 @@ Private Function UXBMIRInterpInlineFieldSlot(ByRef st As UXBMIRInterpState, ByRe
     Return slot
 End Function
 
+' S-546: register the numeric fields of record type layoutIdx (nested TYPE fields flattened as "POS.Y").
+Private Sub UXBMIRInterpAddRecordFields(ByRef h As UXBInterpHeap, ByVal arrayId As Integer, ByVal layoutIdx As Integer, ByRef prefix As String, ByVal baseOffset As Integer, ByVal depth As Integer)
+    If layoutIdx < 0 Or depth > 16 Then Exit Sub
+    For fi As Integer = 0 To gTypeLayouts(layoutIdx).fieldCount - 1
+        Dim fld As TypeLayoutField = gTypeLayoutFields(gTypeLayouts(layoutIdx).firstField + fi)
+        If fld.isArray <> 0 Then Continue For
+        If fld.accessorGetName <> "" Or fld.accessorSetName <> "" Then Continue For
+        Dim fname As String = prefix & UCase(Trim(fld.fieldName))
+        If Trim(fld.fieldTypeName) <> "" AndAlso ExecDeclTypeIsNativeScalar(fld.fieldTypeName) <> 0 AndAlso ExecNativeScalarByteWidth(fld.fieldTypeName) > 0 Then
+            UXBInterpHeapAddRecordField h, arrayId, fname, baseOffset + fld.offsetBytes, fld.fieldTypeName, fld.sizeBytes
+        Else
+            Dim nestedIdx As Integer = FindTypeLayoutIndex(fld.fieldTypeName)
+            If nestedIdx >= 0 AndAlso UCase(gTypeLayouts(nestedIdx).recordKind) <> "CLASS" Then
+                UXBMIRInterpAddRecordFields h, arrayId, nestedIdx, fname & ".", baseOffset + fld.offsetBytes, depth + 1
+            End If
+        End If
+    Next fi
+End Sub
+
+' S-546: DIM of an array of a TYPE / UNION record (operand elemBytes = the record's ABI size): raw record storage.
+Sub UXBMIRInterpEnableRecordArray(ByRef h As UXBInterpHeap, ByVal arrayId As Integer, ByRef elemType As String, ByVal recordBytes As Integer)
+    If recordBytes <= 0 Then Exit Sub
+    If arrayId < 0 Or arrayId >= h.slotCount Then Exit Sub
+    If h.slots(arrayId).isNativeScalar <> 0 Then Exit Sub
+    Dim li As Integer = FindTypeLayoutIndex(elemType)
+    If li < 0 Then Exit Sub
+    If UCase(gTypeLayouts(li).recordKind) = "CLASS" Then Exit Sub
+    If gTypeLayouts(li).sizeBytes <> recordBytes Then Exit Sub
+    UXBInterpHeapEnableRecordRaw h, arrayId, recordBytes
+    UXBMIRInterpAddRecordFields h, arrayId, li, "", 0, 0
+End Sub
+
 Function UXBMIRInterpExecArrayObject(ByRef ins As UXBMIRInstructionRecord, ByRef ctx As UXBInterpContext, ByRef st As UXBMIRInterpState) As UXBInterpValue
     Dim op As String = UXBMIRStep4CanonicalOpcode(ins.opcode)
     If op = "MIR_INLINE_FIELD_ARRAY_LOAD" Then
@@ -271,6 +303,23 @@ Function UXBMIRInterpExecArrayObject(ByRef ins As UXBMIRInstructionRecord, ByRef
         Dim afl_elemType As String = ""
         If ins.operandCount > 3 Then afl_elemType = ins.operands(3)
         Dim afl_arrId As Integer = UXBMIRInterpObjectId(afl_av)
+        ' S-546: a numeric field of a TYPE-array element is read from the array's raw record bytes.
+        If ins.operandCount > 4 Then
+            Dim afl_raw As UXBInterpValue
+            Dim afl_w As Integer = 0
+            If ins.operandCount > 5 Then afl_w = ValInt(ins.operands(5))
+            Select Case UXBInterpHeapRecordFieldRaw(ctx.heap, afl_arrId, CInt(afl_iv.intValue), ValInt(ins.operands(4)), afl_w, ins.resultType, afl_raw, 0)
+            Case 1: Return afl_raw
+            Case 0: Return UXBInterpValueError(UXB_INTERP_ERR_RUNTIME_SERVICE, UXBMIRInterpArrayOobText(ctx.heap, afl_arrId))
+            End Select
+        End If
+        If afl_arrId >= 0 AndAlso afl_arrId < ctx.heap.slotCount AndAlso ctx.heap.slots(afl_arrId).isRecordRaw <> 0 Then
+            Dim afl_recObj As Integer = UXBInterpHeapRecordElementObject(ctx.heap, afl_arrId, CInt(afl_iv.intValue), afl_elemType)
+            If afl_recObj < 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_RUNTIME_SERVICE, UXBMIRInterpArrayOobText(ctx.heap, afl_arrId))
+            Dim afl_recOut As UXBInterpValue = UXBInterpValueVoid()
+            If UXBInterpHeapGetField(ctx.heap, afl_recObj, afl_fieldName, afl_recOut) = 0 Then Return UXBInterpValueDefaultForType(ins.resultType)
+            Return afl_recOut
+        End If
         Dim afl_elemVal As UXBInterpValue = UXBInterpValueVoid()
         If UXBInterpHeapGetIndex(ctx.heap, afl_arrId, CInt(afl_iv.intValue), afl_elemVal) = 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_RUNTIME_SERVICE, UXBMIRInterpArrayOobText(ctx.heap, afl_arrId))
         Dim afl_elemObjId As Integer
@@ -295,6 +344,21 @@ Function UXBMIRInterpExecArrayObject(ByRef ins As UXBMIRInstructionRecord, ByRef
         Dim afs_elemType As String = ""
         If ins.operandCount > 4 Then afs_elemType = ins.operands(4)
         Dim afs_arrId As Integer = UXBMIRInterpObjectId(afs_av)
+        ' S-546: a numeric field of a TYPE-array element is written into the array's raw record bytes.
+        If ins.operandCount > 5 Then
+            Dim afs_w As Integer = 0
+            If ins.operandCount > 6 Then afs_w = ValInt(ins.operands(6))
+            Select Case UXBInterpHeapRecordFieldRaw(ctx.heap, afs_arrId, CInt(afs_iv.intValue), ValInt(ins.operands(5)), afs_w, ins.resultType, afs_vv, 1)
+            Case 1: Return UXBInterpValueVoid()
+            Case 0: Return UXBInterpValueError(UXB_INTERP_ERR_RUNTIME_SERVICE, UXBMIRInterpArrayOobText(ctx.heap, afs_arrId))
+            End Select
+        End If
+        If afs_arrId >= 0 AndAlso afs_arrId < ctx.heap.slotCount AndAlso ctx.heap.slots(afs_arrId).isRecordRaw <> 0 Then
+            Dim afs_recObj As Integer = UXBInterpHeapRecordElementObject(ctx.heap, afs_arrId, CInt(afs_iv.intValue), afs_elemType)
+            If afs_recObj < 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_RUNTIME_SERVICE, UXBMIRInterpArrayOobText(ctx.heap, afs_arrId))
+            If UXBInterpHeapSetField(ctx.heap, afs_recObj, afs_fieldName, afs_vv) = 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_RUNTIME_SERVICE, "object field cannot be written: " & afs_fieldName)
+            Return UXBInterpValueVoid()
+        End If
         Dim afs_elemVal As UXBInterpValue = UXBInterpValueVoid()
         If UXBInterpHeapGetIndex(ctx.heap, afs_arrId, CInt(afs_iv.intValue), afs_elemVal) = 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_RUNTIME_SERVICE, UXBMIRInterpArrayOobText(ctx.heap, afs_arrId))
         Dim afs_elemObjId As Integer

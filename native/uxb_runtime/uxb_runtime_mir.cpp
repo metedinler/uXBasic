@@ -230,7 +230,10 @@ int64_t iterator_create_native(int64_t source, const char* kindText, const char*
         const std::string type = kind.substr(6, first - 6);
         int bytes = 0;
         try { bytes = std::stoi(kind.substr(first + 1)); } catch (...) { return 0; }
-        if (source == 0 || bytes <= 0 || bytes > 16) return 0;
+        // S-882 (2026-12-31): a TYPE record element is any size (its fields are read from the live cell by
+        // __uxb_rt_iter_field); the old `bytes > 16` limit made FOR EACH over a record array of 24+ bytes
+        // silently run zero times. Only an impossible element size is refused.
+        if (source == 0 || bytes <= 0 || bytes > (1 << 24)) return 0;
         const int64_t* desc = reinterpret_cast<const int64_t*>(source);
         const int64_t data = desc[0];
         const int64_t lower = desc[1];

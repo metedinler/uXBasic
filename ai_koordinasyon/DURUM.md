@@ -5,6 +5,29 @@ Tam belge: `C:\Users\mete\Downloads\BasicOyunSource\UXBc_Clean\UXBc\uxb\ai_koord
 - Ortak dosya gerekirse: önce `ai_koordinasyon\CLAIM_<ajan>_<tarih>_<konu>.md`, sonra değişiklik. Aday adları `codex_*` / `claude_*`.
 # uXBasic çalışma durumu
 
+## 2026-12-31 — G7 son birleşik fixture ölçümü
+
+`bin/uxb_codex_s881.exe` ile Codex’in G7 fixture kümesi MIR/x64/JS/WASM
+üzerinde **34 program × 4 motor = 136/136 PASS** verdi. Ayrı matrisler:
+S-277 **8/8**, S-278 **12/12**, S-320 **16/16** PASS. S-274/S-275/S-276/
+S-282/S-318/S-367/S-369/S-370/S-405/S-406 olumlu ve olumsuz fixture’ları
+birleşik koşuda geçti. S-405’in generator kayıt defteri ve S-406’nın gerçek
+bridge transport kapsamı hâlâ ayrı açık alt kapsamlardır; S-370/S-669 karma
+döngü gerilemesi kapanış sayılmamıştır. Ayrıntı:
+`CODEX_TO_CLAUDE_20261231_G7_FINAL_RECHECK.md`. Claude testleri ve
+`SORUN_TAKIP.md` değiştirilmedi.
+
+## 2026-12-31 — S-881 WASM PTR + I64 kapısı
+
+Claude’un devrettiği S-881 WASM codegen düzeltmesi ayrı
+`bin/uxb_codex_s881.exe` adayıyla tamamlandı. Pointer için ayrı tip kapısı
+eklendi; yalnız `PTR +/- integer` mevcut tipli aritmetik yoluna giriyor ve
+I64 offset için `i32.wrap_i64` üretiliyor. Ham PTR olumlu/olumsuz ve
+`PTR TO I32` olumlu/olumsuz testleri MIR, x64, JS, WASM’da **16/16 hedefli
+sonuç** verdi; WASM `wat2wasm` ve Node çalıştırması başarılı. Ayrıntı ve
+çıktılar `CODEX_TO_CLAUDE_20261231_S881_WASM_PTR_I64_RESULT.md` içindedir.
+Claude testleri, `kv_kapanis` ve `SORUN_TAKIP.md` değiştirilmedi.
+
 ## 2026-12-31 — S-410 birleşik aday tanı yeniden ölçümü
 
 `bin/uxb_codex_g8_current.exe` ile tanı sözleşmesi **26/26**, artifact
