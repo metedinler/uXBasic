@@ -468,7 +468,7 @@ python .\tools\uxbdll\uxbdll.py `
 `--run` şunları yapar:
 
 1. `build_program.bat`
-2. `gcc -shared`
+2. `UXBDLL_BUILD_DIR` içine geçerek `gcc -shared` (RSP içindeki `obj/program.obj` build klasöründen çözülür)
 3. DLL ve import library üretimi
 4. `objdump` export doğrulaması
 

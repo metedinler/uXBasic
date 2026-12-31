@@ -865,6 +865,53 @@ Private Sub MIRNormalizeBooleanNegationResults(ByRef module As MIRModule)
     Next fi
 End Sub
 
+' S-878 / R2 D-037: a decimal literal is rounded once, straight to the precision of its target. The lowering types a
+' numeric literal F64/I64 (`DIM a AS F80 = 0.12345678901234567890123` -> LOAD_CONST [F64] ; STORE_VAR [F80]), so
+' every engine parsed it as a double first: digits beyond F64 were lost and 1E-4950 (a normal F80/F128 subnormal)
+' became 0. A plain decimal literal whose temp goes straight into an F80/F128 store takes the store's type; the
+' engines then build the value from the literal text at the target width.
+Private Function MIRIsPlainDecimalLiteral(ByRef textIn As String) As Integer
+    Dim t As String = Trim(textIn)
+    Dim i As Integer = 1, n As Integer = Len(t)
+    If n = 0 Then Return 0
+    If Mid(t, i, 1) = "-" OrElse Mid(t, i, 1) = "+" Then i += 1
+    Dim digits As Integer = 0
+    Do While i <= n AndAlso Mid(t, i, 1) >= "0" AndAlso Mid(t, i, 1) <= "9": digits += 1: i += 1: Loop
+    If i <= n AndAlso Mid(t, i, 1) = "." Then
+        i += 1
+        Do While i <= n AndAlso Mid(t, i, 1) >= "0" AndAlso Mid(t, i, 1) <= "9": digits += 1: i += 1: Loop
+    End If
+    If digits = 0 Then Return 0
+    If i <= n AndAlso (Mid(t, i, 1) = "E" OrElse Mid(t, i, 1) = "e") Then
+        i += 1
+        If i <= n AndAlso (Mid(t, i, 1) = "-" OrElse Mid(t, i, 1) = "+") Then i += 1
+        Dim expDigits As Integer = 0
+        Do While i <= n AndAlso Mid(t, i, 1) >= "0" AndAlso Mid(t, i, 1) <= "9": expDigits += 1: i += 1: Loop
+        If expDigits = 0 Then Return 0
+    End If
+    Return IIf(i > n, 1, 0)
+End Function
+
+Private Sub MIRRetypeWideFloatLiteralStores(ByRef module As MIRModule)
+    For fi As Integer = 0 To module.functionCount - 1
+        For bi As Integer = 0 To module.functions(fi).blockCount - 1
+            Dim blk As MIRBasicBlock Ptr = @module.functions(fi).blocks(bi)
+            For ii As Integer = 0 To blk->instructionCount - 2
+                Dim ld As MIRIRInstruction Ptr = @blk->instructions(ii)
+                If ld->opcode <> MIR_OP_LOAD_CONST OrElse ld->operandCount < 1 OrElse Trim(ld->result) = "" Then Continue For
+                Dim st As MIRIRInstruction Ptr = @blk->instructions(ii + 1)
+                If st->opcode <> MIR_OP_STORE_VAR OrElse st->operandCount < 1 Then Continue For
+                If UCase(Trim(st->operands(st->operandCount - 1))) <> UCase(Trim(ld->result)) Then Continue For
+                Dim storeType As String = UCase(Trim(st->resultType))
+                If Left(storeType, 5) = "TYPE_" Then storeType = Mid(storeType, 6)
+                If storeType <> "F80" AndAlso storeType <> "F128" Then Continue For
+                If MIRIsPlainDecimalLiteral(ld->operands(0)) = 0 Then Continue For
+                ld->resultType = storeType
+            Next ii
+        Next bi
+    Next fi
+End Sub
+
 
 ' S-231: STATIC sinif uyesi modul globali olarak kaydediliyordu (MIRRegisterStaticClassMembers) ama hicbir
 ' talimat onu ana kapsamda OLUSTURMUYORDU. MIR yorumlayicisi globalleri yalniz talimatlardan tanir: ilk yazim bir
@@ -1091,6 +1138,7 @@ Function MIRBuildModuleFromAST(ByRef ps As ParseState, ByRef moduleOut As MIRMod
     If MIRExcPassModule(ps, moduleOut, tempSeed, errText) = 0 Then Return 0
 
     MIRNormalizeBooleanNegationResults moduleOut
+    MIRRetypeWideFloatLiteralStores moduleOut
 
     If MIRFinalizeCfg(moduleOut, errText) = 0 Then Return 0
 

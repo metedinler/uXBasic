@@ -316,8 +316,11 @@ def render_build_bat(cfg: Config) -> str:
         'call "%UXBDLL_BUILD_DIR%\\interop\\toolchain.env.bat"',
         "if errorlevel 1 exit /b 1",
         'if not defined UXB_LINK_CMD set "UXB_LINK_CMD=gcc"',
+        'pushd "%UXBDLL_BUILD_DIR%"',
+        'if errorlevel 1 exit /b 1',
         f'"%UXB_LINK_CMD%" -shared @"%UXBDLL_BUILD_DIR%\\program_link_args.rsp" "{def_path}" {flags} -Wl,--out-implib,"{implib}" -o "{output_dll}"',
-        "if errorlevel 1 exit /b 1",
+        'if errorlevel 1 (popd & exit /b 1)',
+        'popd',
     ]
     if cfg.runtime_dependencies:
         lines += [

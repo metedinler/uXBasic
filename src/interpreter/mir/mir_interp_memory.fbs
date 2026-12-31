@@ -167,6 +167,16 @@ Private Function UXBMIRInterpUnionStore(ByRef st As UXBMIRInterpState, ByVal roo
     Return UXBInterpValueVoid()
 End Function
 
+' S-317/S-491 (D30-17): a PTR returned by CALL(DLL) is an opaque handle, not an address; say so when a
+' memory operation is handed one, instead of a bare "memory store failed".
+Private Function UXBMIRInterpFfiHandleHint(ByRef st As UXBMIRInterpState, ByRef operandText As String) As String
+    Dim v As UXBInterpValue = UXBMIRInterpGetOperand(st, operandText)
+    If v.kind = UXB_VAL_PTR AndAlso v.handleId <> 0 AndAlso v.ptrValue = 0 Then
+        Return " (UXB_FFI_HANDLE_NOT_ADDRESS: a PTR returned by CALL(DLL) is a handle; pass it back to the DLL, do not PEEK/POKE it)"
+    End If
+    Return ""
+End Function
+
 Function UXBMIRInterpExecMemory(ByRef ins As UXBMIRInstructionRecord, ByRef ctx As UXBInterpContext, ByRef st As UXBMIRInterpState) As UXBInterpValue
     Dim op As String = UXBMIRStep4CanonicalOpcode(ins.opcode)
     If op = "MIR_VIRTUAL_INIT" Then
@@ -309,7 +319,7 @@ Function UXBMIRInterpExecMemory(ByRef ins As UXBMIRInstructionRecord, ByRef ctx 
         Dim okLoad As Integer
         Dim vLoad As LongInt
         vLoad = UXBRuntimeMemoryLoadWidth(ins.operands(0), UXBMIRInterpMemoryU64(st, ins.operands(1)), CInt(UXBMIRInterpMemoryU64(st, ins.operands(2))), okLoad)
-        If okLoad = 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_RUNTIME_SERVICE, "memory load failed" & UXBMemRefReason())
+        If okLoad = 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_RUNTIME_SERVICE, "memory load failed" & UXBMemRefReason() & UXBMIRInterpFfiHandleHint(st, ins.operands(1)))
         If CInt(UXBMIRInterpMemoryU64(st, ins.operands(2))) = 8 Then
             ' PEEKQ/MIR_MEMORY_LOAD width 8 has the U64 surface contract. The
             ' runtime helper preserves raw bits in LongInt, so re-tag them as
@@ -321,7 +331,7 @@ Function UXBMIRInterpExecMemory(ByRef ins As UXBMIRInstructionRecord, ByRef ctx 
     If op = "MIR_MEMORY_STORE" Or op = "MIR_MEM_STORE" Or op = "MIR_POKE" Then
         If ins.operandCount <> 4 Then Return UXBInterpValueError(UXB_INTERP_ERR_MIR_OPCODE, "MIR_MEMORY_STORE requires mode,address,value,width")
         If UXBRuntimeMemoryStoreWidth(ins.operands(0), UXBMIRInterpMemoryU64(st, ins.operands(1)), UXBMIRInterpGetOperand(st, ins.operands(2)).intValue, CInt(UXBMIRInterpMemoryU64(st, ins.operands(3)))) = 0 Then
-            Return UXBInterpValueError(UXB_INTERP_ERR_RUNTIME_SERVICE, "memory store failed" & UXBMemRefReason())
+            Return UXBInterpValueError(UXB_INTERP_ERR_RUNTIME_SERVICE, "memory store failed" & UXBMemRefReason() & UXBMIRInterpFfiHandleHint(st, ins.operands(1)))
         End If
         Return UXBInterpValueVoid()
     End If

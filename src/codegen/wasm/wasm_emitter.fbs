@@ -448,10 +448,9 @@ End Function
 ' S-828: TASK_* reach the emitter both as CALL and as HOST_IMPORT; one emitter for both.
 Private Function UXBWasmEmitTaskCall(ByRef module As MIRModule, ByRef ins As MIRIRInstruction, ByVal target As String, ByRef errText As String) As String
     Dim outText As String = ""
-    ' S-828 (2026-12-18): task model, with the MIR interpreter's semantics (mir_interp_task.fbs):
-    ' SPAWN calls the THREAD lane at once inside WASM, then records the result -- or the uncaught
-    ' THROW left in __mir_exc_active/__mir_exc_value, which stays in the task and is cleared for the
-    ' caller -- in the host task table (host_number16 180..188, wasm_runtime_bridge.fbs).
+    ' S-828 (2026-12-31): numeric WASM SPAWN is handed to the Node worker bridge (host 189).
+    ' Text and exact-i64 arguments retain the synchronous fallback until their handle/BigInt ABI
+    ' is transferred explicitly; they must not be silently converted through f64.
     Dim wasmTaskId As Integer = -1
     Select Case target
     Case "TASK_RESULT": wasmTaskId = 181
@@ -471,8 +470,36 @@ Private Function UXBWasmEmitTaskCall(ByRef module As MIRModule, ByRef ins As MIR
         If Right(spLane, 1) = Chr(34) Then spLane = Left(spLane, Len(spLane) - 1)
         Dim spFn As Integer = UXBWasmFindFunctionIndex(module, spLane)
         If spFn < 0 Then errText = "WASM SPAWN target routine not found: " & spLane: Return ""
-        outText &= "      i32.const 180" & Chr(10)
+        Dim spUseWorker As Integer = 1
         Dim spArg As Integer
+        For spArg = 5 To ins.operandCount - 1
+            Dim spArgType As String = UXBWasmValueType(ins.operands(spArg))
+            If UXBWasmIsText(spArgType) <> 0 Or UXBWasmCarrier(spArgType) = "i64" Then spUseWorker = 0
+        Next spArg
+        If spUseWorker <> 0 And ins.operandCount - 5 <= 12 Then
+            ' host_number16 has 15 payload lanes. x[0..3] are lane/name/result-type/count;
+            ' x[4..15] carry up to twelve numeric arguments without an f64 round-trip in WASM.
+            outText &= "      i32.const 189" & Chr(10)
+            outText &= UXBWasmTypedValue(ins.operands(1), "F64")
+            outText &= UXBWasmTypedValue(ins.operands(3), "F64")
+            outText &= UXBWasmTypedValue(ins.operands(4), "F64")
+            outText &= "      f64.const " & LTrim(Str(ins.operandCount - 5)) & Chr(10)
+            For spArg = 5 To ins.operandCount - 1
+                outText &= UXBWasmTypedValue(ins.operands(spArg), "F64")
+            Next spArg
+            Dim spPad As Integer
+            For spPad = ins.operandCount - 5 To 11
+                outText &= "      f64.const 0" & Chr(10)
+            Next spPad
+            outText &= "      call $uxb_host_number16" & Chr(10)
+            If Trim(ins.result) <> "" Then
+                outText &= UXBWasmConvert("F64", UXBWasmValueType(ins.result)) & UXBWasmEmitVarSet(ins.result)
+            Else
+                outText &= "      drop" & Chr(10)
+            End If
+            Return outText
+        End If
+        outText &= "      i32.const 180" & Chr(10)
         For spArg = 5 To ins.operandCount - 1
             outText &= UXBWasmEmitValue(ins.operands(spArg))
         Next spArg
@@ -1777,6 +1804,8 @@ Public Function UXBWasmEmitWatFromMIR(ByRef module As MIRModule, ByRef watPath A
                 outText &= "  (global $__G_" & exceptionName & " (mut i32) (i32.const 0))" & Chr(10)
             End If
         Next exceptionIndex
+        outText &= "  (export " & Chr(34) & "__uxb_exc_active" & Chr(34) & " (global $__G___MIR_EXC_ACTIVE))" & Chr(10)
+        outText &= "  (export " & Chr(34) & "__uxb_exc_value" & Chr(34) & " (global $__G___MIR_EXC_VALUE))" & Chr(10)
     End If
 
     ' variable cell. Each root gets an immutable pointer into the reserved

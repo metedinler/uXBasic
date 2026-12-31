@@ -1,0 +1,174 @@
+#ifndef UXB_PARSER_DECLARE_LIB_FBS
+#define UXB_PARSER_DECLARE_LIB_FBS
+' S-355 (2026-12-31): `DECLARE FUNCTION f LIB "x.dll" ALIAS "g" (BYVAL a AS I32) AS I32` makes `f(...)` callable.
+' Every call to a LIB-declared routine is rewritten, right after parsing, into the canonical
+' CALL(DLL, "x.dll", "g", <return>, <convention>, "<arg types>", args...) node, so the MIR interpreter,
+' MIR-x64 and the web rejection all run the one FFI path that is already tested (ABI10).
+'   DECLARE node: value = name, typeName = "LIB=<dll>", symbolName = alias, op = CDECL/STDCALL,
+'   children = PARAM_DECL (op BYVAL/BYREF, child TYPE_REF) ... and RETURN_TYPE for a FUNCTION.
+
+Private Function ParserDeclareLibFfiType(ByRef typeRaw As String, ByRef ffiOut As String, ByRef errText As String) As Integer
+    Dim t As String = UCase(Trim(typeRaw))
+    ffiOut = ""
+    Select Case t
+    Case "I32", "U32", "I64", "U64", "F64", "PTR", "STRPTR"
+        ffiOut = t
+    Case "STRING"
+        ffiOut = "STRPTR"
+    Case "I8", "I16", "BOOLEAN"
+        ffiOut = "I32"
+    Case "U8", "U16"
+        ffiOut = "U32"
+    Case Else
+        If t = "" Then
+            errText = "type missing"
+        Else
+            errText = "type " & t & " has no C ABI mapping (use I32/U32/I64/U64/F64/PTR/STRING)"
+        End If
+        Return 0
+    End Select
+    Return 1
+End Function
+
+Private Function ParserDeclareLibChildType(ByRef ps As ParseState, ByVal nodeIdx As Integer) As String
+    Dim ch As Integer = ps.ast.nodes(nodeIdx).firstChild
+    Do While ch <> AST_NULL
+        If UCase(ps.ast.nodes(ch).kind) = "TYPE_REF" Then Return ps.ast.nodes(ch).value
+        ch = ps.ast.nodes(ch).nextSibling
+    Loop
+    Return ps.ast.nodes(nodeIdx).value
+End Function
+
+Private Function ParserDeclareLibNewChild(ByRef ps As ParseState, ByVal anchor As Integer, ByRef kindName As String, ByRef valueText As String) As Integer
+    Dim n As Integer = ASTNewNode(ps.ast, kindName, valueText, "", ps.ast.nodes(anchor).lineNo, ps.ast.nodes(anchor).colNo, ps.ast.nodes(anchor).sourceFile)
+    ps.ast.nodes(n).parent = anchor
+    Return n
+End Function
+
+Function ParserLowerDeclareLibCalls(ByRef ps As ParseState) As Integer
+    Dim declCount As Integer = 0
+    Dim declName() As String
+    Dim declLib() As String
+    Dim declAlias() As String
+    Dim declReturn() As String
+    Dim declConv() As String
+    Dim declTypes() As String
+    Dim declArgc() As Integer
+
+    Dim i As Integer
+    Dim nodeTotal As Integer = ps.ast.count
+    For i = 0 To nodeTotal - 1
+        Dim k As String = UCase(ps.ast.nodes(i).kind)
+        If k <> "DECLARE_FUNCTION_STMT" AndAlso k <> "DECLARE_SUB_STMT" Then Continue For
+        Dim meta As String = ps.ast.nodes(i).typeName
+        Dim libPos As Integer = InStr(UCase(meta), "LIB=")
+        If libPos = 0 Then Continue For
+        Dim libText As String = Mid(meta, libPos + 4)
+        Dim semiPos As Integer = InStr(libText, ";")
+        If semiPos > 0 Then libText = Left(libText, semiPos - 1)
+        If Len(libText) >= 2 AndAlso Left(libText, 1) = Chr(34) AndAlso Right(libText, 1) = Chr(34) Then libText = Mid(libText, 2, Len(libText) - 2)
+
+        Dim routineName As String = Trim(ps.ast.nodes(i).value)
+        Dim aliasText As String = Trim(ps.ast.nodes(i).symbolName)
+        If Len(aliasText) >= 2 AndAlso Left(aliasText, 1) = Chr(34) AndAlso Right(aliasText, 1) = Chr(34) Then aliasText = Mid(aliasText, 2, Len(aliasText) - 2)
+        If aliasText = "" Then aliasText = routineName
+
+        Dim typeList As String = ""
+        Dim argc As Integer = 0
+        Dim returnFfi As String = ""
+        Dim ch As Integer = ps.ast.nodes(i).firstChild
+        Do While ch <> AST_NULL
+            Dim chKind As String = UCase(ps.ast.nodes(ch).kind)
+            Dim typeErr As String = ""
+            Dim ffiType As String = ""
+            If chKind = "PARAM_DECL" Then
+                If UCase(Trim(ps.ast.nodes(ch).op)) = "BYREF" Then
+                    ps.lastError = "UXB_DECLARE_LIB_TYPE: " & routineName & ": BYREF parameter '" & ps.ast.nodes(ch).value & "' is not passed to a DLL; declare it BYVAL ... AS PTR and pass VARPTR(x)"
+                    Return 0
+                End If
+                If ParserDeclareLibFfiType(ParserDeclareLibChildType(ps, ch), ffiType, typeErr) = 0 Then
+                    ps.lastError = "UXB_DECLARE_LIB_TYPE: " & routineName & ": parameter '" & ps.ast.nodes(ch).value & "': " & typeErr
+                    Return 0
+                End If
+                If typeList <> "" Then typeList &= ","
+                typeList &= ffiType
+                argc += 1
+            ElseIf chKind = "RETURN_TYPE" Then
+                If ParserDeclareLibFfiType(ParserDeclareLibChildType(ps, ch), returnFfi, typeErr) = 0 Then
+                    ps.lastError = "UXB_DECLARE_LIB_TYPE: " & routineName & ": return " & typeErr
+                    Return 0
+                End If
+            End If
+            ch = ps.ast.nodes(ch).nextSibling
+        Loop
+        If k = "DECLARE_FUNCTION_STMT" AndAlso returnFfi = "" Then
+            ps.lastError = "UXB_DECLARE_LIB_TYPE: " & routineName & ": FUNCTION needs a return type (AS ...)"
+            Return 0
+        End If
+
+        Dim convText As String = UCase(Trim(ps.ast.nodes(i).op))
+        If convText <> "STDCALL" Then convText = "CDECL"
+
+        ReDim Preserve declName(declCount)
+        ReDim Preserve declLib(declCount)
+        ReDim Preserve declAlias(declCount)
+        ReDim Preserve declReturn(declCount)
+        ReDim Preserve declConv(declCount)
+        ReDim Preserve declTypes(declCount)
+        ReDim Preserve declArgc(declCount)
+        declName(declCount) = UCase(routineName)
+        declLib(declCount) = libText
+        declAlias(declCount) = aliasText
+        declReturn(declCount) = returnFfi
+        declConv(declCount) = convText
+        declTypes(declCount) = typeList
+        declArgc(declCount) = argc
+        declCount += 1
+    Next i
+    If declCount = 0 Then Return 1
+
+    For i = 0 To nodeTotal - 1
+        If UCase(ps.ast.nodes(i).kind) <> "CALL_EXPR" Then Continue For
+        Dim callName As String = UCase(Trim(ps.ast.nodes(i).value))
+        Dim d As Integer
+        Dim found As Integer = -1
+        For d = 0 To declCount - 1
+            If declName(d) = callName Then found = d: Exit For
+        Next d
+        If found < 0 Then Continue For
+
+        Dim argCount As Integer = 0
+        Dim a As Integer = ps.ast.nodes(i).firstChild
+        Do While a <> AST_NULL
+            argCount += 1
+            a = ps.ast.nodes(a).nextSibling
+        Loop
+        If argCount <> declArgc(found) Then
+            ps.lastError = "UXB_DECLARE_LIB_ARGC: " & ps.ast.nodes(i).value & " expects " & LTrim(Str(declArgc(found))) & " argument(s), got " & LTrim(Str(argCount)) & " [" & LTrim(Str(ps.ast.nodes(i).lineNo)) & ":" & LTrim(Str(ps.ast.nodes(i).colNo)) & "]"
+            Return 0
+        End If
+
+        ' Prefix: DLL marker, library, symbol, [return type], convention, [type list] -- then the original args.
+        Dim prefix(0 To 5) As Integer
+        Dim pc As Integer = 0
+        prefix(pc) = ParserDeclareLibNewChild(ps, i, "IDENT", "dll"): pc += 1
+        prefix(pc) = ParserDeclareLibNewChild(ps, i, "STRING", declLib(found)): pc += 1
+        prefix(pc) = ParserDeclareLibNewChild(ps, i, "STRING", declAlias(found)): pc += 1
+        ' A SUB returns VOID explicitly; every engine reads the third slot as the return type.
+        Dim returnText As String = declReturn(found)
+        If returnText = "" Then returnText = "VOID"
+        prefix(pc) = ParserDeclareLibNewChild(ps, i, "KEYWORD_REF", returnText): pc += 1
+        prefix(pc) = ParserDeclareLibNewChild(ps, i, "KEYWORD_REF", declConv(found)): pc += 1
+        If declTypes(found) <> "" Then prefix(pc) = ParserDeclareLibNewChild(ps, i, "STRING", declTypes(found)): pc += 1
+        Dim p As Integer
+        For p = 0 To pc - 2
+            ps.ast.nodes(prefix(p)).nextSibling = prefix(p + 1)
+        Next p
+        ps.ast.nodes(prefix(pc - 1)).nextSibling = ps.ast.nodes(i).firstChild
+        ps.ast.nodes(i).firstChild = prefix(0)
+        ps.ast.nodes(i).value = "CALL"
+    Next i
+    Return 1
+End Function
+
+#endif

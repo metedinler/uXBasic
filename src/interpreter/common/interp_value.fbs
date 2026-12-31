@@ -3,6 +3,7 @@
 
 #include once "interp_error_codes.fbs"
 #include once "../../common/float_text.fbs"
+#include once "../../common/number_literal.fbs"
 #include once "../../semantic/library_type_contract.fbs"
 #include once "library_payload.fbs"
 #include once "../../common/float_integer_conversion.fbs"
@@ -257,6 +258,7 @@ End Function
 
 ' S-789: defined in interp_extnum_runtime.fbs (big-number runtime); handled = 0 when the value is left as it is.
 Declare Function UXBInterpExtNumApplyDeclared(ByRef v As UXBInterpValue, ByRef declaredType As String, ByRef handled As Integer) As UXBInterpValue
+Declare Function UXBInterpExtNumCreate(ByVal rawKind As String, ByVal valueText As String, ByVal precisionValue As Integer, ByRef errText As String) As UXBInterpValue
 
 Function UXBInterpApplyDeclaredType(ByVal sourceValue As UXBInterpValue, ByVal declaredTypeRaw As String) As UXBInterpValue
     Dim v As UXBInterpValue = sourceValue
@@ -268,6 +270,21 @@ Function UXBInterpApplyDeclaredType(ByVal sourceValue As UXBInterpValue, ByVal d
     If Left(declaredTypeRawUpper, 7) = "PTR TO " Then declaredType = declaredTypeRawUpper
     If declaredType = "" Then Return v
     If Left(declaredType, 5) = "TYPE_" Then declaredType = Mid(declaredType, 6)
+
+    ' S-878: an external number (BIGI/BIGF/BIGD/BALL, F80/F128) stored into a machine number type converts
+    ' from its canonical text; its floatValue/intValue fields are not maintained and read as 0.
+    If v.kind = UXB_VAL_BIGF Or v.kind = UXB_VAL_BIGD Or v.kind = UXB_VAL_BALL Or v.kind = UXB_VAL_BIGINT Then
+        Select Case declaredType
+        Case "F32", "SINGLE", "F64", "DOUBLE"
+            v = UXBInterpValueFloat(Val(Trim(v.stringValue)))
+        Case "BOOLEAN", "BYTE", "I8", "U8", "I16", "U16", "I32", "U32", "I64", "U64", "INTEGER", "LONG", "ULONG", "SHORT", "USHORT", "UBYTE"
+            If v.kind = UXB_VAL_BIGINT Then
+                v = UXBInterpValueInt(ValLng(Trim(v.stringValue)))
+            Else
+                v = UXBInterpValueFloat(Val(Trim(v.stringValue)))
+            End If
+        End Select
+    End If
 
     If UXBLibraryTypeRegistryFind(declaredType) >= 0 And UXBInterpU(v.typeName) = declaredType Then Return v
 
@@ -731,6 +748,11 @@ Function UXBInterpValueFromLiteral(ByVal textValue As String, ByVal preferredTyp
     If t = "STRING" Or t = "TYPE_STRING" Then Return UXBInterpValueString(s)
     If t = "RATIONAL" Then Return UXBInterpValueRational(ValLng(s), 1)
     If t = "BIGF" Or t = "BIGD" Or t = "BALL" Or t = "BIGFLOAT" Then Return UXBInterpValueExternal(t, 0, s)
+    ' S-878: an F80/F128 literal is built from its text at the target width (no F64 step).
+    If t = "F80" Or t = "F128" Then
+        Dim wideErr As String
+        Return UXBInterpExtNumCreate(t, s, 0, wideErr)
+    End If
     If t = "VARIANT" Then Return UXBInterpValueExternal("VARIANT", 0, s)
     If t = "ANY" Then Return UXBInterpValueExternal("ANY", 0, s)
     If UCase(s) = "TRUE" Then Return UXBInterpValueBool(1)

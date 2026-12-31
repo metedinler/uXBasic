@@ -153,6 +153,14 @@ UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_str_store(const char** slot, const char
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_str_release(const char** slot);
 UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_str_temp(const char* value);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_strlen(const char* value);
+/* S-316: CALL(DLL) "STRPTR" on a STRING variable. reset starts a call, strbuf hands the callee a
+   writable copy (a literal or shared slot is never written), strback reads it back up to the first NUL. */
+UXB_RT_API void UXB_RT_CDECL __uxb_rt_ffi_strbuf_reset(void);
+/* S-317/S-491: a NATIVE PEEK/POKE address that is not a uXBasic buffer must name committed, accessible
+   process memory; 1 = ok, 0 = refuse (a CALL(DLL) PTR handle or a stray number used to crash the program). */
+UXB_RT_API int UXB_RT_CDECL __uxb_rt_native_range_ok(uint64_t address, uint64_t length);
+UXB_RT_API char* UXB_RT_CDECL __uxb_rt_ffi_strbuf(const char* value);
+UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_ffi_strback(const char* buffer);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_grapheme_count(const char* value);
 UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_text_shift(const char* value, int64_t amount, int64_t kind);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_val_i64(const char* value);

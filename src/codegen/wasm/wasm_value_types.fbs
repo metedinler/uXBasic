@@ -18,6 +18,7 @@ Dim Shared gWasmVtAssign() As Integer
 Dim Shared gWasmVtDeclared() As Integer
 Dim Shared gWasmVtConstKind() As Integer
 Dim Shared gWasmVtConstBits() As ULongInt
+Dim Shared gWasmVtComparison() As Integer
 Dim Shared gWasmVtMask As Integer = -1
 Dim Shared gUxbWasmNeedShift As Integer   ' R2 v5 §7: module uses the direction/width aware shift helpers
 Dim Shared gUxbWasmNeedIpow64 As Integer   ' module uses the exact 64-bit integer power helper
@@ -100,6 +101,14 @@ End Function
 Public Function UXBWasmSourceType(ByVal t As String) As String
     t = UCase(Trim(t))
     If Left(t, 5) = "TYPE_" Then t = Mid(t, 6)
+    ' S-879: BIGF(n) / BIGD(n) / BALL(n) are their kind here (the host runtime owns the precision); the
+    ' unknown spelling used to fall through to an i32 lane and every value printed 0.
+    Dim precisionPos As Integer = InStr(t, "(")
+    If precisionPos > 1 Then
+        Select Case Trim(Left(t, precisionPos - 1))
+        Case "BIGF", "BIGFLOAT", "BIGD", "BIGDECIMAL", "BALL": t = Trim(Left(t, precisionPos - 1))
+        End Select
+    End If
     Select Case t
     Case "SINGLE": Return "F32"
     Case "DOUBLE": Return "F64"
@@ -121,11 +130,26 @@ Public Function UXBWasmSourceType(ByVal t As String) As String
     Return t
 End Function
 
+Private Function UXBWasmStoredType(ByVal rawType As String) As String
+    Dim t As String = UCase(Trim(rawType))
+    If Left(t, 5) = "TYPE_" Then t = Mid(t, 6)
+    Dim precisionPos As Integer = InStr(t, "(")
+    If precisionPos > 1 Then
+        Dim baseType As String = Trim(Left(t, precisionPos - 1))
+        Select Case baseType
+        Case "BIGFLOAT": Return "BIGF" & Mid(t, precisionPos)
+        Case "BIGDECIMAL": Return "BIGD" & Mid(t, precisionPos)
+        Case "BIGF", "BIGD", "BALL": Return baseType & Mid(t, precisionPos)
+        End Select
+    End If
+    Return UXBWasmSourceType(t)
+End Function
+
 Public Function UXBWasmCarrier(ByVal t As String) As String
     t = UXBWasmSourceType(t)
     If t = "F32" Then Return "f32"
     ' S-854: external precision values are managed decimal-text handles, not f64 lanes.
-    If t = "BIGF" Or t = "BIGD" Or t = "BALL" Then Return "i32"
+    If t = "BIGF" Or t = "BIGD" Or t = "BALL" Or t = "F80" Or t = "F128" Then Return "i32"
     If t = "F64" Or t = "F80" Or t = "F128" Or t = "EXTENDED" Then Return "f64"
     If t = "I64" Or t = "U64" Then Return "i64"
     Return "i32"
@@ -133,7 +157,9 @@ End Function
 
 Public Function UXBWasmIsExternalBig(ByVal t As String) As Integer
     t = UXBWasmSourceType(t)
-    Return IIf(t = "BIGF" Or t = "BIGD" Or t = "BALL", 1, 0)
+    ' S-878: WASM uses the same managed text-handle service for F80/F128 as
+    ' the JS helper. They must never silently enter the f64 lane.
+    Return IIf(t = "BIGF" Or t = "BIGD" Or t = "BALL" Or t = "F80" Or t = "F128", 1, 0)
 End Function
 
 Public Function UXBWasmIsIntegral(ByVal t As String) As Integer
@@ -152,7 +178,7 @@ Private Sub UXBWasmRememberType(ByRef rawName As String, ByRef rawType As String
     If Trim(rawName) = "" Then Exit Sub
     Dim slot As Integer = UXBWasmVtSlot(UXBWasmSafeName(rawName), 1)
     If declared <> 0 Then gWasmVtDeclared(slot) = 1
-    If gWasmVtTypes(slot) = "" And Trim(rawType) <> "" Then gWasmVtTypes(slot) = UXBWasmSourceType(rawType)
+    If gWasmVtTypes(slot) = "" And Trim(rawType) <> "" Then gWasmVtTypes(slot) = UXBWasmStoredType(rawType)
 End Sub
 
 Private Sub UXBWasmCountAssignment(ByRef rawName As String)
@@ -184,6 +210,7 @@ Public Sub UXBWasmPrepareValueTypes(ByRef m As MIRModule, ByRef fn As MIRFunctio
     ReDim gWasmVtDeclared(0 To cap - 1)
     ReDim gWasmVtConstKind(0 To cap - 1)
     ReDim gWasmVtConstBits(0 To cap - 1)
+    ReDim gWasmVtComparison(0 To cap - 1)
     gWasmVtMask = cap - 1
     For i = 0 To fn.paramVarCount - 1
         UXBWasmRememberType fn.paramVars(i), fn.paramVarTypes(i), 1
@@ -202,11 +229,27 @@ Public Sub UXBWasmPrepareValueTypes(ByRef m As MIRModule, ByRef fn As MIRFunctio
     For b = 0 To fn.blockCount - 1
         For j = 0 To fn.blocks(b).instructionCount - 1
             With fn.blocks(b).instructions(j)
-                UXBWasmRememberType .result, .resultType, 0
-                If .operandCount >= 2 AndAlso Trim(.result) <> "" Then
+                Dim rememberedType As String = .resultType
+                Select Case UXBWasmCanonicalOpcode(.opcode)
+                Case "EQ", "NE", "LT", "LE", "GT", "GE", "ULT", "ULE", "UGT", "UGE"
+                    rememberedType = "I32"
+                    Dim comparisonResultSlot As Integer = UXBWasmVtSlot(UXBWasmSafeName(.result), 1)
+                    If comparisonResultSlot >= 0 Then
+                        gWasmVtComparison(comparisonResultSlot) = 1
+                        gWasmVtTypes(comparisonResultSlot) = "I32"
+                    End If
+                End Select
+                UXBWasmRememberType .result, rememberedType, 0
+                Dim propagateExternalType As Integer = 1
+                Select Case UXBWasmCanonicalOpcode(.opcode)
+                Case "EQ", "NE", "LT", "LE", "GT", "GE", "ULT", "ULE", "UGT", "UGE"
+                    propagateExternalType = 0
+                End Select
+                If propagateExternalType <> 0 AndAlso .operandCount >= 2 AndAlso Trim(.result) <> "" Then
                     Dim extOperandType As String = ""
                     If UXBWasmIsExternalBig(UXBWasmValueType(.operands(0))) <> 0 Then extOperandType = UXBWasmValueType(.operands(0))
                     If extOperandType = "" And UXBWasmIsExternalBig(UXBWasmValueType(.operands(1))) <> 0 Then extOperandType = UXBWasmValueType(.operands(1))
+                    If UXBWasmSourceType(UXBWasmValueType(.operands(0))) = "F128" Or UXBWasmSourceType(UXBWasmValueType(.operands(1))) = "F128" Then extOperandType = "F128"
                     If extOperandType <> "" Then
                         Dim extResultSlot As Integer = UXBWasmVtSlot(UXBWasmSafeName(.result), 1)
                         If extResultSlot >= 0 Then gWasmVtTypes(extResultSlot) = extOperandType
@@ -279,6 +322,7 @@ Public Function UXBWasmValueType(ByVal rawValue As String) As String
     If litKind = 3 Then Return "U64"
     Dim slot As Integer = UXBWasmVtSlot(UXBWasmSafeName(t), 0)
     If slot >= 0 Then
+        If gWasmVtComparison(slot) <> 0 Then Return "I32"
         If gWasmVtTypes(slot) <> "" Then Return gWasmVtTypes(slot)
     End If
     Return "I32"
@@ -385,12 +429,20 @@ End Function
 Public Function UXBWasmBigService(ByVal opIndex As Integer, ByRef operandCode As String, ByRef externalKind As String) As String
     Dim s As String = "      i32.const 195" & Chr(10) & "      i32.const " & LTrim(Str(opIndex)) & Chr(10) & operandCode
     Dim kindCode As Integer = 0
-    Select Case UCase(Trim(externalKind))
+    Dim kindText As String = UCase(Trim(externalKind))
+    Dim precisionValue As Integer = 0
+    Dim precisionPos As Integer = InStr(kindText, "(")
+    If precisionPos > 1 Then precisionValue = ValInt(Mid(kindText, precisionPos + 1)) : kindText = Trim(Left(kindText, precisionPos - 1))
+    Select Case kindText
     Case "BIGF": kindCode = 3
     Case "BIGD": kindCode = 4
     Case "BALL": kindCode = 5
+    Case "F80": kindCode = 6
+    Case "F128": kindCode = 7
     End Select
-    s &= "      i32.const 0" & Chr(10) & "      i32.const " & LTrim(Str(kindCode * 10)) & Chr(10) & "      call $uxb_host_call4" & Chr(10)
+    Dim modeValue As Integer = kindCode * 10
+    If kindCode >= 3 And kindCode <= 5 And precisionValue > 0 Then modeValue = kindCode * 10000 + precisionValue * 10
+    s &= "      i32.const 0" & Chr(10) & "      i32.const " & LTrim(Str(modeValue)) & Chr(10) & "      call $uxb_host_call4" & Chr(10)
     Return s
 End Function
 
@@ -422,6 +474,14 @@ Public Function UXBWasmTypedValue(ByVal rawValue As String, ByVal targetType As 
     End If
     If UXBWasmIsExternalBig(targetType) <> 0 AndAlso UXBWasmIsExternalBig(bigSourceType) = 0 AndAlso UXBWasmIsText(bigSourceType) <> 0 Then
         Return UXBWasmBigService(0, UXBWasmEmitValue(rawValue), targetType)
+    End If
+    If UXBWasmIsExternalBig(bigSourceType) <> 0 AndAlso UXBWasmIsExternalBig(targetType) = 0 Then
+        ' S-878: unwrap the managed F80/F128 handle through the WASM host
+        ' bridge; converting the handle integer itself would be a silent bug.
+        Dim extText As String = UXBWasmBigService(14, UXBWasmEmitValue(rawValue), bigSourceType)
+        extText &= "      call $ux_f64_from_text" & Chr(10)
+        If UXBWasmCarrier(targetType) = "f32" Then extText &= "      f32.demote_f64" & Chr(10)
+        Return extText
     End If
     If UXBWasmIsBigInteger(targetType) <> 0 AndAlso UXBWasmIsBigInteger(bigSourceType) = 0 AndAlso UXBWasmIsText(bigSourceType) = 0 Then
         ' A number becomes BIGINT text: the 64-bit lane exactly through the host BigInt text, narrower lanes through op 16.

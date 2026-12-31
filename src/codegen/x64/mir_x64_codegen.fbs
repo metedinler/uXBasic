@@ -223,12 +223,66 @@ Private Function MIRX64EmitFfiStubCallInstruction(ByRef ins As MIRIRInstruction,
     MIRX64EmitExtern cg, "extern __uxb_ffi_stub_" & stubId
     Dim argCount As Integer
     argCount = ins.operandCount - ins.ffiArgStart
+    ' S-273: the stub reads each slot as the declared C type. An integer value bound to an "F64"/"F32"
+    ' slot is converted here (the interpreter converts too); its raw bits used to reach sqrt() as 4.4e-162.
+    Dim ffiTypeList As String = ""
+    If ins.ffiArgStart >= 2 Then
+        If MIRX64ResolveConstInFunction(cg, cg.currentFunctionIndex, ins.operands(ins.ffiArgStart - 1), ffiTypeList) = 0 Then ffiTypeList = ""
+    End If
+    ffiTypeList = UCase(ffiTypeList)
+    ' S-316: STRPTR arguments that name a STRING variable get a writable per-call copy; after the call the
+    ' variable takes back what the callee wrote (up to the first NUL). Literals are never handed out writable.
+    Dim strBackCount As Integer = 0
+    Dim strBackVar(0 To 15) As String
+    Dim strBackSym(0 To 15) As String
+    If InStr(ffiTypeList, "STRPTR") > 0 Then
+        MIRX64EmitExtern cg, "extern __uxb_rt_ffi_strbuf_reset"
+        MIRX64EmitExtern cg, "extern __uxb_rt_ffi_strbuf"
+        MIRX64EmitExtern cg, "extern __uxb_rt_ffi_strback"
+        MIRX64Emit cg, "    sub rsp, 32"
+        MIRX64Emit cg, "    call __uxb_rt_ffi_strbuf_reset"
+        MIRX64Emit cg, "    add rsp, 32"
+    End If
     Dim i As Integer
     For i = 0 To argCount - 1
         Dim argSymbol As String
         argSymbol = "__uxb_ffi_arg_" & stubId & "_" & MIRX64ToStr(i + 1)
         MIRX64EmitExtern cg, "extern " & argSymbol
-        If MIRX64LoadOperandToReg(cg, ins.operands(ins.ffiArgStart + i), "rax", errText) = 0 Then Return 0
+        Dim argOperand As String = ins.operands(ins.ffiArgStart + i)
+        Dim argDeclType As String = ""
+        If ffiTypeList <> "" Then
+            Dim restList As String = ffiTypeList
+            Dim ti As Integer
+            For ti = 0 To i
+                Dim commaPos As Integer = InStr(restList, ",")
+                If commaPos > 0 Then
+                    argDeclType = Trim(Left(restList, commaPos - 1))
+                    restList = Mid(restList, commaPos + 1)
+                Else
+                    argDeclType = Trim(restList)
+                    restList = ""
+                End If
+            Next ti
+        End If
+        If MIRX64LoadOperandToReg(cg, argOperand, "rax", errText) = 0 Then Return 0
+        If argDeclType = "STRPTR" AndAlso MIRX64IsQuotedStringLiteral(argOperand) = 0 AndAlso UCase(Left(Trim(argOperand), 3)) <> "__T" AndAlso MIRX64OperandIsString(cg, argOperand) <> 0 AndAlso strBackCount <= 15 Then
+            MIRX64Emit cg, "    mov rcx, rax"
+            MIRX64Emit cg, "    sub rsp, 32"
+            MIRX64Emit cg, "    call __uxb_rt_ffi_strbuf"
+            MIRX64Emit cg, "    add rsp, 32"
+            strBackVar(strBackCount) = Trim(argOperand)
+            strBackSym(strBackCount) = argSymbol
+            strBackCount += 1
+        End If
+        If (argDeclType = "F64" Or argDeclType = "F32") AndAlso MIRX64OperandIsFloat(cg, argOperand) = 0 Then
+            If argDeclType = "F64" Then
+                MIRX64Emit cg, "    cvtsi2sd xmm0, rax"
+                MIRX64Emit cg, "    movq rax, xmm0"
+            Else
+                MIRX64Emit cg, "    cvtsi2ss xmm0, rax"
+                MIRX64Emit cg, "    movd eax, xmm0"
+            End If
+        End If
         MIRX64Emit cg, "    mov qword [rel " & argSymbol & "], rax"
     Next i
     MIRX64Emit cg, "    sub rsp, 32"
@@ -237,10 +291,19 @@ Private Function MIRX64EmitFfiStubCallInstruction(ByRef ins As MIRIRInstruction,
     If Trim(ins.result) <> "" Then
         If MIRX64TypeIsFloat(ins.resultType) <> 0 Then
             If UCase(Trim(ins.resultType)) = "F32" Then MIRX64Emit cg, "    cvtss2sd xmm0, xmm0"
-            Return MIRX64StoreXmmToVar(cg, "xmm0", ins.result, errText)
+            If MIRX64StoreXmmToVar(cg, "xmm0", ins.result, errText) = 0 Then Return 0
+        ElseIf MIRX64StoreRegToVar(cg, "rax", ins.result, errText) = 0 Then
+            Return 0
         End If
-        Return MIRX64StoreRegToVar(cg, "rax", ins.result, errText)
     End If
+    Dim bi As Integer
+    For bi = 0 To strBackCount - 1
+        MIRX64Emit cg, "    mov rcx, qword [rel " & strBackSym(bi) & "]"
+        MIRX64Emit cg, "    sub rsp, 32"
+        MIRX64Emit cg, "    call __uxb_rt_ffi_strback"
+        MIRX64Emit cg, "    add rsp, 32"
+        If MIRX64StoreRegToVar(cg, "rax", strBackVar(bi), errText) = 0 Then Return 0
+    Next bi
     Return 1
 End Function
 

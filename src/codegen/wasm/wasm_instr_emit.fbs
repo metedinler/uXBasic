@@ -227,7 +227,22 @@ Public Function UXBWasmEmitValue(ByRef valueText As String) As String
     If UXBWasmLooksLikeStringSymbol(t) <> 0 Then Return UXBWasmStringLiteral(t)
     Dim firstValueChar As String = Left(t, 1)
     If (firstValueChar >= "0" And firstValueChar <= "9") Or firstValueChar = "-" Or firstValueChar = "+" Or firstValueChar = "." Then
-        If UXBNumberLiteralIsFloat(t) <> 0 Then Return "      f64.const " & t & Chr(10)
+        If UXBNumberLiteralIsFloat(t) <> 0 Then
+            ' WAT accepts finite decimal literals only inside the f64 range;
+            ' uXBasic accepts the wider IEEE source range.  Preserve the
+            ' source meaning at the WASM f64 carrier boundary instead of
+            ' emitting an invalid token such as `1E4000`.
+            Dim ep As Integer = InStr(t, "E")
+            If ep = 0 Then ep = InStr(t, "e")
+            If ep > 0 Then
+                Dim exponentText As String = Mid(t, ep + 1)
+                Dim exponentValue As Integer = ValInt(exponentText)
+                Dim negativeLiteral As Integer = IIf(Left(t, 1) = "-", 1, 0)
+                If exponentValue > 308 Then Return "      f64.const " & IIf(negativeLiteral <> 0, "-inf", "inf") & Chr(10)
+                If exponentValue < -324 Then Return "      f64.const " & IIf(negativeLiteral <> 0, "-0", "0") & Chr(10)
+            End If
+            Return "      f64.const " & t & Chr(10)
+        End If
     End If
     Return UXBWasmEmitVarGet(t)
 End Function

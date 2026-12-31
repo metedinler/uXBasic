@@ -238,7 +238,7 @@ Private Function UXBWasmTypedInstruction(ByRef m As MIRModule, ByRef ins As MIRI
     Case "LE": bigOpIndex = 10
     Case "GT": bigOpIndex = 11
     Case "GE": bigOpIndex = 12
-    Case "NEG": bigOpIndex = 13
+    Case "NEG", "FNEG": bigOpIndex = 13
     End Select
     If bigOpIndex > 0 AndAlso Trim(ins.result) <> "" AndAlso ins.operandCount >= IIf(bigOpIndex = 13, 1, 2) Then
         Dim bigLeft As Integer = UXBWasmIsBigInteger(UXBWasmValueType(ins.operands(0))) Or UXBWasmIsExternalBig(UXBWasmValueType(ins.operands(0)))
@@ -251,6 +251,10 @@ Private Function UXBWasmTypedInstruction(ByRef m As MIRModule, ByRef ins As MIRI
             End If
             s = "      i32.const 195" & Chr(10) & "      i32.const " & LTrim(Str(bigOpIndex)) & Chr(10)
             Dim extTarget As String = IIf(UXBWasmIsExternalBig(resultType) <> 0, resultType, "BIGINT")
+            ' S-878: mixed F80/F128 arithmetic is promoted to F128 before the
+            ' host call, matching MIR/x64/JS instead of retaining the first
+            ' operand's narrower type.
+            If UXBWasmSourceType(UXBWasmValueType(ins.operands(0))) = "F128" OrElse (bigOpIndex <> 13 AndAlso UXBWasmSourceType(UXBWasmValueType(ins.operands(1))) = "F128") Then extTarget = "F128"
             If UXBWasmIsExternalBig(UXBWasmValueType(ins.operands(0))) <> 0 Or (bigOpIndex <> 13 AndAlso UXBWasmIsExternalBig(UXBWasmValueType(ins.operands(1))) <> 0) Then
                 If UXBWasmIsExternalBig(resultType) = 0 Then
                     extTarget = IIf(UXBWasmIsExternalBig(UXBWasmValueType(ins.operands(0))) <> 0, UXBWasmValueType(ins.operands(0)), UXBWasmValueType(ins.operands(1)))
@@ -263,14 +267,21 @@ Private Function UXBWasmTypedInstruction(ByRef m As MIRModule, ByRef ins As MIRI
             If bigOpIndex = 13 Then s &= "      i32.const 0" & Chr(10) Else s &= UXBWasmTypedValue(ins.operands(1), extTarget)
             Dim bigWantsNumber As Integer = IIf(UXBWasmIsExternalBig(extTarget) <> 0 And bigOpIndex < 7, 2, IIf(bigOpIndex >= 7 And bigOpIndex <= 12, 1, IIf(UXBWasmIsBigInteger(resultType) = 0 And UXBWasmIsExternalBig(resultType) = 0, 1, 0)))
             Dim bigKindCode As Integer = 0
+            Dim bigPrecision As Integer = 0
             If UXBWasmIsExternalBig(extTarget) <> 0 Then
-                Select Case UCase(Trim(extTarget))
+                Dim bigKindText As String = UCase(Trim(extTarget))
+                Dim bigPrecisionPos As Integer = InStr(bigKindText, "(")
+                If bigPrecisionPos > 1 Then bigPrecision = ValInt(Mid(bigKindText, bigPrecisionPos + 1)): bigKindText = Trim(Left(bigKindText, bigPrecisionPos - 1))
+                Select Case bigKindText
                 Case "BIGF": bigKindCode = 3
                 Case "BIGD": bigKindCode = 4
                 Case "BALL": bigKindCode = 5
+                Case "F80": bigKindCode = 6
+                Case "F128": bigKindCode = 7
                 End Select
             End If
             Dim bigMode As Integer = IIf(bigKindCode <> 0, bigKindCode * 10 + bigWantsNumber, bigWantsNumber)
+            If bigKindCode >= 3 And bigKindCode <= 5 And bigPrecision > 0 Then bigMode = bigKindCode * 10000 + bigPrecision * 10 + bigWantsNumber
             s &= "      i32.const " & LTrim(Str(bigMode)) & Chr(10) & "      call $uxb_host_call4" & Chr(10)
             If bigWantsNumber <> 0 Then s &= UXBWasmConvert("I32", resultType)
             Return s & UXBWasmEmitVarSet(ins.result)

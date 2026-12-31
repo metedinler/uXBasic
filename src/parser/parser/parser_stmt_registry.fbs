@@ -594,6 +594,22 @@ Private Function TryParseIdentifierStatement(ByRef ps As ParseState, ByRef tk As
         Return -1
     End If
 
+    ' S-330: `x AND= 3` is not in the R2 operator set; say which compound operator is meant instead of a
+    ' bare "statement parse failed near =".
+    If n1.kind = "KEYWORD" AndAlso LookToken(ps, 2).kind = "OP" AndAlso LookToken(ps, 2).lexeme = "=" Then
+        Dim keywordAssign As String = ""
+        Select Case UCase(n1.lexeme)
+        Case "AND": keywordAssign = "&="
+        Case "OR": keywordAssign = "|="
+        Case "XOR": keywordAssign = "^="
+        Case "MOD": keywordAssign = "%="
+        End Select
+        If keywordAssign <> "" Then
+            ps.lastError = "UXB_KEYWORD_COMPOUND_ASSIGN: '" & UCase(n1.lexeme) & "=' is not an operator; write '" & identTok.lexeme & " " & keywordAssign & " ...'"
+            Return -1
+        End If
+    End If
+
     If n1.kind = "OP" And IsExtendedAssignOp(n1.lexeme) <> 0 Then
         AdvanceTok ps
         AdvanceTok ps

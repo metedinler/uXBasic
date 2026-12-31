@@ -92,8 +92,10 @@ const wasmMemory = () => {
   if (!memory) throw new Error('UXB_WASM_MEMORY_UNBOUND');
   return memory;
 };
+const wasmManagedText = new Map();
 const text = handle => {
   if (handle === 0) return '';
+  if (wasmManagedText.has(handle | 0)) return wasmManagedText.get(handle | 0);
   const memory = wasmMemory();
   const h = handle >>> 0;
   if (h + 16 > memory.buffer.byteLength) throw new Error('UXB_WASM_STRING_DESCRIPTOR_BOUNDS');
@@ -103,6 +105,8 @@ const text = handle => {
   if (ptr + length > memory.buffer.byteLength) throw new Error('UXB_WASM_STRING_DATA_BOUNDS');
   return new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(memory.buffer, ptr, length));
 };
+// S-828: worker-side task failures use the same canonical WASM string decoder.
+globalThis.uxbWasmText = text;
 const internText = value => {
   const bytes = new TextEncoder().encode(String(value));
   if (bytes.length === 0) return 0;
@@ -110,6 +114,7 @@ const internText = value => {
   const memory = wasmMemory(); // allocation can grow memory and detach the old view
   const ptr = new DataView(memory.buffer, handle, 16).getUint32(0, true);
   new Uint8Array(memory.buffer, ptr, bytes.length).set(bytes);
+  wasmManagedText.set(handle | 0, String(value));
   return handle;
 };
 // S-764: SET members arrive with the emitter's value kind in the fourth host_call4
@@ -259,34 +264,105 @@ const wasmExtPow10 = n => { let p = 1n; for (let i = 0; i < n; i++) p *= 10n; re
 const wasmExtText = v => { let c=v.c, neg=c<0n; if(neg)c=-c; let z=c.toString();
   if(v.s>0){if(z.length<=v.s)z='0'.repeat(v.s+1-z.length)+z;z=z.slice(0,-v.s)+'.'+z.slice(-v.s);} else if(v.s<0)z+='0'.repeat(-v.s);
   return (neg&&z!=='0'?'-':'')+z; };
-const wasmExtBinaryRound = (m,e) => { if(m===0n)return {m:0n,e:0}; const neg=m<0n; let q=neg?-m:m,b=q.toString(2).length;
-  if(b>256){const sh=b-256,mask=(1n<<BigInt(sh))-1n,r=q&mask,h=1n<<BigInt(sh-1);q>>=BigInt(sh);if(r>h||(r===h&&(q&1n)!==0n))q++;e+=sh;if(q>=(1n<<256n)){q>>=1n;e++;}}
-  else if(b<256){const sh=256-b;q<<=BigInt(sh);e-=sh;} return {m:neg?-q:q,e}; };
-const wasmExtBinaryFromText = handle => { let s=text(handle).trim(),neg=1n;if(s[0]==='+')s=s.slice(1);else if(s[0]==='-'){neg=-1n;s=s.slice(1);}
-  let e10=0,ep=s.search(/[eE]/);if(ep>=0){e10=Number(s.slice(ep+1));s=s.slice(0,ep);}const dot=s.indexOf('.'),fd=dot<0?0:s.length-dot-1,d=(dot<0?s:s.slice(0,dot)+s.slice(dot+1)).replace(/^0+(?=\d)/,'')||'0';
-  let n=BigInt(d),den=10n**BigInt(Math.max(0,fd-e10));if(fd-e10<0)n*=10n**BigInt(-(fd-e10));if(n===0n)return {m:0n,e:0};let e=n.toString(2).length-den.toString(2).length;const below=e>=0?n<(den<<BigInt(e)):(n<<BigInt(-e))<den;if(below)e--;const sh=255-e;let sn=n,sd=den;if(sh>=0)sn<<=BigInt(sh);else sd<<=BigInt(-sh);let m=sn/sd,r=sn%sd,h=sd/2n;if(r>h||(r===h&&(m&1n)!==0n))m++;if(m>=(1n<<256n)){m>>=1n;e++;}return wasmExtBinaryRound(neg*m,e-255); };
-const wasmExtBinaryText = v => { let m=v.m,e=v.e;if(m===0n)return '0';const neg=m<0n;if(neg)m=-m;let n=m,den=1n;if(e>=0)n<<=BigInt(e);else den<<=BigInt(-e);const scale=79,sc=n*(10n**BigInt(scale));let q=sc/den,r=sc%den;if(r*2n>=den)q++;let z=q.toString();if(z.length<=scale)z='0'.repeat(scale+1-z.length)+z;let out=z.slice(0,-scale)+'.'+z.slice(-scale);out=out.replace(/(\.[0-9]*?)0+$/,'$1').replace(/\.$/,'');return (neg?'-':'')+out; };
-const wasmExtBinaryOp = (op,a,b,want) => { const x=wasmExtBinaryFromText(a),y=wasmExtBinaryFromText(b);if(op===0||op===14)return internText(wasmExtBinaryText(x));if(op===13)return internText(wasmExtBinaryText({m:-x.m,e:x.e}));const cmp=(u,v)=>{const e=Math.min(u.e,v.e),a=u.m<<BigInt(u.e-e),b=v.m<<BigInt(v.e-e);return a<b?-1:a>b?1:0;};if(op>=7&&op<=12){const c=cmp(x,y),ok=op===7?c===0:op===8?c!==0:op===9?c<0:op===10?c<=0:op===11?c>0:c>=0;return ok?-1:0;}let m,e;if(op===1||op===2){e=Math.min(x.e,y.e);m=(x.m<<BigInt(x.e-e))+(op===1?y.m<<BigInt(y.e-e):-(y.m<<BigInt(y.e-e)));}else if(op===3){m=x.m*y.m;e=x.e+y.e;}else if(op===4||op===5){if(y.m===0n)throw new Error('BIGF operation failed: /');const sh=264;m=((x.m<0n)!==(y.m<0n)?-1n:1n)*((x.m<0n?-x.m:x.m)<<BigInt(sh))/(y.m<0n?-y.m:y.m);e=x.e-y.e-sh;}else throw new Error('external-number operation unsupported: '+op);const z=wasmExtBinaryRound(m,e);return internText(wasmExtBinaryText(z)); };
-const wasmExtBinaryBallParse = handle => { const s=text(handle).trim(), p=s.split(/\s*\+\/\-\s*/); return { mid: wasmExtBinaryFromText(internText(p[0]||'0')), rad: wasmExtBinaryFromText(internText(p[1]||'0')) }; };
-const wasmExtBinaryBallCalc = (op,x,y) => wasmExtBinaryFromText(wasmExtBinaryOp(op,internText(wasmExtBinaryText(x)),internText(wasmExtBinaryText(y)),0));
-const wasmExtBinaryBallText = v => wasmExtBinaryText(v.mid)+' +/- '+wasmExtBinaryText(v.rad);
-const wasmExtBinaryBallOp = (op,a,b) => {
-  const x=wasmExtBinaryBallParse(a), y=wasmExtBinaryBallParse(b);
-  if(op===0||op===14) return internText(wasmExtBinaryBallText(x));
-  if(op>=7&&op<=12) return wasmExtBinaryOp(op,internText(wasmExtBinaryText(x.mid)),internText(wasmExtBinaryText(y.mid)),0);
-  let mid,rad;
-  if(op===1||op===2) { mid=wasmExtBinaryBallCalc(op,x.mid,y.mid); rad=wasmExtBinaryBallCalc(1,x.rad,y.rad); }
-  else if(op===3) { mid=wasmExtBinaryBallCalc(3,x.mid,y.mid); const ax={...x.mid,m:x.mid.m<0n?-x.mid.m:x.mid.m}, ay={...y.mid,m:y.mid.m<0n?-y.mid.m:y.mid.m}; rad=wasmExtBinaryBallCalc(1,wasmExtBinaryBallCalc(3,ax,y.rad),wasmExtBinaryBallCalc(3,ay,x.rad)); rad=wasmExtBinaryBallCalc(1,rad,wasmExtBinaryBallCalc(3,x.rad,y.rad)); }
-  else if(op===4||op===5) { if(y.mid.m===0n) throw new Error('BALL operation failed: /'); mid=wasmExtBinaryBallCalc(op,x.mid,y.mid); rad=wasmExtBinaryBallCalc(1,x.rad,y.rad); }
-  else if(op===13) { mid=wasmExtBinaryBallCalc(13,x.mid,x.mid); rad=x.rad; }
-  else throw new Error('external-number operation unsupported: '+op);
-  return internText(wasmExtBinaryBallText({mid,rad}));
+const wasmExtBinaryConfig = (kind,precision=0) => { const k=kind|0; if(k===6)return {p:64,max:16383,minS:-16445,d:21}; if(k===7)return {p:113,max:16383,minS:-16494,d:36}; if((k===3||k===5)&&precision>0){const p=k===5?Math.max(256,precision):precision;return {p,max:null,minS:null,d:Math.floor(p*0.30103)+2};} return {p:256,max:null,minS:null,d:79}; };
+const wasmExtBinaryRound = (m,e,kind=3,precision=0) => {
+  const cfg=wasmExtBinaryConfig(kind,precision); if(m===0n)return {m:0n,e:0};
+  const neg=m<0n; let q=neg?-m:m,p=cfg.p;
+  if(cfg.minS!==null&&e<cfg.minS){
+    const sh=cfg.minS-e,den=1n<<BigInt(sh); let z=q/den,r=q%den,h=den/2n;
+    if(r>h||(r===h&&(z&1n)!==0n))z++; if(z===0n)return {m:0n,e:0}; q=z;e=cfg.minS;
+  }
+  let b=q.toString(2).length;
+  if(b>p){
+    const sh=b-p,mask=(1n<<BigInt(sh))-1n,r=q&mask,h=1n<<BigInt(sh-1); q>>=BigInt(sh);
+    if(r>h||(r===h&&(q&1n)!==0n))q++; e+=sh; if(q>=(1n<<BigInt(p))){q>>=1n;e++;}
+  } else if(b<p){const sh=p-b;q<<=BigInt(sh);e-=sh;}
+  if(cfg.max!==null&&e+p-1>cfg.max)return {special:'INF',negative:neg};
+  return {m:neg?-q:q,e};
 };
-const wasmExtOp = (op,a,b,d) => { const x=wasmExtBigParse(a), y=wasmExtBigParse(b), s=Math.max(x.s,y.s);
+const wasmExtBinaryFromText = (handle,kind=3,precision=0) => {
+  let s=text(handle).trim(),neg=1n;
+  if(/^[-+]?inf$/i.test(s))return {special:'INF',negative:s[0]==='-'};
+  if(/^nan$/i.test(s))return {special:'NAN',negative:false};
+  if(s[0]==='+')s=s.slice(1);else if(s[0]==='-'){neg=-1n;s=s.slice(1);}
+  let e10=0,ep=s.search(/[eE]/);if(ep>=0){e10=Number(s.slice(ep+1));s=s.slice(0,ep);}const dot=s.indexOf('.'),fd=dot<0?0:s.length-dot-1,d=(dot<0?s:s.slice(0,dot)+s.slice(dot+1)).replace(/^0+(?=\d)/,'')||'0';
+  let n=BigInt(d),den=10n**BigInt(Math.max(0,fd-e10));
+  if(fd-e10<0)n*=10n**BigInt(-(fd-e10)); if(n===0n)return {m:0n,e:0};
+  let e=n.toString(2).length-den.toString(2).length;
+  const below=e>=0?n<(den<<BigInt(e)):(n<<BigInt(-e))<den;if(below)e--;
+  const p=wasmExtBinaryConfig(kind,precision).p,sh=p-1-e;let sn=n,sd=den;
+  if(sh>=0)sn<<=BigInt(sh);else sd<<=BigInt(-sh);
+  let m=sn/sd,r=sn%sd,h=sd/2n;if(r>h||(r===h&&(m&1n)!==0n))m++;
+  return wasmExtBinaryRound(neg*m,e-(p-1),kind,precision);
+};
+const wasmExtBinaryText = v => {
+  if(v.special==='INF')return v.negative?'-INF':'INF';if(v.special==='NAN')return 'NAN';
+  let m=v.m,e=v.e;if(m===0n)return '0';const neg=m<0n;if(neg)m=-m;let n=m,den=1n;
+  if(e>=0)n<<=BigInt(e);else den<<=BigInt(-e);
+  const cfg=wasmExtBinaryConfig(v.kind||3,v.precision||0),significant=cfg.d;
+  const cmpPow10=k=>k>=0?(n<den*10n**BigInt(k)?-1:n>den*10n**BigInt(k)?1:0):(n*10n**BigInt(-k)<den?-1:n*10n**BigInt(-k)>den?1:0);
+  let de=Math.floor((m.toString(2).length-1+e)*Math.log10(2));while(cmpPow10(de)<0)de--;while(cmpPow10(de+1)>=0)de++;
+  let sn=n*10n**BigInt(significant-1),sd=den;if(de>=0)sd*=10n**BigInt(de);else sn*=10n**BigInt(-de);
+  let q=sn/sd,r=sn%sd,h=sd/2n;if(r>h||(r===h&&(q&1n)!==0n))q++;if(q>=10n**BigInt(significant)){q/=10n;de++;}
+  let z=q.toString().padStart(significant,'0'),tail=z.slice(1).replace(/0+$/,''),out;
+  if(de<-4||de>=significant)out=z[0]+(tail?'.'+tail:'')+'e'+(de>=0?'+':'')+de;else{const pos=de+1;if(pos<=0)out='0.'+'0'.repeat(-pos)+z;else if(pos>=z.length)out=z+'0'.repeat(pos-z.length);else out=z.slice(0,pos)+'.'+z.slice(pos);out=out.replace(/(\.[0-9]*?)0+$/,'$1').replace(/\.$/,'');}
+  return (neg?'-':'')+out;
+};
+const wasmExtBinaryOp = (op,a,b,want,kind=3,precision=0) => {
+  const x=wasmExtBinaryFromText(a,kind,precision),y=wasmExtBinaryFromText(b,kind,precision);
+  if(op===0||op===14)return internText(wasmExtBinaryText({...x,kind,precision}));
+  if(op===13)return internText(wasmExtBinaryText(x.special?{...x,negative:!x.negative,kind,precision}:{m:-x.m,e:x.e,kind,precision}));
+  if(x.special||y.special) {
+    if(op>=7&&op<=12) {
+      // S-878: IEEE comparisons with NaN are unordered; infinities compare
+      // by sign against finite values and against each other.
+      if(x.special==='NAN'||y.special==='NAN') return op===8?-1:0;
+      const sign = v => v.negative ? -1 : 1;
+      let cmp;
+      if(x.special==='INF'&&y.special==='INF') cmp=sign(x)<sign(y)?-1:sign(x)>sign(y)?1:0;
+      else if(x.special==='INF') cmp=sign(x)<0?-1:1;
+      else if(y.special==='INF') cmp=sign(y)<0?1:-1;
+      else cmp=0;
+      const ok=op===7?cmp===0:op===8?cmp!==0:op===9?cmp<0:op===10?cmp<=0:op===11?cmp>0:cmp>=0;
+      return ok?-1:0;
+    }
+    return internText('NAN');
+  }
+  const cmp=(u,v)=>{const e=Math.min(u.e,v.e),a=u.m<<BigInt(u.e-e),b=v.m<<BigInt(v.e-e);return a<b?-1:a>b?1:0;};
+  if(op>=7&&op<=12){const c=cmp(x,y),ok=op===7?c===0:op===8?c!==0:op===9?c<0:op===10?c<=0:op===11?c>0:c>=0;return ok?-1:0;}
+  let m,e;if(op===1||op===2){e=Math.min(x.e,y.e);m=(x.m<<BigInt(x.e-e))+(op===1?y.m<<BigInt(y.e-e):-(y.m<<BigInt(y.e-e)));}
+  else if(op===3){m=x.m*y.m;e=x.e+y.e;}else if(op===4||op===5){
+    // S-854: IEEE zero division belongs only to the F80/F128 extensions.
+    // BIGF/BIGD remain exact external-number carriers and must reject / 0.
+    if(y.m===0n) {
+      if(kind!==6 && kind!==7) throw new Error('BIGF operation failed: /');
+      return internText(x.m===0n?'NAN':((x.m<0n)!==(y.m<0n)?'-':'')+'INF');
+    }
+    const sh=kind===6||kind===7?Math.max(128,wasmExtBinaryConfig(kind).p+16):kind===5?wasmExtBinaryConfig(kind,precision).p+8:264;
+    m=((x.m<0n)!==(y.m<0n)?-1n:1n)*((x.m<0n?-x.m:x.m)<<BigInt(sh))/(y.m<0n?-y.m:y.m);e=x.e-y.e-sh;
+  }else throw new Error('external-number operation unsupported: '+op);
+  const z=wasmExtBinaryRound(m,e,kind,precision);return internText(wasmExtBinaryText({...z,kind,precision}));
+};
+const wasmExtBinaryBallParse = (handle,kind=5,precision=0) => { const s=text(handle).trim(), p=s.split(/\s*\+\/\-\s*/); return { mid: wasmExtBinaryFromText(internText(p[0]||'0'),kind,precision), rad: wasmExtBinaryFromText(internText(p[1]||'0'),kind,precision) }; };
+const wasmExtBinaryBallCalc = (op,x,y,kind=5,precision=0) => wasmExtBinaryFromText(wasmExtBinaryOp(op,internText(wasmExtBinaryText({...x,kind,precision})),internText(wasmExtBinaryText({...y,kind,precision})),0,kind,precision),kind,precision);
+const wasmExtBinaryBallText = v => wasmExtBinaryText({...v.mid,kind:v.kind||5,precision:v.precision||0})+' +/- '+wasmExtBinaryText({...v.rad,kind:v.kind||5,precision:v.precision||0});
+const wasmExtBinaryBallOp = (op,a,b,kind=5,precision=0) => {
+  const x=wasmExtBinaryBallParse(a,kind,precision), y=wasmExtBinaryBallParse(b,kind,precision);
+  if(op===0||op===14) return internText(wasmExtBinaryBallText({...x,kind,precision}));
+  if(op>=7&&op<=12) return wasmExtBinaryOp(op,internText(wasmExtBinaryText({...x.mid,kind,precision})),internText(wasmExtBinaryText({...y.mid,kind,precision})),0,kind,precision);
+  let mid,rad;
+  if(op===1||op===2) { mid=wasmExtBinaryBallCalc(op,x.mid,y.mid,kind,precision); rad=wasmExtBinaryBallCalc(1,x.rad,y.rad,kind,precision); }
+  else if(op===3) { mid=wasmExtBinaryBallCalc(3,x.mid,y.mid,kind,precision); const ax={...x.mid,m:x.mid.m<0n?-x.mid.m:x.mid.m}, ay={...y.mid,m:y.mid.m<0n?-y.mid.m:y.mid.m}; rad=wasmExtBinaryBallCalc(1,wasmExtBinaryBallCalc(3,ax,y.rad,kind,precision),wasmExtBinaryBallCalc(3,ay,x.rad,kind,precision),kind,precision); rad=wasmExtBinaryBallCalc(1,rad,wasmExtBinaryBallCalc(3,x.rad,y.rad,kind,precision),kind,precision); }
+  else if(op===4||op===5) { if(y.mid.m===0n) throw new Error('BALL operation failed: /'); mid=wasmExtBinaryBallCalc(op,x.mid,y.mid,kind,precision); rad=wasmExtBinaryBallCalc(1,x.rad,y.rad,kind,precision); }
+  else if(op===13) { mid=wasmExtBinaryBallCalc(13,x.mid,x.mid,kind,precision); rad=x.rad; }
+  else throw new Error('external-number operation unsupported: '+op);
+  return internText(wasmExtBinaryBallText({mid,rad,kind,precision}));
+};
+const wasmExtOp = (op,a,b,d,precision=0) => { const x=wasmExtBigParse(a), y=wasmExtBigParse(b), s=Math.max(x.s,y.s);
   const ax=x.c*wasmExtPow10(s-x.s), ay=y.c*wasmExtPow10(s-y.s); let q, scale;
   if(op===0||op===14)return internText(wasmExtText(x)); if(op===13)return (d|0)===1?wasmBigNumber(-x.c):internText(wasmExtText({c:-x.c,s:x.s}));
   if(op===1||op===2){q=op===1?ax+ay:ax-ay;scale=s;} else if(op===3){q=x.c*y.c;scale=x.s+y.s;}
-  else if(op===4||op===5){if(y.c===0n)throw new Error('BIGF operation failed: /');const sg=(x.c<0n)!==(y.c<0n)?-1n:1n,px=x.c<0n?-x.c:x.c,py=y.c<0n?-y.c:y.c,n=80;q=sg*(px*wasmExtPow10(n))/py;scale=x.s-y.s+n;}
+  else if(op===4||op===5){if(y.c===0n)throw new Error('BIGF operation failed: /');const sg=(x.c<0n)!==(y.c<0n)?-1n:1n,px=x.c<0n?-x.c:x.c,py=y.c<0n?-y.c:y.c,n=precision>0?precision:80;q=sg*(px*wasmExtPow10(n))/py;scale=x.s-y.s+n;} 
   else if(op>=7&&op<=12){const cmp=ax<ay?-1:ax>ay?1:0,ok=op===7?cmp===0:op===8?cmp!==0:op===9?cmp<0:op===10?cmp<=0:op===11?cmp>0:cmp>=0;return ok?-1:0;}
   else throw new Error('external-number operation unsupported: '+op);
   const out={c:q,s:scale};while(out.s>0&&out.c%10n===0n){out.c/=10n;out.s--;} return (d|0)===1?wasmBigNumber(out.c/wasmExtPow10(out.s)):internText(wasmExtText(out));
@@ -295,12 +371,14 @@ const wasmBigCall4 = (id, a, b, c, d) => {
   if ((id | 0) !== 195) return undefined;
   const op = a | 0;
   if (op === 16) return internText(String(b | 0));
-  const bx=text(b).trim(), by=text(c).trim();
-  const mode=d|0, kind=mode>=10?Math.floor(mode/10):0, want=mode>=10?mode%10:mode;
-  if(kind===3)return wasmExtBinaryOp(op,b,c,want);
-  if(kind===5)return wasmExtBinaryBallOp(op,b,c);
+  // c=0 is the unused second operand for BIGINIT/negation; do not decode
+  // it as a string descriptor before the operation branch.
+  const bx=b===0?'0':text(b).trim(), by=c===0?'0':text(c).trim();
+  const mode=d|0, hasPrecision=mode>=10000, kind=hasPrecision?Math.floor(mode/10000):(mode>=10?Math.floor(mode/10):0), precision=hasPrecision?Math.floor((mode%10000)/10):0, want=hasPrecision?mode%10:(mode>=10?mode%10:mode);
+  if(kind===3||kind===6||kind===7)return wasmExtBinaryOp(op,b,c,want,kind,precision);
+  if(kind===5)return wasmExtBinaryBallOp(op,b,c,kind,precision);
   if (kind===5 || want === 2 || /[.eE]/.test(bx) || /[.eE]/.test(by)) {
-    const result = wasmExtOp(op,b,c,0);
+    const result = wasmExtOp(op,b,c,0,precision);
     if (kind===5 && op===14) return internText(text(result) + ' +/- 0');
     return result;
   }

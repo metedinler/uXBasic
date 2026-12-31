@@ -1,5 +1,9 @@
 ' Extracted from mir_lower_stmt.fbs for wave-14 modular split (phase 3)
 
+' S-792: this split unit is also compiled directly by the FreeBASIC unit gate;
+' do not rely on src/main.bas having loaded the external-float policy first.
+#include once "extfp_type_policy.fbs"
+
 ' S-095: a scalar TYPE variable's fields are lowered as pseudo-variables named
 ' "<VAR>.<FIELD>". They were never DECLARED, so every consumer had to guess their
 ' type from the first value stored: canonical-MIR typed a U64 field from an I64
@@ -521,7 +525,16 @@ Private Function MIRLowerTopLevelStmtCoreA(ByRef ps As ParseState, ByVal stmtIdx
                 Dim dimElemErr As String
                 ' S-079: an array element occupies its STRIDE cell (F80: 16), not its
                 ' payload (10) -- the payload is what SIZEOF(T) reports.
-                If TypeLayoutStrideOf(ps, typeName, dimElemBytes, dimElemErr) = 0 Then
+                ' S-879: BIGF(64) / BIGD(40) / BALL(128) carry a precision suffix; the cell layout is the base kind's
+                ' (a handle), the variable keeps the full type text so the engines see the precision.
+                Dim dimLayoutType As String = typeName
+                Dim dimPrecisionPos As Integer = InStr(typeName, "(")
+                If dimPrecisionPos > 1 Then
+                    Select Case Trim(Left(typeName, dimPrecisionPos - 1))
+                    Case "BIGF", "BIGFLOAT", "BIGD", "BIGDECIMAL", "BALL": dimLayoutType = Trim(Left(typeName, dimPrecisionPos - 1))
+                    End Select
+                End If
+                If TypeLayoutStrideOf(ps, dimLayoutType, dimElemBytes, dimElemErr) = 0 Then
                     errText = "mir: DIM array element layout failed: " & dimElemErr
                     Return 0
                 End If

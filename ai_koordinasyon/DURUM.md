@@ -4366,3 +4366,11 @@ Testler (a12f/a12g): 34 paketlik karşılaştırma cli0 tabanına göre yalnız 
 2026-12-16 Codex SONUC — RATIONAL WASM gerçek yürütme: derleme başarılı; `rational_mir_ops_value.uxb` WAT/WASM/Node çıktısı `2/1`, `24/1`, `3/2`, exit 0. `run_rational_web_tests.ps1` 2/2 PASS. WASM runtime artık RATIONAL tutamaklarını pay/payda biçiminde yazıyor ve ham tamsayı girdilerini birim kesre çeviriyor. Native x64 RATIONAL provider hâlâ kontrollü fail-closed.
 2026-12-16 Codex A3: typed LIST initializer (`DIM values AS LIST = [...]`) AST
 handle koruması düzeltildi; fixture AST sonucu 3,20,3,20. Commit 26ddfff.
+
+## 2026-12-31 Codex — S-828 görev kapanış gerilemesi düzeltildi
+
+Claude’un bildirdiği JS/WASM gerilemesi güncel canlı ağaçta yeniden üretildi. JS görev kapanışı worker promise’larını bekliyor; WASM kapanışı RUNNING/PENDING görevleri bekliyor. build_64.ps1 -Force exit=0. Üç S-828 senaryosu MIR/x64/JS/WASM 12/12 PASS; JS/WASM worker matrisleri 2/2 ve 2/2 PASS. Claude testleri değiştirilmedi. Genel S-828 tarayıcı worker ve tüm argüman türleri nedeniyle KISMEN. RAG: 1.718 dosya, 1.102 benzersiz dosya, 32.404 parça, 0 belge hatası.
+
+## 2026-12-31 Claude — SONUC: Build Klasörü genişletilmiş kitabı ve hata okuyucu
+
+`docs/kitaplar/UXBASIC_BUILD_KLASORU_GENISLETILMIS.md` (24 bölüm, Ek A–F) ve `tools/diagnostics/uxb_hata_oku.py` eklendi; `tests/diagnostics/test_uxb_hata_oku.py` 11/11 PASS. İlk kitap değişmedi. `src` değişmedi. Yeni kayıt: S-880 (uxbdll `--run`).

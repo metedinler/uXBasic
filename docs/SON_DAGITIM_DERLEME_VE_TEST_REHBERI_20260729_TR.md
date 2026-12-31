@@ -11126,3 +11126,11 @@ pwsh -NoProfile -File tests/kv_kapanis/run_kv_kapanis_tests.ps1 -Uxb bin/uxb_cla
 ```
 
 `run_kv_kapanis_tests.ps1 -Kok <klasor>` (2026-12-17): aynı biçimdeki başka bir klasörü koşar; verilmezse eski davranış (`tests/kv_kapanis`).
+
+## 16. Hata okuyucu: `tools/diagnostics/uxb_hata_oku.py`
+
+Derleme yuvasını ve test kanıtını okuyup hatayı Türkçe açıklar; proje dosyalarını değiştirmez.
+Komutlar: `yuva [klasör]`, `derle <program> [--fiil --uxb --cikti --sure --ek --json]`, `kod <kod>`, `ara <metin>`,
+`liste [--markdown]`, `test <klasör>`, `karsilastir <eski> <yeni>`. Çıkış: 0 hata yok, 1 hata var, 2 okuma/kullanım hatası.
+Örnek: `python tools/diagnostics/uxb_hata_oku.py yuva build/son`
+Test: `python tests/diagnostics/test_uxb_hata_oku.py`. Ayrıntı: `docs/kitaplar/UXBASIC_BUILD_KLASORU_GENISLETILMIS.md`, Bölüm 24.

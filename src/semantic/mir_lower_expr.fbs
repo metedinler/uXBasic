@@ -1376,6 +1376,21 @@ Private Function MIRLowerExprNode(ByRef ps As ParseState, ByVal nodeIdx As Integ
             Return 0
         End If
 
+        ' S-330: `@x` is VARPTR(x). The operator used to fall through to the value of x (7 instead of
+        ' its address), silently, on every MIR-based engine.
+        If UCase(Trim(n.op)) = "@" Then
+            If UCase(Trim(ps.ast.nodes(unaryNode).kind)) <> "IDENT" Then
+                errText = "mir: @ requires a variable name, got " & ps.ast.nodes(unaryNode).kind
+                Return 0
+            End If
+            Dim addrTemp As String = MIRNextTemp(tempSeed)
+            MIRSetCurrentSourceFromAstNode ps, nodeIdx
+            MIRAppendInstruction module, fnIdx, blkIdx, "MIR_VARPTR", addrTemp, 1, Chr(34) & Trim(ps.ast.nodes(unaryNode).value) & Chr(34)
+            MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "PTR"
+            valueNameOut = addrTemp
+            Return 1
+        End If
+
         Dim rhsName As String
         If MIRLowerExprNode(ps, unaryNode, module, fnIdx, blkIdx, tempSeed, rhsName, errText) = 0 Then Return 0
 

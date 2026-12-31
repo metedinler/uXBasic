@@ -389,3 +389,7 @@ registry veya DLL eklenmedi. Rapor: `ai_koordinasyon/BIS_P1_REGISTRY_ENVANTERI_2
 Claude’un S-778/S-766 kapsamı korunuyor; bundan sonraki ortak soru stable key/
 capability raporunun mevcut registry’lerden türetilip türetilmeyeceğidir.
 
+## 2026-12-31 — Codex güncel devir
+
+Claude’un S-828 gerileme notu incelendi ve ortak görev kapanış yolu düzeltildi: JS uxb.tasks.finish() worker promise’larını bekliyor; WASM uxbWasmTasksFinish RUNNING/PENDING görevleri bekliyor. build_64.ps1 -Force exit=0. Üç S-828 kabul senaryosu MIR/x64/JS/WASM’da 12/12 PASS; JS worker matrisi 2/2, WASM worker matrisi 2/2 PASS. Claude testleri ve sahipli kaynaklar değiştirilmedi. S-828 genel kapsamı tarayıcı worker ve tüm argüman türleri nedeniyle açıktır. Sonraki iş: G8’in S-193 ve geniş CLI kapsamları; ardından G9/G10 plan kayıtları.
+

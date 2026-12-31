@@ -456,6 +456,21 @@ Private Function UXBMIRInterpExecFfi(ByRef ins As UXBMIRInstructionRecord, ByRef
         Return UXBInterpValueError(UXB_INTERP_ERR_RUNTIME_SERVICE, messageText)
     End If
 
+    ' S-316: a STRPTR argument names the variable's own text buffer (x64 passes it in place). Whatever the
+    ' C side wrote there comes back to the STRING variable, which ends at the first NUL like a C string.
+    For i = 0 To runtimeArgCount - 1
+        If argTypes(i) <> "STRPTR" Then Continue For
+        Dim backName As String = Trim(ins.operands(argStart + i))
+        If backName = "" OrElse Left(backName, 1) = Chr(34) OrElse UCase(Left(backName, 3)) = "__T" Then Continue For
+        If UXBMIRInterpFindVar(st, backName) < 0 Then Continue For
+        Dim backOld As UXBInterpValue = UXBMIRInterpGetOperand(st, backName)
+        If backOld.kind <> UXB_VAL_STRING Then Continue For
+        Dim backText As String = keepAlive(i)
+        Dim nulPos As Integer = InStr(backText, Chr(0))
+        If nulPos > 0 Then backText = Left(backText, nulPos - 1)
+        If backText <> backOld.stringValue Then UXBMIRInterpSetVar st, backName, UXBInterpValueString(backText)
+    Next i
+
     Dim result As UXBInterpValue
     Select Case canonicalReturnType
     Case "VOID"

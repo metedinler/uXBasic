@@ -3,6 +3,7 @@
 #include "uxb_runtime_print.h"
 #include "uxb_runtime_text.h"
 
+#include <deque>
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -961,6 +962,38 @@ UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_randomize(int64_t seed) {
 }
 
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_strlen(const char* value) { return static_cast<int64_t>(text_or_empty(value).size()); }
+// S-316: per-thread buffers of one CALL(DLL); they stay alive until the next call resets them.
+// std::deque: push_back never moves the strings, so earlier buffer pointers stay valid.
+namespace { thread_local std::deque<std::string> ffi_string_buffers; }
+UXB_RT_API void UXB_RT_CDECL __uxb_rt_ffi_strbuf_reset(void) { ffi_string_buffers.clear(); }
+// S-317/S-491: the last committed region found is cached per thread, so a PEEK/POKE loop over one
+// buffer costs one VirtualQuery, not one per access.
+namespace { thread_local uint64_t native_ok_base = 0, native_ok_end = 0; }
+UXB_RT_API int UXB_RT_CDECL __uxb_rt_native_range_ok(uint64_t address, uint64_t length) {
+    if (length == 0) length = 1;
+    const uint64_t last = address + length;
+    if (address == 0 || last < address) return 0;
+    if (address >= native_ok_base && last <= native_ok_end) return 1;
+    uint64_t cursor = address;
+    while (cursor < last) {
+        MEMORY_BASIC_INFORMATION info;
+        if (VirtualQuery(reinterpret_cast<LPCVOID>(static_cast<uintptr_t>(cursor)), &info, sizeof(info)) != sizeof(info)) return 0;
+        if (info.State != MEM_COMMIT) return 0;
+        if ((info.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0 || info.Protect == 0) return 0;
+        const uint64_t regionEnd = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(info.BaseAddress)) + info.RegionSize;
+        if (cursor == address) { native_ok_base = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(info.BaseAddress)); native_ok_end = regionEnd; }
+        cursor = regionEnd;
+    }
+    return 1;
+}
+UXB_RT_API char* UXB_RT_CDECL __uxb_rt_ffi_strbuf(const char* value) {
+    ffi_string_buffers.push_back(text_or_empty(value));
+    return &ffi_string_buffers.back()[0];
+}
+UXB_RT_API const char* UXB_RT_CDECL __uxb_rt_ffi_strback(const char* buffer) {
+    if (!buffer) return hold_text(std::string());
+    return hold_text(std::string(buffer));
+}
 
 // R2 D-056/057: LEN(GRAPHEME, s). Tablo tools/unicode/uxb_grafem_tablo_uret.mjs ile uretilir; kural src/common/uxb_text_len.fbs
 // UXBTextGraphemeCount ile bire bir aynidir (UAX #29 GB3..GB999, GB9c, GB11).

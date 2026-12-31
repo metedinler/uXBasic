@@ -46,6 +46,7 @@ def main() -> int:
             run_id = payloads["manifest"].get("run_id")
             assert isinstance(session, str) and session, (name, payloads["manifest"])
             assert session == run_id, (name, payloads["manifest"])
+            assert payloads["manifest"].get("exit_code") == 1, (name, payloads["manifest"])
             for item, payload in payloads.items():
                 assert payload.get("status") == "FAIL", (name, item, payload)
                 identity = payload.get("session_id") or payload.get("run_id")

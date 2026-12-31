@@ -530,7 +530,11 @@ Function UXBRunManifestRecordDiagnosticFailure(ByRef list As UXBDiagnosticList) 
         End If
     Next i
     Dim errText As String
-    Return UXBWriteRunAttemptReports(gUxbRunAttemptRunPath, gUxbRunAttemptArtifactPath, gUxbRunAttemptRunId, gUxbRunAttemptSource, "FAIL", phaseText, messageText, -1, gUxbRunAttemptAllDiag, gUxbRunAttemptVscodeDiag, errText)
+    ' A diagnostic-list failure is the compiler's ordinary compile/validation
+    ' rejection.  The initial RUNNING record used -1 because no terminal path
+    ' had completed yet; once this function closes it as FAIL, the manifest
+    ' must expose the same nonzero process result as the CLI (rc=1).
+    Return UXBWriteRunAttemptReports(gUxbRunAttemptRunPath, gUxbRunAttemptArtifactPath, gUxbRunAttemptRunId, gUxbRunAttemptSource, "FAIL", phaseText, messageText, 1, gUxbRunAttemptAllDiag, gUxbRunAttemptVscodeDiag, errText)
 End Function
 
 Private Function JsonEscape(ByRef rawText As String) As String
@@ -739,6 +743,48 @@ Private Function BuildRunReportJson( _
     jsonText &= "}" & Chr(10)
 
     Return jsonText
+End Function
+
+' S-193/G8: every successful compiler completion, including a frontend
+' stop-after (ast/sem/hir), closes requested reports through this one path.
+' Keeping this here prevents the early frontend route and the normal route from
+' producing different lifecycle states.
+Function UXBWriteCompletedRunReports( _
+    ByRef sourcePath As String, ByVal semanticRan As Integer, ByVal mirBuilt As Integer, _
+    ByRef interpreterBackend As String, ByVal execMemMode As Integer, ByVal interopMode As Integer, _
+    ByVal x64EmitMode As Integer, ByVal codegenMode As Integer, ByVal x64BuildMode As Integer, _
+    ByRef codegenSourceMode As String, ByRef astJsonOutPath As String, ByRef inventoryJsonOutPath As String, _
+    ByRef pipelineJsonOutPath As String, ByRef mirOpcodesJsonOutPath As String, ByRef x64OutPath As String, _
+    ByRef x64BuildOutPath As String, ByRef x64CodegenPolicy As UXBX64CodegenPolicy, _
+    ByRef errText As String _
+) As Integer
+    errText = ""
+    If Trim(gUxbRunAttemptRunPath) <> "" Then
+        Dim runReportJson As String
+        runReportJson = BuildRunReportJson(sourcePath, semanticRan, mirBuilt, interpreterBackend, execMemMode, interopMode, x64EmitMode, codegenMode, x64BuildMode, codegenSourceMode, astJsonOutPath, inventoryJsonOutPath, pipelineJsonOutPath, mirOpcodesJsonOutPath, x64OutPath, x64BuildOutPath, x64CodegenPolicy, "uxb.run_report.v1", gUxbRunAttemptRunId)
+        UxbTraceBegin "RUN_REPORT", gUxbRunAttemptRunPath
+        If SaveTextFile(gUxbRunAttemptRunPath, runReportJson) = 0 Then
+            errText = "Calisma raporu JSON yazilamadi: " & gUxbRunAttemptRunPath
+            UxbTraceEnd "RUN_REPORT", "FAIL", "write failed: " & gUxbRunAttemptRunPath
+            Return 0
+        End If
+        UxbTraceOutput "RUN_REPORT", "run_report", gUxbRunAttemptRunPath
+        UxbTraceEnd "RUN_REPORT", "OK", "run report json written"
+    End If
+    If Trim(gUxbRunAttemptArtifactPath) <> "" Then
+        Dim artifactReportJson As String
+        artifactReportJson = BuildRunReportJson(sourcePath, semanticRan, mirBuilt, interpreterBackend, execMemMode, interopMode, x64EmitMode, codegenMode, x64BuildMode, codegenSourceMode, astJsonOutPath, inventoryJsonOutPath, pipelineJsonOutPath, mirOpcodesJsonOutPath, x64OutPath, x64BuildOutPath, x64CodegenPolicy, "uxb.artifact_report.v1", gUxbRunAttemptRunId)
+        UxbTraceBegin "ARTIFACT_REPORT", gUxbRunAttemptArtifactPath
+        If SaveTextFile(gUxbRunAttemptArtifactPath, artifactReportJson) = 0 Then
+            errText = "Artifact raporu JSON yazilamadi: " & gUxbRunAttemptArtifactPath
+            UxbTraceEnd "ARTIFACT_REPORT", "FAIL", "write failed: " & gUxbRunAttemptArtifactPath
+            Return 0
+        End If
+        UxbTraceOutput "ARTIFACT_REPORT", "artifact_report", gUxbRunAttemptArtifactPath
+        UxbTraceEnd "ARTIFACT_REPORT", "OK", "artifact report json written"
+    End If
+    gUxbRunAttemptStatus = "PASS"
+    Return 1
 End Function
 
 Private Function BuildParseErrorReport(ByRef ps As ParseState, ByRef sourcePath As String) As String

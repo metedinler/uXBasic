@@ -38,6 +38,27 @@ Private Function UXBJsNormType(ByRef rawType As String) As String
     Dim t As String = UCase(Trim(rawType))
     If Right(t, 2) = "#N" Then t = Left(t, Len(t) - 2)
     If Left(t, 5) = "TYPE_" Then t = Mid(t, 6)
+    ' S-879: BIGF(n)/BIGD(n)/BALL(n) are one external family for carrier
+    ' selection; the precision suffix is kept by UXBJsExternalKindText.
+    Dim precisionPos As Integer = InStr(t, "(")
+    If precisionPos > 1 Then
+        Select Case Trim(Left(t, precisionPos - 1))
+        Case "BIGF", "BIGFLOAT", "BIGD", "BIGDECIMAL", "BALL": t = Trim(Left(t, precisionPos - 1))
+        End Select
+    End If
+    Return t
+End Function
+
+Private Function UXBJsExternalKindText(ByRef rawType As String) As String
+    Dim t As String = UCase(Trim(rawType))
+    If Right(t, 2) = "#N" Then t = Left(t, Len(t) - 2)
+    If Left(t, 5) = "TYPE_" Then t = Mid(t, 6)
+    Dim precisionPos As Integer = InStr(t, "(")
+    Dim baseType As String = IIf(precisionPos > 1, Trim(Left(t, precisionPos - 1)), t)
+    Select Case baseType
+    Case "BIGFLOAT": t = "BIGF" & IIf(precisionPos > 1, Mid(t, precisionPos), "")
+    Case "BIGDECIMAL": t = "BIGD" & IIf(precisionPos > 1, Mid(t, precisionPos), "")
+    End Select
     Return t
 End Function
 
@@ -945,7 +966,7 @@ End Function
 ' S-854: BIGF/BIGD/BALL use the managed JS carrier, never Number arithmetic.
 Private Function UXBJsTypeIsExternalFloat(ByRef rawType As String) As Integer
     Select Case UXBJsNormType(rawType)
-    Case "BIGF", "BIGFLOAT", "BIGD", "BIGDECIMAL", "BALL": Return 1
+    Case "F80", "F128", "BIGF", "BIGFLOAT", "BIGD", "BIGDECIMAL", "BALL": Return 1
     End Select
     Return 0
 End Function
@@ -954,8 +975,15 @@ Private Function UXBJsWideBinaryExpression(ByRef ins As MIRIRInstruction, ByRef 
     Dim l As String = UXBJsOperand(ins.operands(0))
     Dim r As String = UXBJsOperand(ins.operands(1))
     If UXBJsTypeIsExternalFloat(ins.resultType) <> 0 OrElse UXBJsTypeIsExternalFloat(UXBJsStaticTypeForOperand(ins.operands(0))) <> 0 OrElse UXBJsTypeIsExternalFloat(UXBJsStaticTypeForOperand(ins.operands(1))) <> 0 Then
-        Dim extKind As String = UXBJsNormType(ins.resultType)
+        Dim extKind As String = UXBJsExternalKindText(ins.resultType)
         If UXBJsTypeIsExternalFloat(extKind) = 0 Then extKind = UXBJsStaticTypeForOperand(ins.operands(0))
+        If UXBJsTypeIsExternalFloat(extKind) <> 0 And InStr(extKind, "(") = 0 Then
+            Dim operandKind As String = UXBJsExternalKindText(UXBJsStaticTypeForOperand(ins.operands(0)))
+            If UXBJsTypeIsExternalFloat(operandKind) <> 0 Then extKind = operandKind
+        End If
+        ' S-878: mixed F80/F128 arithmetic promotes to the wider operand even
+        ' when an older MIR instruction carries the narrower result tag.
+        If UXBJsNormType(UXBJsStaticTypeForOperand(ins.operands(0))) = "F128" OrElse UXBJsNormType(UXBJsStaticTypeForOperand(ins.operands(1))) = "F128" Then extKind = "F128"
         If extKind = "BIGFLOAT" Then extKind = "BIGF"
         If extKind = "BIGDECIMAL" Then extKind = "BIGD"
         exprOut = "ux.extBigOp(" & UXBJsQuote(op) & ", " & l & ", " & r & ", " & UXBJsQuote(extKind) & ")"
@@ -1102,10 +1130,11 @@ Public Function UXBJsEmitInstruction(ByRef ins As MIRIRInstruction, ByRef outTex
             End If
             If UCase(Trim(ins.srcLoc.lexemeSnippet)) <> "DIM" And (storeTargetIsRef <> 0 Or UCase(Trim(storeSourceType)) = "REF" Or Left(UCase(Trim(storeSourceType)), 7) = "REF TO ") Then storeExpr = "ux.refAlias(" & storeExpr & ")"
             If UXBJsTypeIsExternalFloat(storeTargetType) <> 0 Then
-                Dim storeKind As String = UXBJsNormType(storeTargetType)
-                If storeKind = "BIGFLOAT" Then storeKind = "BIGF"
-                If storeKind = "BIGDECIMAL" Then storeKind = "BIGD"
+                Dim storeKind As String = UXBJsExternalKindText(storeTargetType)
                 storeExpr = "ux.extBig(" & storeExpr & ", " & UXBJsQuote(storeKind) & ")"
+            ElseIf UXBJsTypeIsExternalFloat(storeSourceType) <> 0 AndAlso (UXBJsNormType(storeTargetType) = "F32" OrElse UXBJsNormType(storeTargetType) = "F64") Then
+                storeExpr = "Number(ux.extBigText(" & storeExpr & "))"
+                If UXBJsNormType(storeTargetType) = "F32" Then storeExpr = "Math.fround(" & storeExpr & ")"
             ElseIf UXBJsTypeIsWide(storeTargetType) <> 0 Then
                 storeExpr = UXBJsWideFn(storeTargetType) & "(" & storeExpr & ")"
             ElseIf UXBJsIsScalarStoreType(storeTargetType) <> 0 Then
@@ -1133,10 +1162,17 @@ Public Function UXBJsEmitInstruction(ByRef ins As MIRIRInstruction, ByRef outTex
             End If
             If UCase(Trim(ins.srcLoc.lexemeSnippet)) <> "DIM" And (storeResultIsRef <> 0 Or UCase(Trim(UXBJsStaticTypeForOperand(ins.operands(0)))) = "REF") Then storeResultExpr = "ux.refAlias(" & storeResultExpr & ")"
             If UXBJsTypeIsExternalFloat(storeResultType) <> 0 Then
-                Dim storeResultKind As String = UXBJsNormType(storeResultType)
-                If storeResultKind = "BIGFLOAT" Then storeResultKind = "BIGF"
-                If storeResultKind = "BIGDECIMAL" Then storeResultKind = "BIGD"
-                storeResultExpr = "ux.extBig(" & storeResultExpr & ", " & UXBJsQuote(storeResultKind) & ")"
+                Dim storeResultKind As String = UXBJsExternalKindText(storeResultType)
+                If UXBJsIsNumericLiteral(ins.srcLoc.lexemeSnippet) <> 0 Then
+                    ' Preserve a decimal initializer as source text.  Passing it
+                    ' through Number first loses digits before BIGF(n) rounds it.
+                    storeResultExpr = "ux.extBig(" & UXBJsQuote(ins.srcLoc.lexemeSnippet) & ", " & UXBJsQuote(storeResultKind) & ")"
+                Else
+                    storeResultExpr = "ux.extBig(" & storeResultExpr & ", " & UXBJsQuote(storeResultKind) & ")"
+                End If
+            ElseIf UXBJsTypeIsExternalFloat(UXBJsStaticTypeForOperand(ins.operands(0))) <> 0 AndAlso (UXBJsNormType(storeResultType) = "F32" OrElse UXBJsNormType(storeResultType) = "F64") Then
+                storeResultExpr = "Number(ux.extBigText(" & storeResultExpr & "))"
+                If UXBJsNormType(storeResultType) = "F32" Then storeResultExpr = "Math.fround(" & storeResultExpr & ")"
             ElseIf UXBJsTypeIsWide(storeResultType) <> 0 Then
                 storeResultExpr = UXBJsWideFn(storeResultType) & "(" & storeResultExpr & ")"
             ElseIf UXBJsIsScalarStoreType(storeResultType) <> 0 Then
@@ -1177,6 +1213,12 @@ Public Function UXBJsEmitInstruction(ByRef ins As MIRIRInstruction, ByRef outTex
             lhs = UXBJsOperandNumber(ins.operands(0))
             rhs = ""
             Dim negExpr As String = "-(" & lhs & ")"
+            If UXBJsTypeIsExternalFloat(ins.resultType) <> 0 OrElse UXBJsTypeIsExternalFloat(UXBJsStaticTypeForOperand(ins.operands(0))) <> 0 Then
+                Dim negKind As String = UXBJsNormType(ins.resultType)
+                If UXBJsTypeIsExternalFloat(negKind) = 0 Then negKind = UXBJsStaticTypeForOperand(ins.operands(0))
+                If UXBJsNormType(UXBJsStaticTypeForOperand(ins.operands(0))) = "F128" Then negKind = "F128"
+                negExpr = "ux.extBigOp(""NEG"", " & UXBJsOperand(ins.operands(0)) & ", 0, " & UXBJsQuote(negKind) & ")"
+            End If
             If UXBJsTypeIsWide(ins.resultType) <> 0 Then negExpr = "ux.sub64(0, " & UXBJsOperand(ins.operands(0)) & UXBJsWideU(ins.resultType) & ")"
             outText &= "      " & UXBJsAssignTarget(ins.result) & " = " & UXBJsWrapIfU32(ins, op, lhs, rhs, negExpr) & ";" & Chr(10)
         End If

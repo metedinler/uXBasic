@@ -15,6 +15,7 @@ Type UXBInterpExtFreeFn As Sub Cdecl (ByVal kindText As ZString Ptr, ByVal handl
 Type UXBInterpExtBinaryFn As Sub Cdecl (ByVal leftHandle As Any Ptr, ByVal rightHandle As Any Ptr, ByVal outHandle As Any Ptr)
 Type UXBInterpExtBigiBinaryFn As Function Cdecl (ByVal outHandle As Any Ptr, ByVal leftHandle As Any Ptr, ByVal rightHandle As Any Ptr) As Long
 Type UXBInterpExtCmpFn As Function Cdecl (ByVal leftHandle As Any Ptr, ByVal rightHandle As Any Ptr) As Long
+Type UXBInterpExtFixRangeFn As Sub Cdecl (ByVal handle As Any Ptr, ByVal significandBits As Long)
 
 Type UXBInterpExtHandleEntry
     kindText As String
@@ -76,14 +77,47 @@ Private Function UXBInterpExtNormalizeKind(ByVal rawKind As String) As String
     Dim precisionPos As Integer = InStr(kindText, "(")
     If precisionPos > 1 Then kindText = Trim(Left(kindText, precisionPos - 1))
     If kindText = "BIGINT" Or kindText = "BIGINTEGER" Then kindText = "BIGI"
+    If Left(kindText, 5) = "TYPE_" Then kindText = Mid(kindText, 6)
     Select Case kindText
     Case "BIGI", "BIGF", "BIGD", "BALL"
         Return kindText
+    ' S-878: F80 and F128 are fixed-precision binary floats.  They run on the
+    ' same MPFR handle as BIGF with the IEEE significand width (64 / 113 bits,
+    ' round to nearest), so their arithmetic is never silently F64.
+    Case "F80", "EXTENDED", "EXT", "F128", "FLOAT128", "QUAD"
+        Return "BIGF"
     End Select
     Return ""
 End Function
 
+' S-878: significand width of the fixed-precision binary floats; 0 = not one.
+Function UXBInterpExtFixedFloatPrecision(ByVal rawKind As String) As Integer
+    Dim kindText As String = UCase(Trim(rawKind))
+    If Left(kindText, 5) = "TYPE_" Then kindText = Mid(kindText, 6)
+    Select Case kindText
+    Case "F80", "EXTENDED", "EXT": Return 64
+    Case "F128", "FLOAT128", "QUAD": Return 113
+    End Select
+    Return 0
+End Function
+
+' S-879: the precision a declared type asks for -- F80/F128 width or the `(n)` of BIGF(n)/BIGD(n)/BALL(n); 0 = none.
+Function UXBInterpExtDeclaredPrecision(ByVal rawKind As String) As Integer
+    Dim fixedBits As Integer = UXBInterpExtFixedFloatPrecision(rawKind)
+    If fixedBits > 0 Then Return fixedBits
+    Dim kindText As String = UCase(Trim(rawKind))
+    Dim p1 As Integer = InStr(kindText, "(")
+    Dim p2 As Integer = InStr(kindText, ")")
+    If p1 > 1 AndAlso p2 > p1 + 1 Then
+        Dim n As Integer = ValInt(Mid(kindText, p1 + 1, p2 - p1 - 1))
+        If n > 0 Then Return n
+    End If
+    Return 0
+End Function
+
 Private Function UXBInterpExtDefaultPrecision(ByVal kindText As String) As Integer
+    Dim declaredBits As Integer = UXBInterpExtDeclaredPrecision(kindText)
+    If declaredBits > 0 Then Return declaredBits
     Select Case UXBInterpExtNormalizeKind(kindText)
     Case "BIGF", "BALL": Return 256
     Case "BIGD": Return 80
@@ -121,12 +155,18 @@ Function UXBInterpExtNumCreate(ByVal rawKind As String, ByVal valueText As Strin
     Dim kindText As String = UXBInterpExtNormalizeKind(rawKind)
     If kindText = "" Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "MIR BIGINIT unknown kind: " & UCase(Trim(rawKind)))
     If Trim(valueText) = "" Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "MIR BIGINIT value cannot be empty")
-    If precisionValue <= 0 Then precisionValue = UXBInterpExtDefaultPrecision(kindText)
+    If precisionValue <= 0 Then precisionValue = UXBInterpExtDefaultPrecision(rawKind)
     If kindText <> "BIGI" And precisionValue <= 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "MIR BIGINIT precision must be positive")
     If UXBInterpExtRuntimeLoad(errText) = 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_NATIVE_ONLY, errText)
 
     Dim initFn As UXBInterpExtInitFn = CPtr(UXBInterpExtInitFn, gUXBInterpExtInitProc)
-    Dim handle As Any Ptr = initFn(StrPtr(kindText), StrPtr(valueText), CLng(precisionValue))
+    ' S-878: F80/F128 go to the runtime under their own name, which applies the IEEE exponent range.
+    Dim initKind As String = kindText
+    Select Case UXBInterpExtFixedFloatPrecision(rawKind)
+    Case 64: initKind = "F80"
+    Case 113: initKind = "F128"
+    End Select
+    Dim handle As Any Ptr = initFn(StrPtr(initKind), StrPtr(valueText), CLng(precisionValue))
     If handle = 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "MIR BIGINIT runtime rejected value for " & kindText)
 
     Dim runtimeText As String
@@ -140,6 +180,19 @@ Function UXBInterpExtNumCreate(ByVal rawKind As String, ByVal valueText As Strin
     Dim resultValue As UXBInterpValue = UXBInterpValueExternal(kindText, 0, runtimeText)
     resultValue.ptrValue = handle
     resultValue.externalPrecision = precisionValue
+    ' S-878: F80/F128 keep their own type name, so a copy that drops externalPrecision still
+    ' resolves to the fixed significand width instead of the BIGF default (256 bits).
+    Select Case UXBInterpExtFixedFloatPrecision(rawKind)
+    Case 64: resultValue.typeName = "F80"
+    Case 113: resultValue.typeName = "F128"
+    Case Else
+        ' S-879: BIGF(n) keeps its spelled precision the same way.
+        If InStr(rawKind, "(") > 0 AndAlso UXBInterpExtDeclaredPrecision(rawKind) > 0 Then
+            Dim spelled As String = UCase(Trim(rawKind))
+            If Left(spelled, 5) = "TYPE_" Then spelled = Mid(spelled, 6)
+            resultValue.typeName = spelled
+        End If
+    End Select
     Return resultValue
 End Function
 
@@ -157,17 +210,28 @@ Function UXBInterpExtNumApplyDeclared(ByRef v As UXBInterpValue, ByRef declaredT
     handled = 0
     ' Hot path (every typed store): no text is built unless the declared type can be a big integer.
     If InStr(declaredType, "BIG") = 0 AndAlso InStr(declaredType, "big") = 0 AndAlso InStr(declaredType, "Big") = 0 _
-       AndAlso InStr(declaredType, "BALL") = 0 AndAlso InStr(declaredType, "ball") = 0 AndAlso InStr(declaredType, "Ball") = 0 Then Return v
+       AndAlso InStr(declaredType, "BALL") = 0 AndAlso InStr(declaredType, "ball") = 0 AndAlso InStr(declaredType, "Ball") = 0 _
+       AndAlso InStr(declaredType, "80") = 0 AndAlso InStr(declaredType, "128") = 0 _
+       AndAlso InStr(UCase(declaredType), "EXT") = 0 AndAlso InStr(UCase(declaredType), "QUAD") = 0 Then Return v
     Dim t As String = UCase(Trim(declaredType))
     If Left(t, 5) = "TYPE_" Then t = Mid(t, 6)
     ' S-416 (2026-12-29): BIGF / BIGD / BALL get the same widening as BIGI; before this a machine number stored into them
     ' kept a stale tag and PRINT showed an empty line on the MIR interpreter.
     Dim bigKind As String = UXBInterpExtNormalizeKind(t)
     If bigKind <> "BIGI" AndAlso bigKind <> "BIGF" AndAlso bigKind <> "BIGD" AndAlso bigKind <> "BALL" Then Return v
-    If UXBInterpExtNumIsValue(v) <> 0 OrElse UXBInterpIsMachineNumeric(v) = 0 Then Return v
+    Dim fixedBits As Integer = UXBInterpExtDeclaredPrecision(t)
+    If UXBInterpExtNumIsValue(v) <> 0 Then
+        ' S-878/S-879: a value of another width stored into F80/F128 or BIGF(n) rounds to the target width.
+        If fixedBits = 0 Then Return v
+        handled = 1
+        If v.externalPrecision = fixedBits Then Return v
+        Dim roundErr As String
+        Return UXBInterpExtNumCreate(t, v.stringValue, fixedBits, roundErr)
+    End If
+    If UXBInterpIsMachineNumeric(v) = 0 Then Return v
     handled = 1
     Dim bigErr As String
-    Return UXBInterpExtNumCreate(bigKind, UXBInterpValueToString(v), 0, bigErr)
+    Return UXBInterpExtNumCreate(t, UXBInterpValueToString(v), 0, bigErr)
 End Function
 
 Private Function UXBInterpExtNumCoerce(ByRef sourceValue As UXBInterpValue, ByRef peerValue As UXBInterpValue, ByRef errText As String) As UXBInterpValue
@@ -178,9 +242,9 @@ Private Function UXBInterpExtNumCoerce(ByRef sourceValue As UXBInterpValue, ByRe
         errText = "MIR external-number arithmetic requires matching kinds or an explicit cast"
         Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, errText)
     End If
-    Dim kindText As String = UXBInterpExtNormalizeKind(peerValue.typeName)
     Dim precisionValue As Integer = peerValue.externalPrecision
-    Return UXBInterpExtNumCreate(kindText, UXBInterpValueToString(sourceValue), precisionValue, errText)
+    If UXBInterpExtFixedFloatPrecision(peerValue.typeName) > 0 Then precisionValue = UXBInterpExtFixedFloatPrecision(peerValue.typeName)
+    Return UXBInterpExtNumCreate(peerValue.typeName, UXBInterpValueToString(sourceValue), precisionValue, errText)
 End Function
 
 Function UXBInterpExtNumBinary(ByVal opName As String, ByRef leftValueRaw As UXBInterpValue, ByRef rightValueRaw As UXBInterpValue, ByRef errText As String) As UXBInterpValue
@@ -193,17 +257,32 @@ Function UXBInterpExtNumBinary(ByVal opName As String, ByRef leftValueRaw As UXB
     If kindText = "" Or kindText <> UXBInterpExtNormalizeKind(rightValue.typeName) Then
         Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, "MIR external-number arithmetic requires matching kinds or an explicit cast")
     End If
-    Dim precisionValue As Integer = leftValue.externalPrecision
-    If rightValue.externalPrecision > precisionValue Then precisionValue = rightValue.externalPrecision
+    ' S-878: the result kind follows the promotion rule BIGF > F128 > F80; a fixed-width result uses
+    ' exactly its significand width (no wider intermediate, so F80 + F80 rounds like F80).
+    Dim leftPrecision As Integer = leftValue.externalPrecision
+    If leftPrecision <= 0 Then leftPrecision = UXBInterpExtDefaultPrecision(leftValue.typeName)
+    Dim rightPrecision As Integer = rightValue.externalPrecision
+    If rightPrecision <= 0 Then rightPrecision = UXBInterpExtDefaultPrecision(rightValue.typeName)
+    Dim resultKindRaw As String = leftValue.typeName
+    If UXBInterpExtFixedFloatPrecision(leftValue.typeName) > 0 Then
+        If UXBInterpExtFixedFloatPrecision(rightValue.typeName) = 0 OrElse rightPrecision > leftPrecision Then resultKindRaw = rightValue.typeName
+    End If
+    Dim precisionValue As Integer = UXBInterpExtFixedFloatPrecision(resultKindRaw)
+    If precisionValue = 0 Then
+        precisionValue = leftPrecision
+        If rightPrecision > precisionValue Then precisionValue = rightPrecision
+    End If
     Dim opUpper As String = UCase(Trim(opName))
-    If opUpper = "DIV" OrElse opUpper = "IDIV" Then
-        Dim zeroValue As UXBInterpValue = UXBInterpExtNumCreate(kindText, "0", precisionValue, errText)
+    Dim fixedResultBits As Integer = UXBInterpExtFixedFloatPrecision(resultKindRaw)
+    ' S-878: F80/F128 are IEEE floats (x / 0 = INF, 0 / 0 = NAN); the divisor check is the big kinds' rule.
+    If fixedResultBits = 0 AndAlso (opUpper = "DIV" OrElse opUpper = "IDIV") Then
+        Dim zeroValue As UXBInterpValue = UXBInterpExtNumCreate(resultKindRaw, "0", precisionValue, errText)
         If UXBInterpIsError(zeroValue) <> 0 Then Return zeroValue
         Dim divisorCmp As Long = UXBInterpExtNumCompare(rightValue, zeroValue, errText)
         If divisorCmp = UXB_INTERP_EXT_CMP_ERROR Then Return UXBInterpValueError(UXB_INTERP_ERR_RUNTIME_SERVICE, errText)
         If divisorCmp = 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_BAD_ARGUMENT, kindText & " operation failed: /")
     End If
-    Dim resultValue As UXBInterpValue = UXBInterpExtNumCreate(kindText, "0", precisionValue, errText)
+    Dim resultValue As UXBInterpValue = UXBInterpExtNumCreate(resultKindRaw, "0", precisionValue, errText)
     If UXBInterpIsError(resultValue) <> 0 Then Return resultValue
 
     Dim symbolName As String
@@ -234,6 +313,12 @@ Function UXBInterpExtNumBinary(ByVal opName As String, ByRef leftValueRaw As UXB
         If binaryProc = 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_RUNTIME_SERVICE, "MIR external-number symbol missing: " & symbolName)
         Dim binaryFn As UXBInterpExtBinaryFn = CPtr(UXBInterpExtBinaryFn, binaryProc)
         binaryFn(leftValue.ptrValue, rightValue.ptrValue, resultValue.ptrValue)
+        If fixedResultBits > 0 Then
+            Dim rangeProc As Any Ptr = UXBInterpExtGetProcAddress(gUXBInterpExtModule, StrPtr("uxb_bigf_fix_range"))
+            If rangeProc = 0 Then Return UXBInterpValueError(UXB_INTERP_ERR_RUNTIME_SERVICE, "MIR external-number symbol missing: uxb_bigf_fix_range")
+            Dim rangeFn As UXBInterpExtFixRangeFn = CPtr(UXBInterpExtFixRangeFn, rangeProc)
+            rangeFn(resultValue.ptrValue, CLng(fixedResultBits))
+        End If
     End If
 
     If UXBInterpExtSerialize(kindText, resultValue.ptrValue, resultValue.stringValue, errText) = 0 Then

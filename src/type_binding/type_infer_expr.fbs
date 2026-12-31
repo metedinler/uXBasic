@@ -1,5 +1,6 @@
 #ifndef UXB_TYPE_INFER_EXPR_FBS
 #define UXB_TYPE_INFER_EXPR_FBS
+#include once "../common/task_context_names.fbs"
 #include once "type_registry.fbs"
 #include once "type_check_call.fbs"
 #include once "type_rules.fbs"
@@ -8,6 +9,7 @@
 #include once "../semantic/ast_name_index.fbs"
 
 #include once "type_infer_expr_decl.fbs"
+#include once "../semantic/mir_operator_resolution.fbs"
 
 Private Function UXBStep3InferChild(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByVal childPos As Integer, ByRef typeOut As String, ByRef errText As String) As Integer
     ' Hybrid AST support:
@@ -2018,7 +2020,15 @@ Function UXBStep3InferExprType(ByRef ps As ParseState, ByVal nodeIdx As Integer,
         Dim childT As String
         If UXBStep3InferChild(ps, nodeIdx, 0, childT, errText) = 0 Then Return 0
         Dim opText As String = UXBStep3NodeOpText(ps, nodeIdx)
-        If opText = "LNOT" Or opText = "!" Then
+        If opText = "@" Then
+            ' S-330: `@x` is VARPTR(x), a byte pointer; PEEK/POKE on it take the NATIVE path.
+            Dim addrOperand As Integer = ps.ast.nodes(nodeIdx).left
+            If addrOperand = -1 Then addrOperand = ps.ast.nodes(nodeIdx).right
+            If addrOperand <> -1 AndAlso UCase(Trim(ps.ast.nodes(addrOperand).kind)) <> "IDENT" Then
+                errText = "type: @ requires a variable name, got " & ps.ast.nodes(addrOperand).kind: Return 0
+            End If
+            typeOut = TYPE_PTR
+        ElseIf opText = "LNOT" Or opText = "!" Then
             typeOut = TYPE_BOOL
         ElseIf opText = "NOT" Then
             If UXBStep3TypeCanonical(childT) = TYPE_BOOL Then

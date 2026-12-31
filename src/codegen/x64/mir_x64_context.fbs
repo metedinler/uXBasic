@@ -603,6 +603,7 @@ Sub MIRX64EnsureMemoryModeHelpers(ByRef cg As MIRX64Context)
     cg.memoryModeHelpersEmitted = 1
 
     MIRX64EmitExtern cg, "extern memmove"
+    MIRX64EmitExtern cg, "extern __uxb_rt_native_range_ok"
     MIRX64EmitExtern cg, "extern CreateFileMappingA"
     MIRX64EmitExtern cg, "extern MapViewOfFile"
     MIRX64EmitExtern cg, "extern UnmapViewOfFile"
@@ -852,6 +853,23 @@ Sub MIRX64EnsureMemoryModeHelpers(ByRef cg As MIRX64Context)
     MIRX64EmitHelperLine cg, "    jnz .memref_chk_fail"
     MIRX64EmitHelperLine cg, "    cmp qword [rel __uxb_memref_overflow], 0"
     MIRX64EmitHelperLine cg, "    jne .memref_chk_fail"
+    ' S-317/S-491: an address outside every uXBasic buffer must still be committed process memory
+    ' (a CALL(DLL) PTR handle used as an address crashed here). rcx/rdx are kept for the caller;
+    ' rsp is realigned for the Win64 call whatever depth this helper was reached at.
+    MIRX64EmitHelperLine cg, "    push rcx"
+    MIRX64EmitHelperLine cg, "    push rdx"
+    MIRX64EmitHelperLine cg, "    push rbp"
+    MIRX64EmitHelperLine cg, "    mov rbp, rsp"
+    MIRX64EmitHelperLine cg, "    and rsp, -16"
+    MIRX64EmitHelperLine cg, "    sub rsp, 32"
+    MIRX64EmitHelperLine cg, "    mov rdx, [rel __uxb_memref_width]"
+    MIRX64EmitHelperLine cg, "    call __uxb_rt_native_range_ok"
+    MIRX64EmitHelperLine cg, "    mov rsp, rbp"
+    MIRX64EmitHelperLine cg, "    pop rbp"
+    MIRX64EmitHelperLine cg, "    pop rdx"
+    MIRX64EmitHelperLine cg, "    pop rcx"
+    MIRX64EmitHelperLine cg, "    test eax, eax"
+    MIRX64EmitHelperLine cg, "    jz .memref_chk_fail"
     MIRX64EmitHelperLine cg, ".memref_chk_ok:"
     MIRX64EmitHelperLine cg, "    mov eax, 1"
     MIRX64EmitHelperLine cg, "    jmp .memref_chk_ret"
