@@ -47,6 +47,11 @@ SUB SleepMilliseconds(milliseconds AS U32)
     CALL(DLL, "uxdatetime.dll", "uxdatetime_sleep", VOID, CDECL, "U32", milliseconds)
 END SUB
 
+' 1 when the last ParseUtc/AddMilliseconds/DifferenceMilliseconds succeeded (-1 is also a valid instant).
+FUNCTION LastOk() AS I32
+    RETURN CALL(DLL, "uxdatetime.dll", "uxdatetime_ok", I32, CDECL)
+END FUNCTION
+
 FUNCTION ErrorText() AS STRING
     RETURN CALL(DLL, "uxdatetime.dll", "uxdatetime_error", STRPTR, CDECL)
 END FUNCTION
