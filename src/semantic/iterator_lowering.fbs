@@ -1323,3 +1323,177 @@ Private Function MIRLowerSetEachLoopLegacy(ByRef ps As ParseState, ByVal stmtIdx
 End Function
 
 #endif
+
+' S-849 / K2-A: PRINT koleksiyon icerigini basar -- LIST [1, 2, 3], SET {1, 2}, DICT {"a": 1}.
+' Dort motor ayni kanonik MIR yerlesiklerini (LISTLEN/LISTGET, SETLEN/SETMEMBERAT,
+' DICTLEN/DICTKEYAT/DICTVALUEAT) zaten tasidigi icin dongu burada MIR olarak kurulur;
+' metin ogeler tirnakla, ic ice koleksiyonlar ozyinelemeyle basilir.
+Declare Function MIRLowerPrintCollection(ByRef module As MIRModule, ByVal fnIdx As Integer, ByRef blkIdx As Integer, ByRef tempSeed As Integer, ByRef handleName As String, ByRef collType As String, ByVal depth As Integer, ByRef errText As String) As Integer
+' Koleksiyon turu: ad ise bildirilen tur, degilse ortak tur cikarimi (FOR EACH ile ayni yol).
+Function MIRPrintCollTypeOf(ByRef ps As ParseState, ByVal node As Integer, ByRef typeOut As String) As Integer
+    typeOut = ""
+    If node < 0 Or node >= ps.ast.count Then Return 0
+    Dim k As String = UCase(Trim(ps.ast.nodes(node).kind))
+    If k = "IDENT" Or k = "IDENTIFIER" Or k = "VAR" Or k = "VAR_REF" Then
+        If UXBFindDeclaredTypeForMemoryOperand(ps, ps.ast.nodes(node).value, typeOut) = 0 Then typeOut = "": Return 0
+        Return 1
+    End If
+    Dim inferErr As String
+    If UXBStep3InferExprType(ps, node, typeOut, inferErr) = 0 Then typeOut = "": Return 0
+    Return 1
+End Function
+
+' S-849: 1 iken koleksiyon basimi PRINT # yoluna gider (FILE_PRINT_ITEM deger, ";"); FILE_PRINT_BEGIN/END cagiran tarafindadir.
+Dim Shared gMirPrintCollFile As Integer
+
+Private Sub MIRPrintCollEmit(ByRef module As MIRModule, ByVal fnIdx As Integer, ByRef blkIdx As Integer, ByRef tempSeed As Integer, ByRef valueName As String)
+    If gMirPrintCollFile <> 0 Then
+        Dim sepC As String = MIRNextTemp(tempSeed)
+        MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_LOAD_CONST, sepC, 1, Chr(34) & ";" & Chr(34)
+        MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, "", 3, "FILE_PRINT_ITEM", valueName, sepC
+    Else
+        MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, "", 2, "PRINT", valueName
+    End If
+End Sub
+
+Function MIRPrintCollNormType(ByRef t As String) As String
+    Dim s As String = UCase(Trim(t))
+    If Left(s, 5) = "TYPE_" Then s = Mid(s, 6)
+    Return s
+End Function
+
+Function MIRPrintCollKind(ByRef t As String) As String
+    Dim s As String = MIRPrintCollNormType(t)
+    If s = "LIST" Or Left(s, 8) = "LIST OF " Then Return "LIST"
+    If s = "SET" Or Left(s, 7) = "SET OF " Then Return "SET"
+    If s = "DICT" Or Left(s, 8) = "DICT OF " Then Return "DICT"
+    Return ""
+End Function
+
+' "DICT OF K, V" -> K ve V (ust duzey virgul; ic ice "OF" icindeki virguller atlanmaz cunku
+' yalniz DICT degerleri virgul tasir ve anahtar ic ice olamaz).
+Private Sub MIRPrintCollDictTypes(ByRef t As String, ByRef keyT As String, ByRef valT As String)
+    keyT = "": valT = ""
+    Dim s As String = MIRPrintCollNormType(t)
+    If Left(s, 8) <> "DICT OF " Then Exit Sub
+    s = Trim(Mid(s, 9))
+    Dim c As Integer = InStr(s, ",")
+    If c = 0 Then keyT = s: Exit Sub
+    keyT = Trim(Left(s, c - 1))
+    valT = Trim(Mid(s, c + 1))
+End Sub
+
+Private Sub MIRPrintCollText(ByRef module As MIRModule, ByVal fnIdx As Integer, ByRef blkIdx As Integer, ByRef tempSeed As Integer, ByRef txt As String)
+    Dim c As String = MIRNextTemp(tempSeed)
+    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_LOAD_CONST, c, 1, Chr(34) & txt & Chr(34)
+    MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "STRING"
+    MIRPrintCollEmit module, fnIdx, blkIdx, tempSeed, c
+End Sub
+
+Private Function MIRPrintCollQuote(ByRef module As MIRModule, ByVal fnIdx As Integer, ByRef blkIdx As Integer, ByRef tempSeed As Integer) As String
+    Dim codeName As String = MIRNextTemp(tempSeed)
+    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_LOAD_CONST, codeName, 1, "34"
+    MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "I32"
+    Dim qName As String = MIRNextTemp(tempSeed)
+    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, qName, 2, "CHR", codeName
+    MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "STRING"
+    Return qName
+End Function
+
+Private Function MIRPrintCollValue(ByRef module As MIRModule, ByVal fnIdx As Integer, ByRef blkIdx As Integer, ByRef tempSeed As Integer, ByRef valueName As String, ByRef valueType As String, ByVal depth As Integer, ByRef errText As String) As Integer
+    If MIRPrintCollKind(valueType) <> "" Then
+        Return MIRLowerPrintCollection(module, fnIdx, blkIdx, tempSeed, valueName, valueType, depth + 1, errText)
+    End If
+    Dim isText As Integer = IIf(MIRPrintCollNormType(valueType) = "STRING", 1, 0)
+    Dim q As String
+    If isText <> 0 Then
+        q = MIRPrintCollQuote(module, fnIdx, blkIdx, tempSeed)
+        MIRPrintCollEmit module, fnIdx, blkIdx, tempSeed, q
+    End If
+    MIRPrintCollEmit module, fnIdx, blkIdx, tempSeed, valueName
+    If isText <> 0 Then MIRPrintCollEmit module, fnIdx, blkIdx, tempSeed, q
+    Return 1
+End Function
+
+Function MIRLowerPrintCollection(ByRef module As MIRModule, ByVal fnIdx As Integer, ByRef blkIdx As Integer, ByRef tempSeed As Integer, ByRef handleName As String, ByRef collType As String, ByVal depth As Integer, ByRef errText As String) As Integer
+    If depth > 16 Then errText = "UXB_PRINT_COLLECTION: collection nesting deeper than 16 levels": Return 0
+    Dim kind As String = MIRPrintCollKind(collType)
+    Dim s As String = MIRPrintCollNormType(collType)
+    Dim elemT As String = "", keyT As String = "", valT As String = ""
+    Dim lenOp As String, openTxt As String, closeTxt As String
+    Select Case kind
+    Case "LIST": lenOp = "LISTLEN": openTxt = "[": closeTxt = "]"
+        If Left(s, 8) = "LIST OF " Then elemT = Trim(Mid(s, 9))
+    Case "SET": lenOp = "SETLEN": openTxt = "{": closeTxt = "}"
+        If Left(s, 7) = "SET OF " Then elemT = Trim(Mid(s, 8))
+    Case "DICT": lenOp = "DICTLEN": openTxt = "{": closeTxt = "}"
+        MIRPrintCollDictTypes collType, keyT, valT
+        If keyT = "" Then keyT = "STRING"
+    Case Else
+        errText = "UXB_PRINT_COLLECTION: not a collection type: " & collType: Return 0
+    End Select
+    MIRPrintCollText module, fnIdx, blkIdx, tempSeed, openTxt
+    Dim lenName As String = MIRNextTemp(tempSeed)
+    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, lenName, 2, lenOp, handleName
+    MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "I32"
+    Dim idx As String = MIRNextTemp(tempSeed)
+    Dim zero As String = MIRNextTemp(tempSeed)
+    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_LOAD_CONST, zero, 1, "0"
+    MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "I32"
+    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_STORE_VAR, idx, 1, zero
+    Dim checkBlock As Integer = MIRAllocBlock(module, fnIdx)
+    Dim sepBlock As Integer = MIRAllocBlock(module, fnIdx)
+    Dim itemBlock As Integer = MIRAllocBlock(module, fnIdx)
+    Dim doneBlock As Integer = MIRAllocBlock(module, fnIdx)
+    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_JMP, "", 1, LTrim(Str(checkBlock))
+    blkIdx = checkBlock
+    Dim cmp As String = MIRNextTemp(tempSeed)
+    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_LT, cmp, 2, idx, lenName
+    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_JZ, "", 2, cmp, LTrim(Str(doneBlock))
+    ' Ilk ogeden once ayirici yok: idx = 0 ise dogrudan ogeye.
+    Dim first As String = MIRNextTemp(tempSeed)
+    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_EQ, first, 2, idx, zero
+    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_JNZ, "", 2, first, LTrim(Str(itemBlock))
+    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_JMP, "", 1, LTrim(Str(sepBlock))
+    blkIdx = sepBlock
+    MIRPrintCollText module, fnIdx, blkIdx, tempSeed, ", "
+    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_JMP, "", 1, LTrim(Str(itemBlock))
+    blkIdx = itemBlock
+    If kind = "DICT" Then
+        Dim keyName As String = MIRNextTemp(tempSeed)
+        MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, keyName, 3, "DICTKEYAT", handleName, idx
+        MIRSetLastInstructionMetadata module, fnIdx, blkIdx, keyT
+        If MIRPrintCollValue(module, fnIdx, blkIdx, tempSeed, keyName, keyT, depth, errText) = 0 Then Return 0
+        MIRPrintCollText module, fnIdx, blkIdx, tempSeed, ": "
+        Dim dv As String = MIRNextTemp(tempSeed)
+        MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, dv, 3, "DICTVALUEAT", handleName, idx
+        If valT <> "" Then MIRSetLastInstructionMetadata module, fnIdx, blkIdx, valT
+        If MIRPrintCollValue(module, fnIdx, blkIdx, tempSeed, dv, valT, depth, errText) = 0 Then Return 0
+    Else
+        Dim ev As String = MIRNextTemp(tempSeed)
+        MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, ev, 3, IIf(kind = "LIST", "LISTGET", "SETMEMBERAT"), handleName, idx
+        If kind = "SET" Then
+            ' S-853 ile ayni: SET ogesi her motorda metin olarak tutulur; tirnak yalniz SET OF STRING icin.
+            MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "STRING"
+            If MIRPrintCollNormType(elemT) = "STRING" Then
+                If MIRPrintCollValue(module, fnIdx, blkIdx, tempSeed, ev, "STRING", depth, errText) = 0 Then Return 0
+            Else
+                MIRPrintCollEmit module, fnIdx, blkIdx, tempSeed, ev
+            End If
+        Else
+            If elemT <> "" Then MIRSetLastInstructionMetadata module, fnIdx, blkIdx, elemT
+            If MIRPrintCollValue(module, fnIdx, blkIdx, tempSeed, ev, elemT, depth, errText) = 0 Then Return 0
+        End If
+    End If
+    Dim one As String = MIRNextTemp(tempSeed)
+    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_LOAD_CONST, one, 1, "1"
+    MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "I32"
+    Dim inc As String = MIRNextTemp(tempSeed)
+    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_ADD, inc, 2, idx, one
+    MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "I32"
+    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_STORE_VAR, idx, 1, inc
+    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_JMP, "", 1, LTrim(Str(checkBlock))
+    blkIdx = doneBlock
+    MIRPrintCollText module, fnIdx, blkIdx, tempSeed, closeTxt
+    Return 1
+End Function

@@ -977,6 +977,19 @@ Private Function Step3BindDeclarations(ByRef ps As ParseState, ByRef errText As 
                 If UXBStep3SymbolFindExact(ps.ast.nodes(i).value, symKind, scopeId) = -1 Then
                     If UXBStep3SymbolAdd(ps.ast.nodes(i).value, symKind, UXBStep3TypeCanonical(declType), scopeId, i, errText) = -1 Then Return 0
                 End If
+                ' S-162/S-354: ad alani duzeyindeki DIM nitelikli bir GENEL depodur ("NS.NV"); her yerden
+                ' `NS.NV` ile okunur. Ad alani kapsaminin yaninda genel kapsama da eklenir (PRINT N.v).
+                If symKind = SYM_VAR AndAlso InStr(ps.ast.nodes(i).value, ".") > 0 AndAlso scopeId > 0 Then
+                    Dim nsOwner As Integer = scopeId - 1
+                    If nsOwner >= 0 AndAlso nsOwner < ps.ast.count Then
+                        Dim nsOwnerKind As String = Step3NodeKind(ps, nsOwner)
+                        If nsOwnerKind = "NAMESPACE_STMT" Or nsOwnerKind = "MODULE_STMT" Then
+                            If UXBStep3SymbolFindExact(ps.ast.nodes(i).value, SYM_VAR, 0) = -1 Then
+                                If UXBStep3SymbolAdd(ps.ast.nodes(i).value, SYM_VAR, UXBStep3TypeCanonical(declType), 0, i, errText) = -1 Then Return 0
+                            End If
+                        End If
+                    End If
+                End If
             End If
         Case "TYPE_FIELD", "CLASS_FIELD", "CLASS_PROPERTY_DECL"
             Dim fType As String
@@ -1847,7 +1860,7 @@ Private Function Step3ValidateEachStaticSourceWrites(ByRef ps As ParseState, ByV
         ElseIf candidateKind = "CALL_EXPR" Or candidateKind = "CALL_STMT" Or candidateKind = "CALL" Then
             Dim calleeName As String = UCase(Trim(ps.ast.nodes(candidate).value))
             If calleeName = "LISTADD" Or calleeName = "LISTREMOVE" Or calleeName = "LISTSET" Or calleeName = "LISTCLEAR" Or _
-               calleeName = "DICTSET" Or calleeName = "DICTCLEAR" Or calleeName = "SETADD" Or calleeName = "SETREMOVE" Or calleeName = "SETCLEAR" Then
+               calleeName = "DICTSET" Or calleeName = "DICTCLEAR" Or calleeName = "DICTREMOVE" Or calleeName = "SETADD" Or calleeName = "SETREMOVE" Or calleeName = "SETCLEAR" Then
                 Dim firstArg As Integer = Step3ChildAt(ps, candidate, 0)
                 Dim firstArgRoot As String
                 If Step3EachLValueRootName(ps, firstArg, firstArgRoot) <> 0 And UCase(firstArgRoot) = UCase(sourceName) Then
@@ -2044,6 +2057,21 @@ Private Function Step3AccessFindClassNode(ByRef ps As ParseState, ByRef classNam
     Return -1
 End Function
 
+
+' S-414 A (Codex+Claude ortak karar 2026-12-30): RESTRICTED siniri en ic MODULE/NAMESPACE blogudur; blok yoksa dosya
+' tek modul (-1). #INCLUDE metinsel oldugundan ayni modulde kalir.
+Private Function Step3RestrictedModuleOf(ByRef ps As ParseState, ByVal nodeIdx As Integer) As Integer
+    Dim up As Integer = nodeIdx
+    Dim guard As Integer = 0
+    Do While up >= 0 AndAlso up < ps.ast.count AndAlso guard < 100000
+        guard += 1
+        Dim k As String = UCase(Trim(ps.ast.nodes(up).kind))
+        If k = "MODULE_STMT" Or k = "NAMESPACE_STMT" Then Return up
+        up = ps.ast.nodes(up).parent
+    Loop
+    Return -1
+End Function
+
 Private Function Step3ValidateMemberAccess(ByRef ps As ParseState, ByRef errText As String, ByRef failureNodeOut As Integer) As Integer
     Dim f As Integer
     For f = 0 To ps.ast.count - 1
@@ -2088,6 +2116,15 @@ Private Function Step3ValidateMemberAccess(ByRef ps As ParseState, ByRef errText
             If declClass = "" Then classNode = Step3AccessFindClassNode(ps, baseName)
         Loop
         If declClass = "" Then Continue For
+        If accessText = "RESTRICTED" Then
+            Dim rDecl As Integer = Step3AccessFindClassNode(ps, declClass)
+            If Step3RestrictedModuleOf(ps, rDecl) <> Step3RestrictedModuleOf(ps, f) Then
+                errText = "type: UXB_ACCESS_DENIED: RESTRICTED field " & declClass & "." & member & " can only be used inside the module (MODULE/NAMESPACE) that declares class " & declClass
+                failureNodeOut = f
+                Return 0
+            End If
+            Continue For
+        End If
         If accessText <> "PRIVATE" AndAlso accessText <> "PROTECTED" Then Continue For
 
         Dim encClass As String = ""
@@ -2506,7 +2543,7 @@ Private Function Step3ValidateGenericCollectionBuiltins(ByRef ps As ParseState, 
         If k <> "CALL_EXPR" And k <> "CALL_STMT" Then Continue For
         Dim collectionCall As String = UCase(Trim(ps.ast.nodes(i).value))
         If collectionCall <> "LISTLEN" And collectionCall <> "LISTGET" And collectionCall <> "LISTADD" And collectionCall <> "LISTSET" And collectionCall <> "LISTREMOVE" And collectionCall <> "LISTCLEAR" And _
-           collectionCall <> "DICTLEN" And collectionCall <> "DICTSET" And collectionCall <> "DICTHAS" And collectionCall <> "DICTGET" And collectionCall <> "DICTCLEAR" And _
+           collectionCall <> "DICTLEN" And collectionCall <> "DICTSET" And collectionCall <> "DICTHAS" And collectionCall <> "DICTGET" And collectionCall <> "DICTCLEAR" And collectionCall <> "DICTREMOVE" And _
            collectionCall <> "SETLEN" And collectionCall <> "SETADD" And collectionCall <> "SETHAS" And collectionCall <> "SETREMOVE" And collectionCall <> "SETCLEAR" Then Continue For
         Dim firstArg As Integer = Step3ChildAt(ps, i, 0)
         If firstArg = -1 Then Continue For
@@ -2547,7 +2584,7 @@ Private Function Step3ValidateGenericCollectionBuiltins(ByRef ps As ParseState, 
         ElseIf collectionCall = "DICTSET" Then
             If Step3ValidateGenericCollectionArg(ps, i, Step3ChildAt(ps, i, 1), keyType, errText) = 0 Then Return 0
             argPos = 2
-        ElseIf collectionCall = "DICTHAS" Or collectionCall = "DICTGET" Then
+        ElseIf collectionCall = "DICTHAS" Or collectionCall = "DICTGET" Or collectionCall = "DICTREMOVE" Then
             argPos = 1
             If Step3ValidateGenericCollectionArg(ps, i, Step3ChildAt(ps, i, argPos), keyType, errText) = 0 Then Return 0
             Continue For

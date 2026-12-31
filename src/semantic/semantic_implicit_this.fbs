@@ -44,6 +44,18 @@ Dim Shared gSemImplicitThisSkipNode As Integer       ' receiver node just create
 ' S-337: per-object ARRAY field names of the class hierarchy (filled by SemImplicitThisCollectMembers). A bare
 ' `vals(i)` naming one becomes `THIS.vals(i)`, the same shape as `obj.vals(i)` from outside the class.
 Dim Shared gSemImplicitThisArrayFields As String
+' S-868 (2026-12-30): STATIC (sinif duzeyi) alanlar `|AD:SinifAdi|`; govdede ciplak ad -> `SinifAdi.ad` (disaridan yazimla ayni sekil).
+' Onceden ciplak ad hicbir seye baglanmiyordu: STATIC METHOD icinde `toplam += k` her cagrida 0'dan basliyordu (dort motor).
+Dim Shared gSemImplicitThisStaticFields As String
+
+Private Function SemImplicitThisStaticFieldOwner(ByRef nameText As String) As String
+    Dim key As String = "|" & UCase(Trim(nameText)) & ":"
+    Dim p As Integer = InStr(gSemImplicitThisStaticFields, key)
+    If p = 0 Then Return ""
+    Dim s As Integer = p + Len(key)
+    Dim e As Integer = InStr(s, gSemImplicitThisStaticFields, "|")
+    Return Mid(gSemImplicitThisStaticFields, s, e - s)
+End Function
 
 Private Function SemImplicitThisHasName(ByRef setText As String, ByRef nameText As String) As Integer
     Return IIf(InStr(setText, "|" & UCase(Trim(nameText)) & "|") > 0, 1, 0)
@@ -88,6 +100,7 @@ Private Sub SemImplicitThisCollectMembers(ByRef ps As ParseState, ByVal classNod
     methodSet = "|"
     staticSet = "|"
     gSemImplicitThisArrayFields = "|"
+    gSemImplicitThisStaticFields = "|"
     Dim cur As Integer
     cur = classNode
     Dim hop As Integer
@@ -113,6 +126,9 @@ Private Sub SemImplicitThisCollectMembers(ByRef ps As ParseState, ByVal classNod
                 Loop
                 If isStatic = 0 And isArray = 0 Then SemImplicitThisAddName fieldSet, ps.ast.nodes(ch).value
                 If isStatic = 0 And isArray <> 0 Then SemImplicitThisAddName gSemImplicitThisArrayFields, ps.ast.nodes(ch).value
+                If isStatic <> 0 And isArray = 0 AndAlso SemImplicitThisStaticFieldOwner(ps.ast.nodes(ch).value) = "" Then
+                    gSemImplicitThisStaticFields &= UCase(Trim(ps.ast.nodes(ch).value)) & ":" & Trim(ps.ast.nodes(cur).value) & "|"
+                End If
             ElseIf ck = "CLASS_METHOD_DECL" Then
                 If SemImplicitThisChildHasFlag(ps, ch, "CLASS_METHOD_FLAG", "STATIC") = 0 Then
                     SemImplicitThisAddName methodSet, ps.ast.nodes(ch).value
@@ -166,6 +182,21 @@ Private Sub SemImplicitThisWalk(ByRef ps As ParseState, ByVal nodeIdx As Integer
     key = UCase(Trim(ps.ast.nodes(nodeIdx).value))
 
     If k = "IDENT" Then
+        If key <> "THIS" And key <> "ME" And key <> "SUPER" And key <> "" And nodeIdx <> gSemImplicitThisSkipNode _
+           AndAlso SemImplicitThisHasName(localSet, key) = 0 AndAlso SemImplicitThisHasName(fieldSet, key) = 0 Then
+            Dim sOwner As String = SemImplicitThisStaticFieldOwner(key)
+            If sOwner <> "" Then
+                ' S-868: ciplak STATIC alan adi -> SinifAdi.alan (her govdede: ornek, STATIC metot, kurucu, ozellik)
+                Dim sln2 As Integer = ps.ast.nodes(nodeIdx).lineNo, scn2 As Integer = ps.ast.nodes(nodeIdx).colNo
+                Dim ownerNode As Integer = ASTNewNode(ps.ast, "IDENT", sOwner, "", sln2, scn2)
+                gSemImplicitThisSkipNode = ownerNode
+                ps.ast.nodes(nodeIdx).kind = "FIELD_EXPR"
+                ps.ast.nodes(nodeIdx).op = "."
+                ASTSetLeft ps.ast, nodeIdx, ownerNode
+                rewrites += 1
+                Exit Sub
+            End If
+        End If
         If key <> "THIS" And key <> "ME" And key <> "SUPER" And key <> "" And nodeIdx <> gSemImplicitThisSkipNode Then
             If SemImplicitThisHasName(fieldSet, key) <> 0 And SemImplicitThisHasName(localSet, key) = 0 Then
                 If gSemImplicitThisStaticCtx <> 0 Then
@@ -326,7 +357,7 @@ Private Function SemRewriteImplicitThis(ByRef ps As ParseState, ByRef errText As
         Dim fieldSet As String
         Dim methodSet As String
         SemImplicitThisCollectMembers ps, i, fieldSet, methodSet, gSemImplicitThisStaticSet
-        If fieldSet = "|" And methodSet = "|" And gSemImplicitThisStaticSet = "|" Then Continue For
+        If fieldSet = "|" And methodSet = "|" And gSemImplicitThisStaticSet = "|" And gSemImplicitThisStaticFields = "|" Then Continue For
         gSemImplicitThisClassName = Trim(ps.ast.nodes(i).value)
 
         Dim rewrites As Integer

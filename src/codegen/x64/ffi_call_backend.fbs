@@ -8,6 +8,7 @@ Type FfiX64CallPlanEntry
     signatureText As String
     callingConventionText As String
     argumentCount As Integer
+    argTypesText As String   ' S-869: "PTR,I32" (bos = tur listesi yazilmadi)
 End Type
 
 Private Function FfiCallCStringEscape(ByRef textIn As String) As String
@@ -319,6 +320,7 @@ Private Function FfiCallReadDllEntry(ByRef ps As ParseState, ByVal nodeIdx As In
     If FfiCallNodeIndexValid(ps, typeListNode) <> 0 Then
         If UCase(ps.ast.nodes(typeListNode).kind) = "STRING" Then
             If FfiCallLooksLikeArgTypeList(ps.ast.nodes(typeListNode).value) <> 0 Then
+                entryOut.argTypesText = UCase(Trim(ps.ast.nodes(typeListNode).value))
                 argStartPos += 1
             ElseIf argc > argStartPos + 1 Then
                 ' Parser validation is the normal gate. Keep the x64 FFI plan
@@ -432,12 +434,113 @@ Private Function FfiCallResolverCsv(entries() As FfiX64CallPlanEntry, ByVal entr
     Return 1
 End Function
 
+' S-869: tur listesinde k. (1 tabanli) bagimsiz degisken PTR mi?
+Private Function FfiCallArgIsPtr(ByRef e As FfiX64CallPlanEntry, ByVal k As Integer) As Integer
+    Dim t As String = Trim(e.argTypesText)
+    If t = "" Then Return 0
+    Dim n As Integer = 1
+    Dim startPos As Integer = 1
+    Do
+        Dim c As Integer = InStr(startPos, t, ",")
+        Dim part As String
+        If c = 0 Then part = Mid(t, startPos) Else part = Mid(t, startPos, c - startPos)
+        If n = k Then Return IIf(UCase(Trim(part)) = "PTR", 1, 0)
+        If c = 0 Then Exit Do
+        startPos = c + 1
+        n += 1
+    Loop
+    Return 0
+End Function
+
+' S-869: uxffi ile ayni kural -- adi _free/_destroy/_release/_close ile biten (ya da free/close) cagri ilk PTR jetonunu tuketir.
+Private Function FfiCallIsReleaseLike(ByRef symRaw As String) As Integer
+    Dim s As String = LCase(Trim(symRaw))
+    If s = "free" Or s = "close" Then Return 1
+    If Right(s, 5) = "_free" Or Right(s, 8) = "_destroy" Or Right(s, 8) = "_release" Or Right(s, 6) = "_close" Then Return 1
+    Return 0
+End Function
+
 Private Function FfiCallResolverCText(entries() As FfiX64CallPlanEntry, ByVal entryCount As Integer, ByRef cOut As String) As Integer
     cOut = "/* uXBasic generated x64 FFI resolver */" & Chr(10)
     cOut &= "#include <windows.h>" & Chr(10)
     cOut &= "#include <stdint.h>" & Chr(10)
     cOut &= "#include <stdio.h>" & Chr(10)
     cOut &= "#include <string.h>" & Chr(10) & Chr(10)
+    cOut &= "/* S-869: MIR yorumlayicisinin uxffi koprusuyle AYNI tutamac jetonu (runtime_ext/uxffi/uxffi.c S-653):" & Chr(10)
+    cOut &= "   DLL'in dondurdugu PTR 32 bitlik jetona cevrilir; bagimsiz degisken jetonsa canli tablodan cozulur," & Chr(10)
+    cOut &= "   serbest birakilmis (bayat) jeton program durdurularak reddedilir; jeton olmayan gercek adres oldugu gibi gecer. */" & Chr(10)
+    cOut &= "#define UXB_H_CAP 65535u" & Chr(10)
+    cOut &= "#define UXB_H_TAG 0x40000000u" & Chr(10)
+    cOut &= "#define UXB_H_TAG_MASK 0xC0000000u" & Chr(10)
+    cOut &= "#define UXB_H_IDX_MASK 0x0000FFFFu" & Chr(10)
+    cOut &= "#define UXB_H_GEN_MASK 0x00003FFFu" & Chr(10)
+    cOut &= "typedef struct { void* ptr; uint16_t gen; uint8_t live; } uxb_h_entry;" & Chr(10)
+    cOut &= "static uxb_h_entry uxb_h_tab[UXB_H_CAP];" & Chr(10)
+    cOut &= "static uint32_t uxb_h_next = 1;" & Chr(10)
+    cOut &= "static SRWLOCK uxb_h_lock = SRWLOCK_INIT;" & Chr(10)
+    cOut &= "static int uxb_h_decode(uint64_t v, uint32_t* idx, uint32_t* gen) {" & Chr(10)
+    cOut &= "    uint32_t t, i, g;" & Chr(10)
+    cOut &= "    if ((v >> 32) != 0) return 0;" & Chr(10)
+    cOut &= "    t = (uint32_t)v;" & Chr(10)
+    cOut &= "    if ((t & UXB_H_TAG_MASK) != UXB_H_TAG) return 0;" & Chr(10)
+    cOut &= "    i = t & UXB_H_IDX_MASK; g = (t >> 16) & UXB_H_GEN_MASK;" & Chr(10)
+    cOut &= "    if (i == 0 || i >= UXB_H_CAP || g == 0) return 0;" & Chr(10)
+    cOut &= "    *idx = i; *gen = g; return 1;" & Chr(10)
+    cOut &= "}" & Chr(10)
+    cOut &= "static int uxb_h_committed(uint64_t v) {" & Chr(10)
+    cOut &= "    MEMORY_BASIC_INFORMATION info;" & Chr(10)
+    cOut &= "    if (VirtualQuery((LPCVOID)(uintptr_t)v, &info, sizeof(info)) != sizeof(info)) return 0;" & Chr(10)
+    cOut &= "    return info.State == MEM_COMMIT;" & Chr(10)
+    cOut &= "}" & Chr(10)
+    cOut &= "static void uxb_h_stale(void) {" & Chr(10)
+    cOut &= "    fflush(stdout);" & Chr(10)
+    cOut &= "    fprintf(stderr, ""ERROR: x64 CALL(DLL) invocation failed: stale or invalid pointer handle token\n"");" & Chr(10)
+    cOut &= "    fflush(stderr);" & Chr(10)
+    cOut &= "    ExitProcess(13);" & Chr(10)
+    cOut &= "}" & Chr(10)
+    cOut &= "uint64_t __uxb_ffi_ptr_in(uint64_t v) {" & Chr(10)
+    cOut &= "    uint32_t i, g; void* p = NULL; int stale = 0;" & Chr(10)
+    cOut &= "    if (!uxb_h_decode(v, &i, &g)) return v;" & Chr(10)
+    cOut &= "    AcquireSRWLockShared(&uxb_h_lock);" & Chr(10)
+    cOut &= "    if (uxb_h_tab[i].live && uxb_h_tab[i].ptr && uxb_h_tab[i].gen == g) p = uxb_h_tab[i].ptr;" & Chr(10)
+    cOut &= "    else if (uxb_h_tab[i].gen != 0) stale = 1;" & Chr(10)
+    cOut &= "    ReleaseSRWLockShared(&uxb_h_lock);" & Chr(10)
+    cOut &= "    if (p) return (uint64_t)(uintptr_t)p;" & Chr(10)
+    cOut &= "    if (stale && !uxb_h_committed(v)) uxb_h_stale();" & Chr(10)
+    cOut &= "    return v;" & Chr(10)
+    cOut &= "}" & Chr(10)
+    cOut &= "uint64_t __uxb_ffi_ptr_out(uint64_t raw) {" & Chr(10)
+    cOut &= "    uint32_t attempts, tok = 0;" & Chr(10)
+    cOut &= "    if (raw == 0) return 0;" & Chr(10)
+    cOut &= "    AcquireSRWLockExclusive(&uxb_h_lock);" & Chr(10)
+    cOut &= "    for (attempts = 0; attempts < UXB_H_CAP - 1; ++attempts) {" & Chr(10)
+    cOut &= "        uint32_t i = uxb_h_next++;" & Chr(10)
+    cOut &= "        if (uxb_h_next >= UXB_H_CAP) uxb_h_next = 1;" & Chr(10)
+    cOut &= "        if (!uxb_h_tab[i].ptr) {" & Chr(10)
+    cOut &= "            uint32_t g = ((uint32_t)uxb_h_tab[i].gen + 1u) & UXB_H_GEN_MASK;" & Chr(10)
+    cOut &= "            if (g == 0) g = 1;" & Chr(10)
+    cOut &= "            uxb_h_tab[i].gen = (uint16_t)g; uxb_h_tab[i].ptr = (void*)(uintptr_t)raw; uxb_h_tab[i].live = 1;" & Chr(10)
+    cOut &= "            tok = UXB_H_TAG | ((g & UXB_H_GEN_MASK) << 16) | (i & UXB_H_IDX_MASK);" & Chr(10)
+    cOut &= "            break;" & Chr(10)
+    cOut &= "        }" & Chr(10)
+    cOut &= "    }" & Chr(10)
+    cOut &= "    ReleaseSRWLockExclusive(&uxb_h_lock);" & Chr(10)
+    cOut &= "    if (tok == 0) {" & Chr(10)
+    cOut &= "        fflush(stdout);" & Chr(10)
+    cOut &= "        fprintf(stderr, ""ERROR: x64 CALL(DLL) invocation failed: handle table is full\n"");" & Chr(10)
+    cOut &= "        fflush(stderr);" & Chr(10)
+    cOut &= "        ExitProcess(13);" & Chr(10)
+    cOut &= "    }" & Chr(10)
+    cOut &= "    return tok;" & Chr(10)
+    cOut &= "}" & Chr(10)
+    cOut &= "void __uxb_ffi_ptr_release(uint64_t v) {" & Chr(10)
+    cOut &= "    uint32_t i, g;" & Chr(10)
+    cOut &= "    if (!uxb_h_decode(v, &i, &g)) return;" & Chr(10)
+    cOut &= "    AcquireSRWLockExclusive(&uxb_h_lock);" & Chr(10)
+    cOut &= "    if (uxb_h_tab[i].live && uxb_h_tab[i].gen == g) { uxb_h_tab[i].live = 0; uxb_h_tab[i].ptr = NULL; }" & Chr(10)
+    cOut &= "    ReleaseSRWLockExclusive(&uxb_h_lock);" & Chr(10)
+    cOut &= "}" & Chr(10)
+    cOut &= "" & Chr(10)
 
     Dim i As Integer
     For i = 0 To entryCount - 1
@@ -504,6 +607,9 @@ Private Function FfiCallNasmStubText(entries() As FfiX64CallPlanEntry, ByVal ent
     asmOut &= "bits 64" & Chr(10) & Chr(10)
     asmOut &= "default rel" & Chr(10)
     asmOut &= "extern exit" & Chr(10)
+    asmOut &= "extern __uxb_ffi_ptr_in" & Chr(10)
+    asmOut &= "extern __uxb_ffi_ptr_out" & Chr(10)
+    asmOut &= "extern __uxb_ffi_ptr_release" & Chr(10)
     asmOut &= "section .text" & Chr(10) & Chr(10)
 
     Dim i As Integer
@@ -530,6 +636,23 @@ Private Function FfiCallNasmStubText(entries() As FfiX64CallPlanEntry, ByVal ent
 
         asmOut &= "    ; arg_count=" & LTrim(Str(entries(i).argumentCount)) & " stack_args=" & LTrim(Str(stackArgCount)) & " reserve=" & LTrim(Str(reserveBytes)) & Chr(10)
         asmOut &= "    sub rsp, " & LTrim(Str(reserveBytes)) & Chr(10)
+
+        ' S-869: PTR bagimsiz degiskenleri uxffi kuraliyla cozulur (rsp burada 16 hizali, golge alan hazir).
+        Dim ptrArg As Integer
+        Dim releaseTokArg As Integer = 0
+        For ptrArg = 1 To entries(i).argumentCount
+            If FfiCallArgIsPtr(entries(i), ptrArg) <> 0 Then
+                asmOut &= "    mov rcx, qword [rel __uxb_ffi_arg_" & stubId & "_" & LTrim(Str(ptrArg)) & "]" & Chr(10)
+                If releaseTokArg = 0 Then
+                    releaseTokArg = ptrArg
+                    ' Ilk PTR'nin ozgun jetonu: serbest birakan cagridan sonra tablodan dusulur.
+                    asmOut &= "    mov qword [rel __uxb_ffi_reltok_" & stubId & "], rcx" & Chr(10)
+                End If
+                asmOut &= "    call __uxb_ffi_ptr_in" & Chr(10)
+                asmOut &= "    mov qword [rel __uxb_ffi_arg_" & stubId & "_" & LTrim(Str(ptrArg)) & "], rax" & Chr(10)
+            End If
+        Next ptrArg
+        If FfiCallIsReleaseLike(entries(i).symbolName) = 0 Then releaseTokArg = 0
 
         Dim regArgCount As Integer
         regArgCount = entries(i).argumentCount
@@ -570,10 +693,26 @@ Private Function FfiCallNasmStubText(entries() As FfiX64CallPlanEntry, ByVal ent
         asmOut &= "    ud2" & Chr(10)
         asmOut &= "__uxb_ffi_call_" & stubId & ":" & Chr(10)
         asmOut &= "    call r11" & Chr(10)
+        If UCase(Trim(entries(i).signatureText)) = "PTR" Then
+            ' S-869: DLL'in dondurdugu isaretci jetona cevrilir (MIR ile ayni).
+            asmOut &= "    mov rcx, rax" & Chr(10)
+            asmOut &= "    call __uxb_ffi_ptr_out" & Chr(10)
+        End If
+        If releaseTokArg > 0 Then
+            asmOut &= "    mov qword [rel __uxb_ffi_ret_" & stubId & "], rax" & Chr(10)
+            asmOut &= "    movq qword [rel __uxb_ffi_retx_" & stubId & "], xmm0" & Chr(10)
+            asmOut &= "    mov rcx, qword [rel __uxb_ffi_reltok_" & stubId & "]" & Chr(10)
+            asmOut &= "    call __uxb_ffi_ptr_release" & Chr(10)
+            asmOut &= "    movq xmm0, qword [rel __uxb_ffi_retx_" & stubId & "]" & Chr(10)
+            asmOut &= "    mov rax, qword [rel __uxb_ffi_ret_" & stubId & "]" & Chr(10)
+        End If
         asmOut &= "    add rsp, " & LTrim(Str(reserveBytes)) & Chr(10)
         asmOut &= "    ret" & Chr(10)
         asmOut &= "section .data" & Chr(10)
         asmOut &= "__uxb_ffi_symptr_" & stubId & ": dq 0" & Chr(10)
+        asmOut &= "__uxb_ffi_reltok_" & stubId & ": dq 0" & Chr(10)
+        asmOut &= "__uxb_ffi_ret_" & stubId & ": dq 0" & Chr(10)
+        asmOut &= "__uxb_ffi_retx_" & stubId & ": dq 0" & Chr(10)
 
         Dim argIdx As Integer
         For argIdx = 1 To entries(i).argumentCount

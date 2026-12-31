@@ -1168,6 +1168,7 @@ const shiftBig = (v, n, kind, uns) => {
         if (o === "KEYAT") { const i = Number(args[0]) | 0; const keys = Array.from(c.value.keys()); if (i < 0 || i >= keys.length) return fail("UXB_COLLECTION_INDEX", "DICT key index out of range"); return keys[i]; }
         if (o === "VALUEAT") { const i = Number(args[0]) | 0; const values = Array.from(c.value.values()); if (i < 0 || i >= values.length) return fail("UXB_COLLECTION_INDEX", "DICT value index out of range"); return values[i]; }
         if (o === "HAS") return c.value.has(String(args[0])) ? -1 : 0;   // S-569/S-246: dilde DOGRU = -1 (AST, MIR, x64 ile ayni)
+        if (o === "REMOVE") { c.value.delete(String(args[0])); return -1; }   // DICTREMOVE: olmayan anahtar hata degil (SETREMOVE gibi)
         if (o === "CLEAR") { c.value.clear(); return -1; }
         if (o === "LEN") return c.value.size;
       } else if (c.kind === "SET") {
@@ -2056,6 +2057,7 @@ const shiftBig = (v, n, kind, uns) => {
         case "DICTVALUEAT": return uxb.collections.op("VALUEAT", args[0], args[1]);
         case "DICTHAS": return uxb.collections.op("HAS", args[0], args[1]);
         case "DICTCLEAR": return uxb.collections.op("CLEAR", args[0]);
+        case "DICTREMOVE": return uxb.collections.op("REMOVE", args[0], args[1]);
         case "DICTLEN": return uxb.collections.op("LEN", args[0]);
         case "SETADD": return uxb.collections.op("ADD", args[0], args[1]);
         case "SETHAS": return uxb.collections.op("HAS", args[0], args[1]);

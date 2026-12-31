@@ -76,6 +76,15 @@ Function SemTupSigIndex(ByVal sig As String) As Integer
     Return gTupSigCount - 1
 End Function
 
+' PRINT icin STR() ile bicimlenebilen sayisal/mantiksal oge turleri.
+Private Function SemTupIsPrintScalar(ByVal t As String) As Integer
+    Select Case UCase(Trim(t))
+    Case "I8", "I16", "I32", "I64", "U8", "U16", "U32", "U64", "F32", "F64", "BOOLEAN", "BOOL"
+        Return 1
+    End Select
+    Return 0
+End Function
+
 Private Function SemTupRecordName(ByVal sig As String) As String
     Return "_UXB_TUPT_" & LTrim(Str(SemTupSigIndex(sig)))
 End Function
@@ -341,6 +350,38 @@ Private Function SemNormalizeTuples(ByRef ps As ParseState, ByRef errText As Str
         ASTSetLeft ps.ast, i, recv
     Next i
 
+    ' 3b) S-849/S-552: PRINT t (butun TUPLE) -> _uxb_tups_K(t) metni: (1, "a"), tek oge (5,)
+    Dim tupPrintAny As Integer = 0
+    For i As Integer = 0 To originalCount - 1
+        If UCase(ps.ast.nodes(i).kind) <> "PRINT_ITEM" Then Continue For
+        Dim pe As Integer = ps.ast.nodes(i).left
+        If pe < 0 Then Continue For
+        Dim pk As String = UCase(ps.ast.nodes(pe).kind)
+        If pk <> "IDENT" And pk <> "IDENTIFIER" Then Continue For
+        Dim pnm As String = LCase(Trim(ps.ast.nodes(pe).value))
+        Dim pdecl As Integer = SemLamResolve(ps, pe, pnm)
+        If pdecl < 0 Then Continue For
+        Dim psig As String = SemTupSigOfDecl(pdecl)
+        If psig = "" OrElse SemTupDeclHasBounds(ps, pdecl) <> 0 Then Continue For
+        Dim pparts(Any) As String
+        Dim pn As Integer = SemTupSplit(psig, pparts())
+        For pp As Integer = 0 To pn - 1
+            Dim et As String = UCase(Trim(pparts(pp)))
+            If SemTupIsType(et) = 0 AndAlso et <> "STRING" AndAlso SemTupIsPrintScalar(et) = 0 Then
+                errText = "UXB_PRINT_TUPLE_ELEMENT: PRINT of " & pnm & " cannot format element " & LTrim(Str(pp)) & " of type " & et & "; print " & pnm & "(" & LTrim(Str(pp)) & ") separately (S-552)"
+                Return 0
+            End If
+        Next pp
+        Dim recvP As Integer = SemStaticNode(ps, pe, "IDENT", pnm)
+        ps.ast.nodes(pe).kind = "CALL_EXPR"
+        ps.ast.nodes(pe).value = "_uxb_tups_" & LTrim(Str(SemTupSigIndex(psig)))
+        ps.ast.nodes(pe).symbolName = ""
+        ps.ast.nodes(pe).firstChild = -1
+        ps.ast.nodes(pe).left = -1
+        ASTAddChild ps.ast, pe, recvP
+        tupPrintAny = 1
+    Next i
+
     ' 4) tur adlari -> uretilen kayit turu
     For i As Integer = 0 To originalCount - 1
         If SemTupIsType(ps.ast.nodes(i).typeName) <> 0 Then ps.ast.nodes(i).typeName = SemTupRecordName(UCase(Trim(ps.ast.nodes(i).typeName)))
@@ -380,6 +421,31 @@ Private Function SemNormalizeTuples(ByRef ps As ParseState, ByRef errText As Str
         code &= "RETURN _uxb_r" & nl
         code &= "END FUNCTION" & nl
     Next s
+    If tupPrintAny <> 0 Then
+        ' her imza icin metin islevi (ic ice TUPLE ogesi kendi islevini cagirir)
+        For s As Integer = 0 To gTupSigCount - 1
+            Dim parts(Any) As String
+            Dim n As Integer = SemTupSplit(gTupSigText(s), parts())
+            Dim rec As String = "_UXB_TUPT_" & LTrim(Str(s))
+            code &= "FUNCTION _uxb_tups_" & LTrim(Str(s)) & "(_uxb_t AS " & rec & ") AS STRING" & nl
+            code &= "DIM _uxb_s AS STRING = " & Chr(34) & "(" & Chr(34) & nl
+            For p As Integer = 0 To n - 1
+                If p > 0 Then code &= "_uxb_s = _uxb_s + " & Chr(34) & ", " & Chr(34) & nl
+                Dim et As String = UCase(Trim(parts(p)))
+                Dim fld As String = "_uxb_t.f" & LTrim(Str(p))
+                If SemTupIsType(et) <> 0 Then
+                    code &= "_uxb_s = _uxb_s + _uxb_tups_" & LTrim(Str(SemTupSigIndex(et))) & "(" & fld & ")" & nl
+                ElseIf et = "STRING" Then
+                    code &= "_uxb_s = _uxb_s + CHR(34) + " & fld & " + CHR(34)" & nl
+                Else
+                    code &= "_uxb_s = _uxb_s + STR(" & fld & ")" & nl
+                End If
+            Next p
+            If n = 1 Then code &= "_uxb_s = _uxb_s + " & Chr(34) & "," & Chr(34) & nl
+            code &= "RETURN _uxb_s + " & Chr(34) & ")" & Chr(34) & nl
+            code &= "END FUNCTION" & nl
+        Next s
+    End If
     If SemTupAppendCode(ps, code, errText) = 0 Then Return 0
     Return 1
 End Function

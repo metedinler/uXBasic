@@ -13,8 +13,8 @@ Kullanim:
   python tools/claude/uxb_yedek_github.py --kok <uxb klasoru> [--dal yedek/claude-yerel]
          [--taban <commit>] [--mesaj "..."] [--gonder] [--kuru] [--genis]
   --kuru : yalniz ne yedeklenecegini ve tarama sonucunu yazar, commit olusturmaz.
-  --genis: en genis yedek (Mete 2026-12-30): GENIS_KOKLER de alinir ve .gitignore'un
-           gizledigi dosyalar da yedeklenir (ikili/derleme ciktisi kurali DISLA yine gecerli).
+  Varsayilan (Mete 2026-12-30): yalniz DEGISEN dosyalar gider; izlenen kokler KOKLER + GENIS_KOKLER.
+  --genis: ayrica .gitignore'un gizledigi dosyalari da toplu tarar (yalniz Mete isterse; ilk genis yedek 83a97dbf).
 """
 import argparse
 import os
@@ -81,7 +81,7 @@ def main():
     print("taban:", taban[:10], " dal:", a.dal)
 
     # Aday dosyalar: tabana gore degisen/yeni/silinen (yalniz secili kokler).
-    kokler = KOKLER + (GENIS_KOKLER if a.genis else [])
+    kokler = KOKLER + GENIS_KOKLER
     var = [k for k in kokler if os.path.isdir(os.path.join(kok, k))]
     fark = git(["diff", "--name-only", "--no-renames", taban, "--"] + var, kok).splitlines()
     yeni = git(["ls-files", "-o", "--exclude-standard", "--"] + var, kok).splitlines()

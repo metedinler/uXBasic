@@ -1,0 +1,158 @@
+#ifndef UXB_PARSER_MODIFIERS_FBS
+#define UXB_PARSER_MODIFIERS_FBS
+
+' S-867 (Mete 2026-12-30; Codex+Claude ortak karar CODEX_TO_CLAUDE_S867_NITELEYICI_KARARI_20261230.md):
+' erisim sozcukleri ve niteleyiciler bir bildirimin ONUNE gelen eklerdir. Tek kural:
+'     bildirim := { niteleyici } bildirim-basi ...
+' Ayristirmadan once belirtec duzeyinde, her deyim basinda niteleyici dizisi BIR KEZ toplanir:
+'   - ayni sozcuk iki kez ya da ayni gruptan iki sozcuk -> UXB_MODIFIER_CONFLICT
+'   - bildirime izin verilmeyen sozcuk                   -> UXB_MODIFIER_NOT_ALLOWED
+'   - sira serbesttir; erisim sozcugu dizinin basina alinir (sonraki ayristiricilar bu sirayi bekler).
+' Gruplar: erisim PUBLIC PRIVATE PROTECTED RESTRICTED FRIEND | depolama STATIC SHARED | ATOMIC |
+'          kalitim ABSTRACT FINAL SEALED | gonderim VIRTUAL OVERRIDE | degismezlik READONLY MUTABLE IMMUTABLE
+' Bildirim basi bilinmiyorsa (ornegin `FRIEND Modul.Ad`, bolum basligi `PRIVATE:`) denetim ayristiriciya birakilir.
+
+Private Function UxbModGroup(ByRef w As String) As String
+    Select Case w
+    Case "PUBLIC", "PRIVATE", "PROTECTED", "RESTRICTED", "FRIEND": Return "ACCESS"
+    Case "STATIC", "SHARED": Return "STORAGE"
+    Case "ATOMIC": Return "ATOMIC"
+    Case "ABSTRACT", "FINAL", "SEALED": Return "INHERIT"
+    Case "VIRTUAL", "OVERRIDE": Return "DISPATCH"
+    Case "READONLY", "MUTABLE", "IMMUTABLE": Return "MUTABILITY"
+    End Select
+    Return ""
+End Function
+
+' Bildirim basinin olagan adi; taninmazsa ""
+Private Function UxbModHead(ByRef t As TokenList, ByVal j As Integer) As String
+    Dim h As Token = TokenListAt(t, j)
+    If h.kind <> "KEYWORD" AndAlso h.kind <> "IDENT" Then Return ""
+    Dim hu As String = UCase(h.lexeme)
+    Select Case hu
+    Case "CLASS", "DIM", "METHOD", "FUNCTION", "SUB", "MAGIC", "PROPERTY", "OPERATOR", "CONSTRUCTOR", "DESTRUCTOR", _
+         "CONST", "TYPE", "STRUCT", "UNION", "ENUM", "INTERFACE"
+        Return hu
+    End Select
+    If h.kind = "IDENT" Then
+        ' `STATIC n AS I32`, `PRIVATE x AS I32`, `STATIC a(10) AS I32`: ortuk DIM
+        Dim n As Token = TokenListAt(t, j + 1)
+        If UCase(n.lexeme) = "AS" Then Return "DIM"
+        If n.kind = "OP" AndAlso n.lexeme = "(" Then Return "DIM"
+    End If
+    Return ""
+End Function
+
+' w, inClass (sinif govdesi) baglaminda head bildiriminin onune gelebilir mi?
+Private Function UxbModAllowed(ByRef w As String, ByRef head As String, ByVal inClass As Integer) As Integer
+    Dim g As String = UxbModGroup(w)
+    If inClass <> 0 Then
+        Select Case head
+        Case "CLASS"
+            If w = "PUBLIC" Or w = "PRIVATE" Or w = "PROTECTED" Then Return 1
+            If g = "INHERIT" Or w = "IMMUTABLE" Then Return 1
+        Case "DIM"
+            If g = "ACCESS" Or g = "STORAGE" Or g = "ATOMIC" Or w = "READONLY" Or w = "MUTABLE" Then Return 1
+        Case "METHOD", "FUNCTION", "SUB", "MAGIC"
+            If g = "ACCESS" Or w = "STATIC" Or w = "ABSTRACT" Or w = "FINAL" Or g = "DISPATCH" Then Return 1
+        Case "PROPERTY"
+            If g = "ACCESS" Or w = "STATIC" Or g = "DISPATCH" Then Return 1
+        Case "OPERATOR"
+            If g = "ACCESS" Or g = "DISPATCH" Then Return 1
+        Case "CONSTRUCTOR", "DESTRUCTOR", "CONST", "TYPE", "STRUCT", "UNION", "ENUM", "INTERFACE"
+            If g = "ACCESS" Then Return 1
+        End Select
+        Return 0
+    End If
+    ' ust duzey (ya da yordam govdesi): erisim yalniz modul sozlesmesi (PUBLIC/RESTRICTED)
+    Select Case head
+    Case "CLASS"
+        If w = "PUBLIC" Or w = "RESTRICTED" Or g = "INHERIT" Or w = "IMMUTABLE" Then Return 1
+    Case "DIM"
+        If w = "PUBLIC" Or w = "RESTRICTED" Or g = "STORAGE" Or g = "ATOMIC" Then Return 1
+    Case "FUNCTION", "SUB", "CONST", "TYPE", "STRUCT", "UNION", "ENUM", "INTERFACE"
+        If w = "PUBLIC" Or w = "RESTRICTED" Then Return 1
+    End Select
+    Return 0
+End Function
+
+Private Function UxbModTokPos(ByRef tk As Token) As String
+    Return " [" & LTrim(Str(tk.lineNo)) & ":" & LTrim(Str(tk.colNo)) & "]"
+End Function
+
+Function ParserCheckModifiers(ByRef ps As ParseState) As Integer
+    Dim classDepth As Integer = 0
+    Dim i As Integer = 0
+    Do While i < ps.lx.tokens.count
+        If UxbNcIsStmtStart(ps.lx.tokens, i) = 0 Then i += 1: Continue Do
+        If UxbNcIsEndClass(ps.lx.tokens, i) <> 0 Then
+            If classDepth > 0 Then classDepth -= 1
+            i += 2
+            Continue Do
+        End If
+
+        ' niteleyici dizisini topla
+        Dim j As Integer = i
+        Do While j < ps.lx.tokens.count
+            Dim tk As Token = TokenListAt(ps.lx.tokens, j)
+            If tk.kind <> "KEYWORD" AndAlso tk.kind <> "IDENT" Then Exit Do
+            Dim wu As String = UCase(tk.lexeme)
+            If UxbModGroup(wu) = "" Then Exit Do
+            ' VIRTUAL ust duzeyde ayri bir deyimdir (bellek kipi); yalniz sinif govdesinde niteleyici
+            If wu = "VIRTUAL" AndAlso classDepth = 0 Then Exit Do
+            j += 1
+        Loop
+        Dim nMods As Integer = j - i
+        Dim head As String = ""
+        If nMods > 0 Then head = UxbModHead(ps.lx.tokens, j)
+        If nMods > 0 AndAlso head <> "" Then
+            ' cakisma ve izin denetimi
+            Dim a As Integer, b As Integer
+            For a = i To j - 1
+                Dim ta As Token = TokenListAt(ps.lx.tokens, a)
+                Dim wa As String = UCase(ta.lexeme)
+                For b = i To a - 1
+                    Dim tb As Token = TokenListAt(ps.lx.tokens, b)
+                    Dim wb As String = UCase(tb.lexeme)
+                    If wb = wa Then
+                        ps.lastError = "UXB_MODIFIER_CONFLICT: duplicate modifier " & wa & " before " & head & UxbModTokPos(ta)
+                        Return 0
+                    End If
+                    If UxbModGroup(wb) = UxbModGroup(wa) Then
+                        ps.lastError = "UXB_MODIFIER_CONFLICT: " & wb & " and " & wa & " cannot be combined before " & head & UxbModTokPos(ta)
+                        Return 0
+                    End If
+                Next b
+                If UxbModAllowed(wa, head, IIf(classDepth > 0, 1, 0)) = 0 Then
+                    Dim where As String = "at top level"
+                    If classDepth > 0 Then where = "inside a class"
+                    ps.lastError = "UXB_MODIFIER_NOT_ALLOWED: " & wa & " cannot modify " & head & " " & where & UxbModTokPos(ta)
+                    Return 0
+                End If
+            Next a
+            ' erisim sozcugunu dizinin basina al (sira serbest; ayristiricilar erisimi once bekler)
+            Dim acc As Integer = -1
+            For a = i To j - 1
+                If UxbModGroup(UCase(TokenListAt(ps.lx.tokens, a).lexeme)) = "ACCESS" Then acc = a: Exit For
+            Next a
+            If acc > i Then
+                Dim keep As Token = TokenListAt(ps.lx.tokens, acc)
+                For a = acc To i + 1 Step -1
+                    ps.lx.tokens.items(a) = TokenListAt(ps.lx.tokens, a - 1)
+                Next a
+                ps.lx.tokens.items(i) = keep
+            End If
+        End If
+
+        Dim ca As Integer, pv As Integer
+        If UxbNcClassHeader(ps.lx.tokens, i, ca, pv) <> 0 Then
+            classDepth += 1
+            i = ca + 2
+            Continue Do
+        End If
+        i += 1
+    Loop
+    Return 1
+End Function
+
+#endif

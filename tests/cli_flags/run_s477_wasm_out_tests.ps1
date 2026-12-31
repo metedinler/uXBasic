@@ -2,7 +2,7 @@ param(
     [string]$Uxb = ""
 )
 
-$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Continue'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 if ($Uxb -eq '') { $Uxb = Join-Path $root 'bin\uxb.exe' }
 $Uxb = (Resolve-Path $Uxb).Path
@@ -12,12 +12,14 @@ $stamp = Get-Date -Format 'yyyyMMdd_HHmmss_fff'
 $work = Join-Path $root ('reports\s477_wasm_out_' + $stamp)
 New-Item -ItemType Directory -Force -Path $work | Out-Null
 
-$missing = @(& $Uxb wat $source --emit-wasm --out-root (Join-Path $work 'missing') 2>&1 | ForEach-Object { "$($_)" })
+$missingRaw = @(& $Uxb wat $source --emit-wasm --out-root (Join-Path $work 'missing') 2>&1)
 $missingRc = $LASTEXITCODE
+$missing = @($missingRaw | ForEach-Object { "$($_)" })
 $missingText = $missing -join "`n"
 $positiveWasm = Join-Path $work 'positive\program.wasm'
-$positive = @(& $Uxb wat $source --emit-wasm --wasm-out $positiveWasm --wat2wasm $wat2wasm --out-root (Join-Path $work 'positive') 2>&1 | ForEach-Object { "$($_)" })
+$positiveRaw = @(& $Uxb wat $source --emit-wasm --wasm-out $positiveWasm --wat2wasm $wat2wasm --out-root (Join-Path $work 'positive') 2>&1)
 $positiveRc = $LASTEXITCODE
+$positive = @($positiveRaw | ForEach-Object { "$($_)" })
 $runner = Join-Path (Split-Path $positiveWasm -Parent) 'run_wasm.js'
 
 $negativePass = $missingRc -eq 20 -and $missingText -match 'CLI_WASM_OUT_REQUIRED'

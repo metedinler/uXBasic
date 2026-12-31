@@ -497,7 +497,15 @@ Private Function MIRResolveEnclosingNamespaceRoutineCall(ByRef ps As ParseState,
     Dim callName As String
     callName = UCase(Trim(callNameRaw))
     If callName = "" Or InStr(callName, ".") > 0 Then Return 0
-    Return MIRResolveNamespaceRoutineCall(ps, gMirCurrentNamespace & "." & callName, targetNameOut)
+    ' S-354: once kendi ad alani, sonra kapsayan ad alanlari (ic ice ad alani duzlestirilmis: A_B > A).
+    Dim nsWalk As String = gMirCurrentNamespace
+    Dim nsGuard As Integer = 0
+    Do While nsWalk <> "" AndAlso nsGuard < 64
+        If MIRResolveNamespaceRoutineCall(ps, nsWalk & "." & callName, targetNameOut) <> 0 Then Return 1
+        nsWalk = UxbNsParentOf(nsWalk)
+        nsGuard += 1
+    Loop
+    Return 0
 End Function
 Private Function MIRResolveUsingRoutineCall(ByRef ps As ParseState, ByRef callNameRaw As String, ByRef targetNameOut As String) As Integer
     targetNameOut = ""
@@ -729,7 +737,14 @@ Private Function MIRFindContainerConstInit(ByRef ps As ParseState, ByRef module 
         Dim ancKind As String = UCase(Trim(ps.ast.nodes(anc).kind))
         If ancKind = "NAMESPACE_STMT" Or ancKind = "MODULE_STMT" Then
             Dim constDecl As Integer, constInit As Integer
-            If UXBAstFindNamespaceConstDecl(ps.ast, ps.ast.nodes(anc).value, wanted, constDecl, constInit) <> 0 Then Return constInit
+            ' S-354: kapsayan (duzlestirilmis) ad alanlari da aranir.
+            Dim cNs As String = ps.ast.nodes(anc).value
+            Dim cGuard As Integer = 0
+            Do While cNs <> "" AndAlso cGuard < 64
+                If UXBAstFindNamespaceConstDecl(ps.ast, cNs, wanted, constDecl, constInit) <> 0 Then Return constInit
+                cNs = UxbNsParentOf(cNs)
+                cGuard += 1
+            Loop
         End If
         anc = ps.ast.nodes(anc).parent
     Loop
@@ -1042,17 +1057,10 @@ Private Function MIRLowerSpawnExpr(ByRef ps As ParseState, ByVal nodeIdx As Inte
     ' Hedef bildirimi: tur (THREAD/PARALEL) ve istege bagli sonuc tipi (S-149).
     Dim laneKind As String
     Dim resultType As String
-    Dim declIdx As Integer = -1
-    Dim i As Integer
-    For i = 0 To ps.ast.count - 1
-        Dim dk As String
-        dk = UCase(Trim(ps.ast.nodes(i).kind))
-        If dk <> "THREAD_STMT" And dk <> "PARALEL_STMT" Then Continue For
-        If UCase(Trim(ps.ast.nodes(i).value)) <> taskName And UCase(Trim(ps.ast.nodes(i).symbolName)) <> taskName Then Continue For
-        declIdx = i
-        laneKind = IIf(dk = "THREAD_STMT", "THREAD", "PARALEL")
-        Exit For
-    Next i
+    Dim declIdx As Integer
+    Dim declKind As String
+    declIdx = UXBFindTaskDeclNodeByName(ps, taskName, declKind)
+    If declIdx <> -1 Then laneKind = IIf(declKind = "THREAD_STMT", "THREAD", "PARALEL")
     If declIdx = -1 Then
         errText = "mir: SPAWN hedefi THREAD/PARALEL olarak bulunamadi: " & taskName
         Return 0
@@ -2074,6 +2082,11 @@ Private Function MIRLowerExprNode(ByRef ps As ParseState, ByVal nodeIdx As Integ
         Dim injectReceiver As Integer
         Dim receiverVar As String
         callName = UCase(Trim(n.value))
+        Dim explicitBuiltin As Integer
+        explicitBuiltin = IIf(UCase(Trim(n.op)) = "BUILTIN", 1, 0)
+        Dim builtinCallReturnType As String
+        Dim isBuiltinCall As Integer
+        isBuiltinCall = UXBStep3BuiltinReturnType(callName, builtinCallReturnType)
 
         If callName = "INKEY" AndAlso MIRChildCount(ps, nodeIdx) = 2 Then
             ' S-785 / R2 F-021: INKEY(flags, state) is key = INKEY(flags) followed by state = 1 when a key
@@ -2453,15 +2466,20 @@ If callName = "CHAIN" Then Return MIRLowerChainExpr(ps, nodeIdx, module, fnIdx, 
         Dim namespaceCallTarget As String
         Dim isNamespaceCall As Integer
         namespaceCallTarget = ""
-        isNamespaceCall = MIRResolveNamespaceRoutineCall(ps, callName, namespaceCallTarget)
-        If isNamespaceCall <> 0 Then callName = namespaceCallTarget
-        If isNamespaceCall = 0 Then
-            isNamespaceCall = MIRResolveEnclosingNamespaceRoutineCall(ps, callName, namespaceCallTarget)
+        ' R2/D30-29: a bare intrinsic keeps intrinsic precedence even when a
+        ' same-named user routine was opened with USING.  BUILTIN.Name is the
+        ' explicit form; the registry covers the ordinary unqualified form.
+        If explicitBuiltin = 0 And isBuiltinCall = 0 Then
+            isNamespaceCall = MIRResolveNamespaceRoutineCall(ps, callName, namespaceCallTarget)
             If isNamespaceCall <> 0 Then callName = namespaceCallTarget
-        End If
-        If isNamespaceCall = 0 Then
-            isNamespaceCall = MIRResolveUsingRoutineCall(ps, callName, namespaceCallTarget)
-            If isNamespaceCall <> 0 Then callName = namespaceCallTarget
+            If isNamespaceCall = 0 Then
+                isNamespaceCall = MIRResolveEnclosingNamespaceRoutineCall(ps, callName, namespaceCallTarget)
+                If isNamespaceCall <> 0 Then callName = namespaceCallTarget
+            End If
+            If isNamespaceCall = 0 Then
+                isNamespaceCall = MIRResolveUsingRoutineCall(ps, callName, namespaceCallTarget)
+                If isNamespaceCall <> 0 Then callName = namespaceCallTarget
+            End If
         End If
 
         If callName = "OFFSETOF" Then
@@ -2586,7 +2604,7 @@ If callName = "CHAIN" Then Return MIRLowerChainExpr(ps, nodeIdx, module, fnIdx, 
             Return 1
         End If
 
-        If isNamespaceCall = 0 And InStr(callName, ".") > 0 Then
+        If explicitBuiltin = 0 And isNamespaceCall = 0 And InStr(callName, ".") > 0 Then
             Dim loweredCallName As String
             If MIRResolveMethodCallRoute(ps, nodeIdx, callName, loweredCallName, injectReceiver, receiverVar) <> 0 Then
                 callName = loweredCallName

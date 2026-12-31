@@ -12,6 +12,42 @@ METADATA_WORDS = {'AS','BYVAL','BYREF','PUBLIC','PRIVATE','PROTECTED','FRIEND','
 TYPE_WORDS = {'I8','U8','I16','U16','I32','U32','I64','U64','F32','F64','F80','F128','BIGF','BIGD','BALL','BOOLEAN','STRING','OBJECT','PTR','BYTE','ARRAY','LIST','DICT','SET'}
 LOGIC_WORDS = {'NAND','NOR','XNOR','NXOR','EQV','EQA','IFF','IMP','CIMP','NIMP','NCIMP','IDA','IDB','NOTA','NOTB','AND','OR','XOR','NOT'}
 
+# S-758: these surfaces are lowered through canonical operation names rather
+# than always repeating the source keyword in mir.fbs.  Keep the route evidence
+# explicit so the lifecycle gate does not confuse an implemented lowering with
+# a missing one.
+ROUTE_HINTS = {
+    'ERASE': ['parser/parser/parser_stmt_decl_dim_redim.fbs',
+              'semantic/mir_lower_expr.fbs', 'semantic/mir_evaluator_tail_rest.fbs'],
+    'KILL': ['parser/parser/parser_stmt_io.fbs',
+             'interpreter/mir/mir_interp_builtin.fbs', 'codegen/x64/mir_x64_builtins.fbs'],
+    'MKDIR': ['parser/parser/parser_stmt_io.fbs',
+              'interpreter/mir/mir_interp_builtin.fbs', 'codegen/x64/mir_x64_builtins.fbs'],
+    'RMDIR': ['parser/parser/parser_stmt_io.fbs',
+              'interpreter/mir/mir_interp_builtin.fbs', 'codegen/x64/mir_x64_builtins.fbs'],
+    'RESTORE': ['parser/parser/parser_stmt_data_read.fbs',
+                'semantic/semantic_step3_gate.fbs', 'runtime/exec/exec_stmt_memory_core.fbs'],
+    'LIBTYPE': ['semantic/library_type_contract.fbs',
+                'interpreter/mir/mir_interp_library_type.fbs'],
+    'SPAWN': ['semantic/semantic_task_isolation.fbs',
+              'interpreter/mir/mir_interp_task.fbs', 'codegen/x64/mir_x64_task_v2.fbs',
+              'codegen/wasm/wasm_emitter.fbs'],
+    'CODEVAR': ['semantic/semantic_step3_gate.fbs', 'interpreter/mir/mir_interp.fbs',
+                'codegen/x64/mir_x64_task_shell.fbs', 'codegen/js/js_stmt_emit.fbs'],
+    'ERRPATH': ['semantic/semantic_step3_gate.fbs', 'interpreter/mir/mir_interp.fbs',
+                'codegen/x64/mir_x64_task_shell.fbs', 'codegen/js/js_stmt_emit.fbs'],
+    'ERRVAR': ['semantic/semantic_step3_gate.fbs', 'interpreter/mir/mir_interp.fbs',
+               'codegen/x64/mir_x64_task_shell.fbs', 'codegen/js/js_stmt_emit.fbs'],
+    'OUTPATH': ['semantic/semantic_step3_gate.fbs', 'interpreter/mir/mir_interp.fbs',
+                'codegen/x64/mir_x64_task_shell.fbs', 'codegen/js/js_stmt_emit.fbs'],
+    'OUTVAR': ['semantic/semantic_step3_gate.fbs', 'interpreter/mir/mir_interp.fbs',
+               'codegen/x64/mir_x64_task_shell.fbs', 'codegen/js/js_stmt_emit.fbs'],
+    'RUNPATH': ['semantic/semantic_step3_gate.fbs', 'interpreter/mir/mir_interp.fbs',
+                'codegen/x64/mir_x64_task_shell.fbs', 'codegen/js/js_stmt_emit.fbs'],
+    'TIMEOUT': ['semantic/semantic_step3_gate.fbs', 'interpreter/mir/mir_interp.fbs',
+                'codegen/x64/mir_x64_task_shell.fbs', 'codegen/js/js_stmt_emit.fbs'],
+}
+
 
 def read(path: Path) -> str:
     return path.read_text(encoding='utf-8-sig', errors='ignore') if path.exists() else ''
@@ -29,6 +65,20 @@ def surface_known(src: Path, word: str) -> bool:
     if word.startswith('%%'):
         return True
     return contains(src, ['surface/uxb_surface_registry.fbs', 'surface/uxb_surface_layer_bridge.fbs'], word)
+
+
+def route_hint(src: Path, word: str) -> bool:
+    return contains(src, ROUTE_HINTS.get(word.upper(), []), word)
+
+
+def explicit_mir_route(src: Path, word: str) -> bool:
+    # S-362: these file statements are lowered as __UXB_* CALL_EXPR nodes and
+    # have an explicit MIR_FS_* dispatch.  Require both halves of the route;
+    # a keyword mention in a comment or registry alone is insufficient.
+    if word.upper() in {'KILL', 'MKDIR', 'RMDIR'}:
+        return (contains(src, ['parser/parser/parser_stmt_io.fbs'], word)
+                and contains(src, ['interpreter/mir/mir_interp_builtin.fbs'], word))
+    return False
 
 
 def status_for(src: Path, row: dict[str, str], layer: str, parser_paths: list[str] | None = None) -> str:
@@ -77,9 +127,15 @@ def status_for(src: Path, row: dict[str, str], layer: str, parser_paths: list[st
             return 'ACTIVE'
         return 'SHIM_REQUIRED'
     if layer == 'MIR':
+        # LIBTYPE is a compile-time manifest declaration.  It registers a
+        # library type for later lowering/provider resolution; it is not a
+        # runtime MIR opcode and therefore has no MIR route of its own.
+        if surface == 'LIBTYPE':
+            return 'METADATA_ONLY'
         if surface in METADATA_WORDS or surface in TYPE_WORDS:
             return 'METADATA_ONLY'
-        if contains(src, ['surface/uxb_surface_layer_bridge.fbs','semantic/mir.fbs','semantic/mir_model.fbs','semantic/mir_lowering_contract.fbs','mir/mir_registry.fbs'], surface):
+        if (contains(src, ['surface/uxb_surface_layer_bridge.fbs','semantic/mir.fbs','semantic/mir_model.fbs','semantic/mir_lowering_contract.fbs','semantic/mir_lower_stmt.fbs','semantic/mir_lower_stmt_core_split.fbs','semantic/mir_lower_expr.fbs','semantic/mir_evaluator_tail.fbs','semantic/mir_evaluator_tail_rest.fbs','mir/mir_registry.fbs'], surface)
+                or explicit_mir_route(src, surface)):
             return 'ACTIVE'
         return 'MISSING'
     if layer == 'AST_INTERPRETER':

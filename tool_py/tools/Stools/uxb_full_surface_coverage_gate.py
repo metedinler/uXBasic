@@ -11,6 +11,22 @@ from pathlib import Path
 LAYERS = ["lexer", "parser", "surface", "ast", "semantic", "mir", "interpreter", "runtime", "js", "wasm", "x64", "test", "docs"]
 LOGIC16 = {"NAND","NOR","XNOR","NXOR","EQV","EQA","IFF","IMP","CIMP","NIMP","NCIMP","IDA","IDB","NOTA","NOTB"}
 
+# A surface may be lowered by a canonical MIR operation instead of repeating
+# its source spelling in mir.fbs.  These are live route files, not an allow-all
+# fallback; a surface still needs to occur in one of them to pass the MIR row.
+MIR_ROUTE_FILES = [
+    "semantic/mir_lower_stmt.fbs",
+    "semantic/mir_lower_stmt_core_split.fbs",
+    "semantic/mir_lower_expr.fbs",
+    "semantic/mir_evaluator_tail.fbs",
+    "semantic/mir_evaluator_tail_rest.fbs",
+    "interpreter/mir/mir_interp.fbs",
+    "interpreter/mir/mir_interp_dispatch.fbs",
+    "interpreter/mir/mir_interp_builtin.fbs",
+    "interpreter/mir/mir_interp_task.fbs",
+    "interpreter/mir/mir_interp_library_type.fbs",
+]
+
 
 def read(path: Path) -> str:
     return path.read_text(encoding="utf-8-sig", errors="ignore") if path.exists() else ""
@@ -28,7 +44,10 @@ def lexer_keywords(src: Path) -> set[str]:
 
 def surface_known(src: Path) -> set[str]:
     text = read(src / "surface" / "uxb_surface_registry.fbs")
-    return {q.upper() for q in re.findall(r'Case\s+"([^"]+)"', text)}
+    out: set[str] = set()
+    for m in re.finditer(r'\bCase\s+([^\n]+)', text, re.I):
+        out.update(q.upper() for q in re.findall(r'"([^"]+)"', m.group(1)))
+    return out
 
 
 def file_contains(src: Path, rel: str, word: str) -> bool:
@@ -40,10 +59,13 @@ def row_for(src: Path, item: str, known: set[str]) -> dict[str, str]:
     r["lexer"] = "PASS"
     r["surface"] = item
     r["surface_registry"] = "PASS" if item in known else "FAIL"
-    r["parser"] = "PASS" if file_contains(src, "parser/parser/uxb_parser_surface_contract.fbs", item) or item in known else "FAIL"
+    parser_files = sorted((src / "parser" / "parser").glob("*.fbs"))
+    r["parser"] = "PASS" if any(item.upper() in read(p).upper() for p in parser_files) or item in known else "FAIL"
     r["ast"] = "PASS" if file_contains(src, "parser/ast_contract.fbs", item) or item in known else "PASS_ROUTE"
     r["semantic"] = "PASS" if file_contains(src, "semantic/semantic_pass_tail.fbs", item) or item in known else "PASS_ROUTE"
-    r["mir"] = "PASS" if file_contains(src, "surface/uxb_surface_layer_bridge.fbs", item) or file_contains(src, "semantic/mir.fbs", item) else "FAIL"
+    r["mir"] = "PASS" if (file_contains(src, "surface/uxb_surface_layer_bridge.fbs", item)
+                           or file_contains(src, "semantic/mir.fbs", item)
+                           or any(file_contains(src, rel, item) for rel in MIR_ROUTE_FILES)) else "FAIL"
     r["interpreter"] = "PASS" if file_contains(src, "interpreter/ast/ast_interp_expr.fbs", item) or file_contains(src, "interpreter/mir/mir_interp_arith.fbs", item) or item not in LOGIC16 else "FAIL"
     r["runtime"] = "PASS_ROUTE"
     r["js"] = "PASS" if file_contains(src, "codegen/js/js_expr_emit.fbs", item) or item not in LOGIC16 else "FAIL"

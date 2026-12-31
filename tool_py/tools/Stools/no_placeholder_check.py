@@ -63,6 +63,14 @@ AUDITED_LINES = {
         'states the task handle is a real implementation',
     ('runtime/memory/runtime_memory.fbs', "' the exact same \"not implemented at all\" gap the AST interpreter had before"):
         'describes the gap that this file closed',
+    ('preprocessor/preprocess_engine.fbs', "' S-275: replace a loop placeholder only when its full identifier ends here."):
+        'documents the real loop placeholder token handled by S-275',
+    ('preprocessor/preprocess_engine.fbs', "' %%TEMPLATE_PARAM template key = value: bind a placeholder value for a named template."):
+        'documents the real template parameter feature',
+    ('semantic/semantic_lambda.fbs', 'Dim dummy As Integer = SemLamSigIndex(sig)'):
+        'local carries the lambda signature index; it is not a dummy implementation',
+    ('semantic/semantic_tuple.fbs', 'Dim dummy As Integer = SemTupSigIndex(sig)'):
+        'local carries the tuple signature index; it is not a dummy implementation',
 }
 
 def is_audited_line(rel: str, line: str) -> bool:

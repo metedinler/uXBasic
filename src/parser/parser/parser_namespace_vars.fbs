@@ -30,6 +30,18 @@ Private Function NsVarHas(ByRef ns As String, ByRef nm As String) As Integer
 End Function
 
 ' Rutin alt agacindaki PARAM_DECL / DIM_DECL adlari ("|AD|").
+' S-354: yalin ad once kendi ad alaninda, sonra kapsayan ad alanlarinda (disa dogru) aranir.
+Private Function NsVarOwner(ByRef curNs As String, ByRef nm As String) As String
+    Dim ns As String = curNs
+    Dim guard As Integer = 0
+    Do While ns <> "" AndAlso guard < 64
+        If NsVarHas(ns, nm) <> 0 Then Return ns
+        ns = UxbNsParentOf(ns)
+        guard += 1
+    Loop
+    Return ""
+End Function
+
 Private Sub NsVarCollectLocals(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef setOut As String, ByVal depth As Integer)
     If nodeIdx < 0 Or nodeIdx >= ps.ast.count Or depth > 400 Then Exit Sub
     Dim k As String = UCase(Trim(ps.ast.nodes(nodeIdx).kind))
@@ -59,12 +71,14 @@ Private Sub NsVarRewrite(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByVal
 
     Select Case k
     Case "IDENT", "IDENTIFIER"
-        If curNs <> "" AndAlso InStr(locals, "|" & v & "|") = 0 AndAlso NsVarHas(curNs, v) <> 0 Then
-            ps.ast.nodes(nodeIdx).value = curNs & "." & v
+        If curNs <> "" AndAlso InStr(locals, "|" & v & "|") = 0 Then
+            Dim ownI As String = NsVarOwner(curNs, v)
+            If ownI <> "" Then ps.ast.nodes(nodeIdx).value = ownI & "." & v
         End If
     Case "FOR_STMT", "FOR_EACH_STMT"
-        If curNs <> "" AndAlso InStr(locals, "|" & v & "|") = 0 AndAlso NsVarHas(curNs, v) <> 0 Then
-            ps.ast.nodes(nodeIdx).value = curNs & "." & v
+        If curNs <> "" AndAlso InStr(locals, "|" & v & "|") = 0 Then
+            Dim ownF As String = NsVarOwner(curNs, v)
+            If ownF <> "" Then ps.ast.nodes(nodeIdx).value = ownF & "." & v
         End If
     Case "FIELD_EXPR", "MEMBER_EXPR"
         Dim owner As Integer = ps.ast.nodes(nodeIdx).left
@@ -94,8 +108,8 @@ Private Sub NsVarRewrite(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByVal
                 ps.ast.nodes(nodeIdx).left = -1
                 ps.ast.nodes(nodeIdx).op = ""
             End If
-        ElseIf curNs <> "" AndAlso InStr(locals, "|" & v & "|") = 0 AndAlso NsVarHas(curNs, v) <> 0 Then
-            ps.ast.nodes(nodeIdx).value = curNs & "." & v
+        ElseIf curNs <> "" AndAlso InStr(locals, "|" & v & "|") = 0 AndAlso NsVarOwner(curNs, v) <> "" Then
+            ps.ast.nodes(nodeIdx).value = NsVarOwner(curNs, v) & "." & v
         End If
     End Select
 

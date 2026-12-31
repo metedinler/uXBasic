@@ -5,6 +5,20 @@ Private Function CurToken(ByRef ps As ParseState) As Token
     Return TokenListAt(ps.lx.tokens, ps.cursorIndex)
 End Function
 
+' R2/D30-29 (S-705): BUILTIN.Name(...) is the explicit, unambiguous spelling
+' for a standard intrinsic. Normalize it at the parser boundary so every
+' backend receives the same ordinary builtin CALL_EXPR.
+Function UXBParserNormalizeBuiltinCallName(ByRef nameInOut As String) As Integer
+    Dim raw As String = Trim(nameInOut)
+    Dim dotPos As Integer = InStr(raw, ".")
+    If dotPos <= 1 Or dotPos >= Len(raw) Then Return 0
+    If UCase(Trim(Left(raw, dotPos - 1))) <> "BUILTIN" Then Return 0
+    Dim memberName As String = Trim(Mid(raw, dotPos + 1))
+    If memberName = "" Or InStr(memberName, ".") > 0 Then Return 0
+    nameInOut = memberName
+    Return 1
+End Function
+
 '' ParserLog removed: use ParserDiag -> UxbDebug instead
 
 Private Sub ParserDiag(ByRef ps As ParseState, ByRef msgText As String)
@@ -71,7 +85,7 @@ End Function
 ' registry coverage check must be kept with this declaration-only list.
 Private Function ParserNonKeywordBuiltinRoutineName(ByRef rawName As String) As Integer
     Select Case UCase(Trim(rawName))
-    Case "API", "BIGI", "BIGINIT", "BIGINT", "BIN", "BOOL", "CASTPTR", "DICTCLEAR"
+    Case "API", "BIGI", "BIGINIT", "BIGINT", "BIN", "BOOL", "CASTPTR", "DICTCLEAR", "DICTREMOVE"
         Return 1
     Case "DICTGET", "DICTHAS", "DICTLEN", "DICTSET", "DICT_NEW", "DLL", "EXTFP", "FP128"
         Return 1
@@ -332,6 +346,9 @@ Private Function ParserConsumeTypedPointerSuffix(ByRef ps As ParseState, ByRef c
     Return 1
 End Function
 
+' S-354: parser_namespace_nested.fbs doldurur (ayrisma sonrasi, tur denetiminden once).
+Dim Shared gUxbNsNestPaths As String     ' "|A.B=A_B|" tam yol -> duz ad
+Dim Shared gUxbNsAllNames As String      ' "|A|A_B|" duzlestirilmis butun ad alanlari
 Private Function ValidateTypeReferences(ByRef ps As ParseState) As Integer
     Dim i As Integer
     ParserDiag ps, "[PDBG] ValidateTypeReferences declared_count=" & Str(gDeclaredTypeCount) & " referenced_count=" & Str(gReferencedTypeCount)
@@ -347,6 +364,8 @@ Private Function ValidateTypeReferences(ByRef ps As ParseState) As Integer
         If refUp = "PTR" Or refUp = "POINTER" Or Left(refUp, 4) = "PTR(" Then
             Continue For
         End If
+        ' S-354: `AS A.T` / `NEW A.B.K()` -- ilk token ad alani adidir; noktali ad NormalizeNestedNamespaces'ta dogrulandi.
+        If InStr(gUxbNsAllNames, "|" & refUp & "|") > 0 OrElse InStr(gUxbNsNestPaths, "|" & refUp & ".") > 0 Then Continue For
         If IsRegisteredTypeName(gDeclaredTypeNames(), gDeclaredTypeCount, gReferencedTypeNames(i)) = 0 Then
             ParserDiag ps, "[PDBG] missing referenced type: " & gReferencedTypeNames(i)
             ps.lastError = "unknown type: " & gReferencedTypeNames(i) & " [canonical=" & refCanonical & "]"

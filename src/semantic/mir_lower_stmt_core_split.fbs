@@ -847,6 +847,25 @@ Private Function MIRLowerTopLevelStmtCoreA(ByRef ps As ParseState, ByVal stmtIdx
                     If filePrintPos < printCount - 1 Then filePrintSep = " "
                 End If
                 If filePrintExpr = -1 Then errText = "mir: PRINT# expression missing": Return 0
+                ' S-849: koleksiyon PRINT # ile de icerigiyle yazilir.
+                Dim fileCollType As String = ""
+                If MIRPrintCollTypeOf(ps, filePrintExpr, fileCollType) = 0 Then fileCollType = ""
+                If MIRPrintCollKind(fileCollType) <> "" Then
+                    ' S-849 / K2-A: dosyaya da konsoldaki bicimle yazilir; ardindan ogenin kendi ayiricisi.
+                    Dim fileCollHandle As String
+                    If MIRLowerExprNode(ps, filePrintExpr, module, fnIdx, blkIdx, tempSeed, fileCollHandle, errText) = 0 Then Return 0
+                    gMirPrintCollFile = 1
+                    Dim fileCollOk As Integer = MIRLowerPrintCollection(module, fnIdx, blkIdx, tempSeed, fileCollHandle, fileCollType, 0, errText)
+                    gMirPrintCollFile = 0
+                    If fileCollOk = 0 Then Return 0
+                    Dim fileCollEmpty As String = MIRNextTemp(tempSeed)
+                    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_LOAD_CONST, fileCollEmpty, 1, Chr(34) & Chr(34)
+                    MIRSetLastInstructionMetadata module, fnIdx, blkIdx, "STRING"
+                    Dim fileCollSep As String = MIRNextTemp(tempSeed)
+                    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_LOAD_CONST, fileCollSep, 1, Chr(34) & filePrintSep & Chr(34)
+                    MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, "", 3, "FILE_PRINT_ITEM", fileCollEmpty, fileCollSep
+                    Continue For
+                End If
                 Dim fileWriteText As Integer = MIRWriteItemIsText(ps, filePrintItem, filePrintExpr)
                 If fileWriteText <> 0 Then
                     Dim fileQ1 As String = MIRWriteQuoteValue(module, fnIdx, blkIdx, tempSeed)
@@ -907,7 +926,14 @@ Private Function MIRLowerTopLevelStmtCoreA(ByRef ps As ParseState, ByVal stmtIdx
 
             Dim pName As String
             If MIRLowerExprNode(ps, pExpr, module, fnIdx, blkIdx, tempSeed, pName, errText) = 0 Then Return 0
-            MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, "", 2, "PRINT", pName
+            ' S-849 / K2-A: koleksiyon icerigiyle basilir ([..], {..}, {"k": v}).
+            Dim pCollType As String = ""
+            If MIRPrintCollTypeOf(ps, pExpr, pCollType) = 0 Then pCollType = ""
+            If MIRPrintCollKind(pCollType) <> "" Then
+                If MIRLowerPrintCollection(module, fnIdx, blkIdx, tempSeed, pName, pCollType, 0, errText) = 0 Then Return 0
+            Else
+                MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, "", 2, "PRINT", pName
+            End If
             If conWriteText <> 0 Then MIRAppendInstruction module, fnIdx, blkIdx, MIR_OP_CALL, "", 2, "PRINT", MIRWriteQuoteValue(module, fnIdx, blkIdx, tempSeed)
 
             If trailingSep = "," Then

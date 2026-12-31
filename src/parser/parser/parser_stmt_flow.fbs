@@ -131,6 +131,108 @@ Private Function IsCaseIsRelOp(ByRef tk As Token) As Integer
     Return 0
 End Function
 
+' S-588 (OOP tasarimi, desen esleme): SELECT CASE konu / CASE IS ad AS Sinif / CASE NONE / CASE ELSE.
+' Desen kolu olan SELECT ayristiricida IF zincirine iner:
+'   IF konu IS Sinif THEN DIM ad AS Sinif = CAST(konu, Sinif) ... ELSEIF konu = NONE THEN ... ELSE ... END IF
+' Konu her kolda yeniden okunur; bu yuzden yalniz degisken ya da alan (a.b) olabilir. Kollar sirayla denenir.
+Private Function ParserSelPatClone(ByRef ps As ParseState, ByVal src As Integer, ByRef tk As Token) As Integer
+    Dim sk As String = UCase(ps.ast.nodes(src).kind)
+    Dim c As Integer = MakeNodeFromToken(ps, ps.ast.nodes(src).kind, ps.ast.nodes(src).value, ps.ast.nodes(src).op, tk)
+    If c = -1 Then Return -1
+    If sk = "FIELD_EXPR" Then
+        Dim lc As Integer = ParserSelPatClone(ps, ps.ast.nodes(src).left, tk)
+        If lc = -1 Then Return -1
+        ps.ast.nodes(c).left = lc
+        ps.ast.nodes(lc).parent = c
+    End If
+    Return c
+End Function
+
+Private Function ParserSelPatSubjectOk(ByRef ps As ParseState, ByVal n As Integer) As Integer
+    If n < 0 Then Return 0
+    Dim k As String = UCase(ps.ast.nodes(n).kind)
+    If k = "IDENT" Or k = "IDENTIFIER" Then Return 1
+    If k = "FIELD_EXPR" AndAlso ps.ast.nodes(n).firstChild = -1 Then Return ParserSelPatSubjectOk(ps, ps.ast.nodes(n).left)
+    Return 0
+End Function
+
+Private Function ParserSelPatToIf(ByRef ps As ParseState, ByVal selNode As Integer, ByRef firstTok As Token) As Integer
+    Dim subj As Integer = ps.ast.nodes(selNode).firstChild
+    If ParserSelPatSubjectOk(ps, subj) = 0 Then
+        ps.lastError = "UXB_CASE_PATTERN_SUBJECT: CASE IS name AS Class needs a variable or field after SELECT CASE (S-588)"
+        Return -1
+    End If
+    Dim ifNode As Integer = MakeNodeFromToken(ps, "IF_STMT", "", "", firstTok)
+    Dim armNo As Integer = 0
+    Dim arm As Integer = ps.ast.nodes(subj).nextSibling
+    Do While arm <> -1
+        Dim nextArm As Integer = ps.ast.nodes(arm).nextSibling
+        Dim ak As String = UCase(ps.ast.nodes(arm).kind)
+        Dim pat As String = UCase(ps.ast.nodes(arm).op)
+        Dim holder As Integer
+        Dim firstStmt As Integer = ps.ast.nodes(arm).firstChild
+        If ak = "CASE_ELSE" Then
+            holder = MakeNodeFromToken(ps, "ELSE_PART", "", "", firstTok)
+        ElseIf pat = "TYPE_PATTERN" Or pat = "NONE_PATTERN" Then
+            Dim cond As Integer
+            If pat = "TYPE_PATTERN" Then
+                Dim isCall As Integer = MakeNodeFromToken(ps, "CALL_EXPR", "instanceof", "", firstTok)
+                Dim sc As Integer = ParserSelPatClone(ps, subj, firstTok)
+                If isCall = -1 Or sc = -1 Then Return -1
+                ASTAddChild ps.ast, isCall, sc
+                ASTAddChild ps.ast, isCall, MakeNodeFromToken(ps, "IDENT", LCase(ps.ast.nodes(arm).typeName), "", firstTok)
+                cond = MakeNodeFromToken(ps, "BINARY", "", "<>", firstTok)
+                ps.ast.nodes(cond).left = isCall
+                ps.ast.nodes(cond).right = MakeNodeFromToken(ps, "NUMBER", "0", "", firstTok)
+            Else
+                cond = MakeNodeFromToken(ps, "BINARY", "", "=", firstTok)
+                ps.ast.nodes(cond).left = ParserSelPatClone(ps, subj, firstTok)
+                ps.ast.nodes(cond).right = MakeNodeFromToken(ps, "IDENT", "none", "", firstTok)
+            End If
+            If armNo = 0 Then
+                ASTAddChild ps.ast, ifNode, cond
+                holder = ifNode
+            Else
+                holder = MakeNodeFromToken(ps, "ELSEIF_PART", "", "", firstTok)
+                ASTAddChild ps.ast, holder, cond
+            End If
+            If pat = "TYPE_PATTERN" Then
+                ' kolun ilk deyimi: DIM ad AS Sinif = CAST(konu, Sinif)
+                Dim dimSt As Integer = MakeNodeFromToken(ps, "DIM_STMT", "", "", firstTok)
+                Dim dd As Integer = MakeNodeFromToken(ps, "DIM_DECL", ps.ast.nodes(arm).value, "", firstTok)
+                ps.ast.nodes(dd).typeName = ps.ast.nodes(arm).typeName
+                ASTAddChild ps.ast, dd, MakeNodeFromToken(ps, "TYPE_REF", ps.ast.nodes(arm).typeName, "", firstTok)
+                Dim castCall As Integer = MakeNodeFromToken(ps, "CALL_EXPR", "cast", "", firstTok)
+                ASTAddChild ps.ast, castCall, ParserSelPatClone(ps, subj, firstTok)
+                ASTAddChild ps.ast, castCall, MakeNodeFromToken(ps, "IDENT", LCase(ps.ast.nodes(arm).typeName), "", firstTok)
+                Dim ie As Integer = ASTNewNode(ps.ast, "INIT_EXPR", "", "", firstTok.lineNo, firstTok.colNo)
+                ps.ast.nodes(ie).left = castCall
+                ASTAddChild ps.ast, dd, ie
+                ASTAddChild ps.ast, dimSt, dd
+                ASTAddChild ps.ast, holder, dimSt
+            End If
+        Else
+            ps.lastError = "UXB_CASE_PATTERN_MIX: a SELECT CASE with CASE IS name AS Class arms takes only pattern arms, CASE NONE and CASE ELSE (S-588)"
+            Return -1
+        End If
+        Dim st As Integer = firstStmt
+        Do While st <> -1
+            Dim nextSt As Integer = ps.ast.nodes(st).nextSibling
+            ps.ast.nodes(st).nextSibling = -1
+            ASTAddChild ps.ast, holder, st
+            st = nextSt
+        Loop
+        If holder <> ifNode Then ASTAddChild ps.ast, ifNode, holder
+        armNo += 1
+        arm = nextArm
+    Loop
+    If armNo = 0 OrElse ps.ast.nodes(ifNode).firstChild = -1 Then
+        ps.lastError = "UXB_CASE_PATTERN_MIX: CASE ELSE cannot be the first pattern arm (S-588)"
+        Return -1
+    End If
+    Return ifNode
+End Function
+
 Function ParseSelectStmt(ByRef ps As ParseState, ByRef firstTok As Token) As Integer
     Dim selNode As Integer
     selNode = MakeNodeFromToken(ps, "SELECT_STMT", "", "", firstTok)
@@ -144,6 +246,7 @@ Function ParseSelectStmt(ByRef ps As ParseState, ByRef firstTok As Token) As Int
     selector = ParseExpression(ps)
     If selector = -1 Then Return -1
     ASTAddChild ps.ast, selNode, selector
+    Dim selHasPattern As Integer = 0
 
     SkipSeparators ps
 
@@ -151,6 +254,7 @@ Function ParseSelectStmt(ByRef ps As ParseState, ByRef firstTok As Token) As Int
         If IsEndSelectStart(ps) Then
             AdvanceTok ps
             AdvanceTok ps
+            If selHasPattern <> 0 Then Return ParserSelPatToIf(ps, selNode, firstTok)
             Return selNode
         End If
 
@@ -167,7 +271,28 @@ Function ParseSelectStmt(ByRef ps As ParseState, ByRef firstTok As Token) As Int
         Else
             caseNode = MakeNodeFromToken(ps, "CASE_BLOCK", "", "", caseTok)
 
-            If MatchKeyword(ps, "IS") Then
+            If IsKw(ps, "IS") AndAlso LookToken(ps, 1).kind = "IDENT" AndAlso UCase(LookToken(ps, 2).lexeme) = "AS" Then
+                ' S-588: CASE IS ad AS Sinif
+                AdvanceTok ps
+                Dim patNameTok As Token = CurToken(ps)
+                AdvanceTok ps
+                AdvanceTok ps
+                Dim patTypeTok As Token = CurToken(ps)
+                If patTypeTok.kind <> "IDENT" Then
+                    ps.lastError = "UXB_CASE_PATTERN: class name expected after CASE IS " & patNameTok.lexeme & " AS (S-588)"
+                    Return -1
+                End If
+                AdvanceTok ps
+                ps.ast.nodes(caseNode).op = "TYPE_PATTERN"
+                ps.ast.nodes(caseNode).value = patNameTok.lexeme
+                ps.ast.nodes(caseNode).typeName = patTypeTok.lexeme
+                selHasPattern = 1
+            ElseIf UCase(CurToken(ps).lexeme) = "NONE" AndAlso (LookToken(ps, 1).kind = "EOL" Or LookToken(ps, 1).kind = "EOF" Or LookToken(ps, 1).lexeme = ":") Then
+                ' S-588: CASE NONE (bos nesne kolu)
+                AdvanceTok ps
+                ps.ast.nodes(caseNode).op = "NONE_PATTERN"
+                selHasPattern = 1
+            ElseIf MatchKeyword(ps, "IS") Then
                 Do
                     Dim relTok As Token
                     relTok = CurToken(ps)

@@ -1,0 +1,318 @@
+#ifndef UXB_PARSER_NAMESPACE_NESTED_FBS
+#define UXB_PARSER_NAMESPACE_NESTED_FBS
+
+' ===========================================================================
+' S-354 (2026-12-30): ic ice NAMESPACE / MODULE.
+' Butun katmanlar (S-140 CONST, S-141 cagri, S-162 degisken, MIR ad uretimi, native, JS, WASM) tek duzeyli
+' ad alani bekler. Ayristirma bittikten sonra, S-162 gecisinden ONCE:
+'   1) ic ice her ad alani duz bir ad alir: A icindeki B -> "A_B" (noktali baslik `NAMESPACE A.B` de "A_B");
+'   2) ic ad alani program duzeyine, dis ad alaninin hemen arkasina tasinir (tek duzeyli kod onu gorur);
+'   3) tam yollu her basvuru duz ada cevrilir: `A.B.F()` -> "A_B.F", `A.B.v` -> FIELD(IDENT A_B, v),
+'      `USING A.B` -> "A_B".
+' Kapsayan ad alani bilgisi gUxbNsNestParents'ta kalir ("|A_B>A|"); ic ad alanindan dis ad alaninin uyesine
+' yalin ad ile erisim (S-141 / S-162) bu zincirle disa dogru cozulur.
+' Duz ad kullanicinin baska bir ad alaniyla cakisirsa acik hata: UXB_NAMESPACE_NAME_CONFLICT.
+' ===========================================================================
+
+Dim Shared gUxbNsNestParents As String   ' "|IC>DIS|"
+' gUxbNsNestPaths ve gUxbNsAllNames parser_shared.fbs'te (ValidateTypeReferences da okur).
+Dim Shared gUxbNsTypeMembers As String   ' "|A.T|A_B.K|" ad alaninin TYPE/CLASS/ENUM/INTERFACE uyeleri
+Dim Shared gUxbNsTypeError As String
+
+Function UxbNsParentOf(ByRef nsRaw As String) As String
+    Dim key As String = "|" & UCase(Trim(nsRaw)) & ">"
+    Dim p As Integer = InStr(gUxbNsNestParents, key)
+    If p = 0 Then Return ""
+    p += Len(key)
+    Dim q As Integer = InStr(p, gUxbNsNestParents, "|")
+    If q = 0 Then Return ""
+    Return Mid(gUxbNsNestParents, p, q - p)
+End Function
+
+Private Function NsNestFlatOfPath(ByRef pathRaw As String) As String
+    Dim key As String = "|" & UCase(Trim(pathRaw)) & "="
+    Dim p As Integer = InStr(gUxbNsNestPaths, key)
+    If p = 0 Then Return ""
+    p += Len(key)
+    Dim q As Integer = InStr(p, gUxbNsNestPaths, "|")
+    If q = 0 Then Return ""
+    Return Mid(gUxbNsNestPaths, p, q - p)
+End Function
+
+Private Function NsNestPathOfFlat(ByRef flatRaw As String) As String
+    Dim key As String = "=" & UCase(Trim(flatRaw)) & "|"
+    Dim p As Integer = InStr(gUxbNsNestPaths, key)
+    If p = 0 Then Return UCase(Trim(flatRaw))
+    Dim st As Integer = InStrRev(gUxbNsNestPaths, "|", p)
+    Return Mid(gUxbNsNestPaths, st + 1, p - st - 1)
+End Function
+
+Private Function NsNestDotsToUnderscore(ByVal s As String) As String
+    Do While InStr(s, ".") > 0
+        Mid(s, InStr(s, "."), 1) = "_"
+    Loop
+    Return s
+End Function
+
+Private Function NsNestIsContainer(ByRef kindRaw As String) As Integer
+    Dim k As String = UCase(Trim(kindRaw))
+    Return IIf(k = "NAMESPACE_STMT" Or k = "MODULE_STMT", 1, 0)
+End Function
+
+' Bir dugumu ebeveyninin cocuk listesinden cikarir.
+Private Sub NsNestUnlink(ByRef ps As ParseState, ByVal nodeIdx As Integer)
+    Dim par As Integer = ps.ast.nodes(nodeIdx).parent
+    If par < 0 Then Exit Sub
+    Dim c As Integer = ps.ast.nodes(par).firstChild
+    If c = nodeIdx Then
+        ps.ast.nodes(par).firstChild = ps.ast.nodes(nodeIdx).nextSibling
+    Else
+        Do While c <> -1
+            If ps.ast.nodes(c).nextSibling = nodeIdx Then
+                ps.ast.nodes(c).nextSibling = ps.ast.nodes(nodeIdx).nextSibling
+                Exit Do
+            End If
+            c = ps.ast.nodes(c).nextSibling
+        Loop
+    End If
+    ps.ast.nodes(nodeIdx).nextSibling = -1
+    ps.ast.nodes(nodeIdx).parent = -1
+End Sub
+
+' nodeIdx'i afterIdx'in hemen arkasina (ayni ebeveyn altina) yerlestirir.
+Private Sub NsNestInsertAfter(ByRef ps As ParseState, ByVal afterIdx As Integer, ByVal nodeIdx As Integer)
+    ps.ast.nodes(nodeIdx).nextSibling = ps.ast.nodes(afterIdx).nextSibling
+    ps.ast.nodes(afterIdx).nextSibling = nodeIdx
+    ps.ast.nodes(nodeIdx).parent = ps.ast.nodes(afterIdx).parent
+End Sub
+
+' Bir FIELD_EXPR zincirinin yalniz adlardan olusan noktali yolu ("A.B"); degilse "".
+Private Function NsNestChainPath(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByVal depth As Integer) As String
+    If nodeIdx < 0 Or nodeIdx >= ps.ast.count Or depth > 64 Then Return ""
+    Dim k As String = UCase(Trim(ps.ast.nodes(nodeIdx).kind))
+    If k = "IDENT" Or k = "IDENTIFIER" Then Return UCase(Trim(ps.ast.nodes(nodeIdx).value))
+    If k <> "FIELD_EXPR" And k <> "MEMBER_EXPR" Then Return ""
+    Dim member As String = UCase(Trim(ps.ast.nodes(nodeIdx).value))
+    If member = "" AndAlso ps.ast.nodes(nodeIdx).right <> -1 Then member = UCase(Trim(ps.ast.nodes(ps.ast.nodes(nodeIdx).right).value))
+    If member = "" Then Return ""
+    ' Alici `left` baginda ya da ilk cocukta durabilir (CALL_EXPR altindaki FIELD_EXPR).
+    Dim recv As Integer = ps.ast.nodes(nodeIdx).left
+    If recv = -1 Then recv = ps.ast.nodes(nodeIdx).firstChild
+    Dim leftPath As String = NsNestChainPath(ps, recv, depth + 1)
+    If leftPath = "" Then Return ""
+    Return leftPath & "." & member
+End Function
+
+' "A.B.F" gibi noktali metnin en uzun ic ice yol onekini duz ada cevirir ("A_B.F").
+Private Function NsNestRewriteDotted(ByRef textRaw As String) As String
+    Dim t As String = UCase(Trim(textRaw))
+    If InStr(t, ".") = 0 Then Return textRaw
+    Dim whole As String = NsNestFlatOfPath(t)
+    If whole <> "" Then Return whole
+    Dim cut As Integer = Len(t)
+    Do While cut > 0
+        If Mid(t, cut, 1) = "." Then
+            Dim flat As String = NsNestFlatOfPath(Left(t, cut - 1))
+            If flat <> "" Then Return flat & Mid(t, cut)
+        End If
+        cut -= 1
+    Loop
+    Return textRaw
+End Function
+
+' Tek ada indirgenen dugumun alt dugumleri havuzda sahipsiz kalir; tur denetimi havuzdaki her dugume bakar.
+' Bu yuzden alt agactaki her ad, gecerli bir ad alani olan duz ada baglanir (`A` diye bir ad alani olmayabilir).
+Private Sub NsNestNeutralizeSubtree(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef flat As String, ByVal depth As Integer)
+    If nodeIdx < 0 Or nodeIdx >= ps.ast.count Or depth > 64 Then Exit Sub
+    Dim l As Integer = ps.ast.nodes(nodeIdx).left
+    Dim r As Integer = ps.ast.nodes(nodeIdx).right
+    Dim c As Integer = ps.ast.nodes(nodeIdx).firstChild
+    ps.ast.nodes(nodeIdx).kind = "IDENT"
+    ps.ast.nodes(nodeIdx).value = flat
+    ps.ast.nodes(nodeIdx).op = ""
+    ps.ast.nodes(nodeIdx).left = -1
+    ps.ast.nodes(nodeIdx).right = -1
+    ps.ast.nodes(nodeIdx).firstChild = -1
+    NsNestNeutralizeSubtree ps, l, flat, depth + 1
+    NsNestNeutralizeSubtree ps, r, flat, depth + 1
+    Do While c <> -1
+        Dim nx As Integer = ps.ast.nodes(c).nextSibling
+        NsNestNeutralizeSubtree ps, c, flat, depth + 1
+        c = nx
+    Loop
+End Sub
+
+' Noktali tur adini (`A.T`, `A.B.K`) yalin ada indirir; onek bir ad alani degilse metni oldugu gibi birakir.
+Private Function NsNestResolveTypeText(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByRef tv As String) As String
+    Dim tn As String = UCase(Trim(NsNestRewriteDotted(tv)))
+    Dim td As Integer = InStrRev(tn, ".")
+    If td = 0 Then Return tv
+    Dim tnNs As String = Left(tn, td - 1)
+    Dim tnMem As String = Mid(tn, td + 1)
+    If InStr(gUxbNsAllNames, "|" & tnNs & "|") = 0 Then Return tv
+    If InStr(gUxbNsTypeMembers, "|" & tnNs & "." & tnMem & "|") > 0 Then Return Mid(Trim(tv), InStrRev(Trim(tv), ".") + 1)
+    If gUxbNsTypeError = "" Then
+        gUxbNsTypeError = "UXB_UNKNOWN_TYPE: " & Trim(tv) & ": NAMESPACE " & NsNestPathOfFlat(tnNs) & " has no TYPE, CLASS, ENUM or INTERFACE named " & tnMem & _
+            " [" & LTrim(Str(ps.ast.nodes(nodeIdx).lineNo)) & ":" & LTrim(Str(ps.ast.nodes(nodeIdx).colNo)) & "]"
+    End If
+    Return tv
+End Function
+
+Private Sub NsNestRewriteRefs(ByRef ps As ParseState, ByVal nodeIdx As Integer, ByVal depth As Integer)
+    If nodeIdx < 0 Or nodeIdx >= ps.ast.count Or depth > 400 Then Exit Sub
+    Dim k As String = UCase(Trim(ps.ast.nodes(nodeIdx).kind))
+    ' Bildirim dugumleri turu ayrica typeName alaninda tasir (DIM_DECL, PARAM_DECL, ...).
+    If InStr(ps.ast.nodes(nodeIdx).typeName, ".") > 0 Then
+        ps.ast.nodes(nodeIdx).typeName = NsNestResolveTypeText(ps, nodeIdx, ps.ast.nodes(nodeIdx).typeName)
+    End If
+    Select Case k
+    Case "FIELD_EXPR", "MEMBER_EXPR"
+        Dim path As String = NsNestChainPath(ps, nodeIdx, 0)
+        If path <> "" Then
+            Dim flat As String = NsNestFlatOfPath(path)
+            If flat <> "" Then
+                ' `A.B` zinciri tek ad: ic ad alaninin duz adi.
+                NsNestNeutralizeSubtree ps, nodeIdx, flat, 0
+                Exit Sub
+            End If
+        End If
+    Case "TYPE_REF", "NEW_EXPR"
+        Dim tv As String = ps.ast.nodes(nodeIdx).value
+        If InStr(tv, ".") = 0 AndAlso InStr(gUxbNsAllNames, "|" & UCase(Trim(tv)) & "|") > 0 AndAlso gUxbNsTypeError = "" Then
+            ' Yalniz ad alani adi tur yerinde: tur degildir (ayni adli bir TYPE yoksa).
+            Dim sameType As Integer = 0
+            Dim st2 As Integer
+            For st2 = 0 To ps.ast.count - 1
+                Select Case UCase(Trim(ps.ast.nodes(st2).kind))
+                Case "TYPE_STMT", "CLASS_STMT", "ENUM_STMT", "INTERFACE_STMT", "UNION_STMT"
+                    If UCase(Trim(ps.ast.nodes(st2).value)) = UCase(Trim(tv)) Then sameType = 1: Exit For
+                End Select
+            Next st2
+            If sameType = 0 Then gUxbNsTypeError = "UXB_UNKNOWN_TYPE: " & Trim(tv) & " is a NAMESPACE, not a type; write " & Trim(tv) & ".<TypeName> [" & _
+                LTrim(Str(ps.ast.nodes(nodeIdx).lineNo)) & ":" & LTrim(Str(ps.ast.nodes(nodeIdx).colNo)) & "]"
+        End If
+        If InStr(tv, ".") > 0 Then ps.ast.nodes(nodeIdx).value = NsNestResolveTypeText(ps, nodeIdx, tv)
+    Case "CALL_EXPR", "CALL_STMT", "USING_ITEM"
+        Dim v As String = ps.ast.nodes(nodeIdx).value
+        If InStr(v, ".") > 0 Then
+            Dim nv As String = NsNestRewriteDotted(v)
+            If nv <> v Then
+                ps.ast.nodes(nodeIdx).value = nv
+                ' Alicili cagrida (`A.B.F()`) alici dugumu de ic ad alaninin duz adi olur.
+                If k = "CALL_EXPR" Or k = "CALL_STMT" Then
+                    Dim nvDot As Integer = InStrRev(nv, ".")
+                    If nvDot > 0 Then
+                        Dim rc As Integer = ps.ast.nodes(nodeIdx).left
+                        If rc <> -1 AndAlso rc < ps.ast.count Then
+                            Dim rk As String = UCase(Trim(ps.ast.nodes(rc).kind))
+                            If rk = "IDENT" Or rk = "IDENTIFIER" Or rk = "FIELD_EXPR" Or rk = "MEMBER_EXPR" Then
+                                NsNestNeutralizeSubtree ps, rc, Left(nv, nvDot - 1), 0
+                            End If
+                        End If
+                    End If
+                End If
+            End If
+        End If
+    End Select
+
+    Dim c As Integer = ps.ast.nodes(nodeIdx).firstChild
+    Do While c <> -1
+        Dim nxt As Integer = ps.ast.nodes(c).nextSibling
+        NsNestRewriteRefs ps, c, depth + 1
+        c = nxt
+    Loop
+    If ps.ast.nodes(nodeIdx).left <> -1 Then NsNestRewriteRefs ps, ps.ast.nodes(nodeIdx).left, depth + 1
+    If ps.ast.nodes(nodeIdx).right <> -1 Then NsNestRewriteRefs ps, ps.ast.nodes(nodeIdx).right, depth + 1
+End Sub
+
+Function NormalizeNestedNamespaces(ByRef ps As ParseState) As Integer
+    gUxbNsNestParents = "|"
+    gUxbNsNestPaths = "|"
+    If ps.rootNode = -1 Then Return 1
+
+    ' Program duzeyindeki (ic ice olmayan, noktasiz) ad alani adlari: cakisma denetimi icin.
+    Dim topNames As String = "|"
+    Dim i As Integer
+    For i = 0 To ps.ast.count - 1
+        If NsNestIsContainer(ps.ast.nodes(i).kind) = 0 Then Continue For
+        Dim par0 As Integer = ps.ast.nodes(i).parent
+        If par0 >= 0 AndAlso NsNestIsContainer(ps.ast.nodes(par0).kind) <> 0 Then Continue For
+        Dim nm As String = UCase(Trim(ps.ast.nodes(i).value))
+        If InStr(nm, ".") = 0 AndAlso InStr(topNames, "|" & nm & "|") = 0 Then topNames &= nm & "|"
+    Next i
+
+    ' 1) Noktali baslik (`NAMESPACE A.B`) ve ic ice ad alanlari. Dis dugum her zaman ic dugumden once
+    '    olusturuldugu icin dusuk indeksli; indeks sirasi disi once isler.
+    Dim changed As Integer = 0
+    For i = 0 To ps.ast.count - 1
+        If NsNestIsContainer(ps.ast.nodes(i).kind) = 0 Then Continue For
+        Dim own As String = UCase(Trim(ps.ast.nodes(i).value))
+        If own = "" Then Continue For
+        Dim par As Integer = ps.ast.nodes(i).parent
+        Dim outer As Integer = -1
+        If par >= 0 AndAlso NsNestIsContainer(ps.ast.nodes(par).kind) <> 0 Then outer = par
+        If outer = -1 AndAlso InStr(own, ".") = 0 Then Continue For
+
+        Dim fullPath As String = own
+        If outer <> -1 Then fullPath = NsNestPathOfFlat(ps.ast.nodes(outer).value) & "." & own
+        Dim flat As String = NsNestDotsToUnderscore(fullPath)
+        If InStr(topNames, "|" & flat & "|") > 0 Then
+            ps.lastError = "UXB_NAMESPACE_NAME_CONFLICT: nested namespace " & fullPath & " flattens to " & flat & _
+                ", which is already a namespace; rename one of them"
+            Return 0
+        End If
+        If NsNestFlatOfPath(fullPath) = "" Then gUxbNsNestPaths &= fullPath & "=" & flat & "|"
+        ' Kapsayan ad alani: yolun son noktaya kadarki kismi (her ara yol da kaydedilir).
+        Dim lastDot As Integer = InStrRev(fullPath, ".")
+        Dim parentPath As String = Left(fullPath, lastDot - 1)
+        Dim parentFlat As String = NsNestDotsToUnderscore(parentPath)
+        If InStr(parentPath, ".") > 0 AndAlso NsNestFlatOfPath(parentPath) = "" Then gUxbNsNestPaths &= parentPath & "=" & parentFlat & "|"
+        If InStr(gUxbNsNestParents, "|" & flat & ">") = 0 Then gUxbNsNestParents &= flat & ">" & parentFlat & "|"
+        ps.ast.nodes(i).value = flat
+        changed = 1
+    Next i
+    ' 2) Ic ice dugumleri program duzeyine tasi (atanin arkasina). Derin ic ice icin tekrar edilir.
+    Dim moved As Integer = 1
+    Dim guard As Integer = 0
+    Do While moved <> 0 AndAlso guard < 64
+        moved = 0
+        guard += 1
+        For i = 0 To ps.ast.count - 1
+            If NsNestIsContainer(ps.ast.nodes(i).kind) = 0 Then Continue For
+            Dim par2 As Integer = ps.ast.nodes(i).parent
+            If par2 < 0 OrElse NsNestIsContainer(ps.ast.nodes(par2).kind) = 0 Then Continue For
+            NsNestUnlink ps, i
+            NsNestInsertAfter ps, par2, i
+            moved = 1
+        Next i
+    Loop
+
+    ' 3) Ad alanlari ve tur uyeleri (tasimadan sonra hepsi program duzeyinde).
+    gUxbNsAllNames = "|"
+    gUxbNsTypeMembers = "|"
+    gUxbNsTypeError = ""
+    For i = 0 To ps.ast.count - 1
+        If NsNestIsContainer(ps.ast.nodes(i).kind) = 0 Then Continue For
+        Dim nsN As String = UCase(Trim(ps.ast.nodes(i).value))
+        If nsN = "" Then Continue For
+        If InStr(gUxbNsAllNames, "|" & nsN & "|") = 0 Then gUxbNsAllNames &= nsN & "|"
+        Dim tc As Integer = ps.ast.nodes(i).firstChild
+        Do While tc <> -1
+            Select Case UCase(Trim(ps.ast.nodes(tc).kind))
+            Case "TYPE_STMT", "CLASS_STMT", "ENUM_STMT", "INTERFACE_STMT", "UNION_STMT"
+                gUxbNsTypeMembers &= nsN & "." & UCase(Trim(ps.ast.nodes(tc).value)) & "|"
+            End Select
+            tc = ps.ast.nodes(tc).nextSibling
+        Loop
+    Next i
+
+    ' 4) Butun tam yollu basvurular ve noktali tur adlari.
+    NsNestRewriteRefs ps, ps.rootNode, 0
+    If gUxbNsTypeError <> "" Then
+        ps.lastError = gUxbNsTypeError
+        Return 0
+    End If
+    Return 1
+End Function
+
+#endif

@@ -1,3 +1,4 @@
+#include once "parser_namespace_nested.fbs"
 #include once "parser_namespace_vars.fbs"
 #include once "../../semantic/ast_name_index.fbs"
 Private Function IsProgramStructureDeclKind(ByRef kindText As String) As Integer
@@ -1372,6 +1373,7 @@ Sub ParserInit(ByRef ps As ParseState, ByRef lx As LexerState)
 End Sub
 
 #include once "parser_nested_class.fbs"
+#include once "parser_modifiers.fbs"
 Function ParseProgram(ByRef ps As ParseState) As Integer
     If ps.lx.preprocessFailed <> 0 Then
         ps.lastError = ps.lx.preprocessError
@@ -1384,6 +1386,8 @@ Function ParseProgram(ByRef ps As ParseState) As Integer
         Return 0
     End If
 
+    ' S-867: niteleyici dizileri tek kuralla denetlenir, erisim sozcugu basa alinir (parser_modifiers.fbs)
+    If ParserCheckModifiers(ps) = 0 Then Return 0
     ' S-557: ic ice sinif -> gizli Dis__Ic adli ust duzey sinif (parser_nested_class.fbs)
     If ParserHoistNestedClasses(ps) = 0 Then Return 0
 
@@ -1535,10 +1539,13 @@ Function ParseProgram(ByRef ps As ParseState) As Integer
         ParserBackfillAstSourceOffsets ps
         Return 1
     End If
+    ' S-354: ic ice ad alanlari duz ada (A_B) cevrilip program duzeyine tasinir; noktali tur adlari
+    ' (`AS A.T`, `NEW A.K()`) yalin ada iner -- tur denetiminden ve S-162'den once.
+    vres = NormalizeNestedNamespaces(ps)
+    If vres = 0 Then Return 0
     vres = ValidateTypeReferences(ps)
     ParserDiag ps, "[PDBG] ValidateTypeReferences result=" & Str(vres)
     If vres = 0 Then Return 0
-
     ' S-162: NAMESPACE degiskenleri tek nitelikli depo adi (NS.NV) alir -- tum katmanlardan once.
     vres = NormalizeNamespaceVariables(ps)
     If vres = 0 Then Return 0

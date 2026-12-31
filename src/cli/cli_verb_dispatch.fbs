@@ -248,6 +248,19 @@ Function UXBCliBuildCompatibilityAliases(ByRef s As UXBCliState) As Integer
         End If
     End If
 
+    ' S-463: route-specific report paths must never be silently ignored.  The
+    ' AST-x64 report is produced only by the x64 AST code-generation route;
+    ' accepting it on run/js/wat (or on the MIR x64 route) used to return 0
+    ' while leaving the requested file absent.  Reject the incompatible
+    ' combination before the compiler starts its pipeline.
+    If UXBCliArgListHasKey(s.expandedArgs, "--x64-ast-report-json-out") <> 0 Then
+        Dim x64AstRouteAllowed As Integer = IIf(v = "x64" Or v = "bld", 1, 0)
+        Dim x64AstMode As String = UCase(Trim(s.route.x64Mode))
+        If x64AstRouteAllowed = 0 Or (x64AstMode <> "" And x64AstMode <> "AST") Then
+            Return UXBCliSetError(s, "CLI_ROUTE_OPTION_MISMATCH", "--x64-ast-report-json-out yalniz x64/bld AST rotasinda kullanilabilir; secilen fiil veya x64 modu bu raporu uretmez")
+        End If
+    End If
+
     Dim outV As String = ""
     UXBCliArgListGetValue s.expandedArgs, "--out", outV
     Dim jsonV As String = s.route.jsonOut

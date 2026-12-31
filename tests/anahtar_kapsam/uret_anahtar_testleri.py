@@ -9,7 +9,7 @@ Biçim tests/kv_kapanis ile aynıdır (aynı koşucu -Kok ile koşar):
   ak_<sozcuk>_<nn>.uxb                program
   expected/ak_<...>.txt               birebir beklenen çıktı
   expected/ak_<...>.contains.txt      ALL=<metin>: çıktı bu metni içermeli (olumsuz testler)
-  expected/ak_<...>.engines.txt       yalnız bu motorlar (yoksa dört ürün motoru)
+expected/ak_<...>.engines.txt       her test için motor sözleşmesi (ürün ya da native altküme)
 
 Kullanım:
   python tests/anahtar_kapsam/uret_anahtar_testleri.py            # klasörü yeniden üretir
@@ -178,7 +178,7 @@ for s, b in [('PRINT ENVIRON("UXB_OLMAYAN_DEGISKEN_XYZ") = ""', '-1'), ('PRINT L
              ('DIM ad AS STRING = "PATH"\nPRINT LEN(ENVIRON(ad)) > 0', '-1'), ('PRINT ENVIRON("") = ""', '-1'),
              ('PRINT LEN(ENVIRON("SYSTEMROOT")) > 0', '-1'), ('PRINT INSTR(UCASE(ENVIRON("SYSTEMROOT")), "WINDOWS") > 0', '-1'),
              ('PRINT ENVIRON("UXB_YOK_A") = ENVIRON("UXB_YOK_B")', '-1'), ('DIM n AS I32 = LEN(ENVIRON("PATH"))\nPRINT n > 5', '-1')]:
-    ekle('ENVIRON', s, b, motorlar='AST MIR x64 AST-x64', aciklama='ENVIRON: tanımsız ad boş metin')
+    ekle('ENVIRON', s, b, motorlar='MIR x64', aciklama='ENVIRON: tanımsız ad boş metin')
 ekle('ENVIRON', 'PRINT ENVIRON()', contains='ERROR', aciklama='olumsuz: argümansız')
 ekle('ENVIRON', 'PRINT ENVIRON(5)', contains='ERROR', aciklama='olumsuz: sayı argüman')
 for s, b in [('PRINT LEN(ARGV(0)) > 0', '-1'), ('DIM p AS STRING = ARGV(0)\nPRINT LEN(p) > 0', '-1'),
@@ -318,16 +318,16 @@ for v in (3, 6):
 
 # ---------------------------------------------------------------- 14. dış komut seçenekleri (SHELL)
 for k, t in enumerate(['UXB_A', 'merhaba', 'x1', 'satir', 'ABC123', 'uXBasic', 'test', 'cikti', 'ok', 'son']):
-    ekle('OUTVAR', 'DIM c AS STRING\nSHELL "cmd /c echo %s" OUTVAR c\nPRINT TRIM(c)' % t, t, motorlar='AST MIR x64 AST-x64',
+    ekle('OUTVAR', 'DIM c AS STRING\nSHELL "cmd /c echo %s" OUTVAR c\nPRINT TRIM(c)' % t, t, motorlar='MIR x64',
          aciklama='OUTVAR standart çıktıyı yakalar (Windows yerel yollar)')
 for k in range(10):
-    ekle('CODEVAR', 'DIM k AS I32\nSHELL "cmd /c exit %d" CODEVAR k\nPRINT k' % k, str(k), motorlar='AST MIR x64 AST-x64', aciklama='CODEVAR çıkış kodu')
+    ekle('CODEVAR', 'DIM k AS I32\nSHELL "cmd /c exit %d" CODEVAR k\nPRINT k' % k, str(k), motorlar='MIR x64', aciklama='CODEVAR çıkış kodu')
 for t in ('hata1', 'uyari', 'E42', 'stderr', 'x', 'yy', 'zzz', 'son', 'bir', 'iki', 'uc', 'dort', 'bes', 'alti'):
     # (echo x)1>&2: parantez, cmd'nin "echo x 1>&2" yazımında metne eklediği sondaki boşluğu önler
-    ekle('ERRVAR', 'DIM e AS STRING\nSHELL "cmd /c (echo %s)1>&2" ERRVAR e\nPRINT TRIM(e)' % t, t, motorlar='AST MIR x64 AST-x64', aciklama='ERRVAR hata çıktısını yakalar')
+    ekle('ERRVAR', 'DIM e AS STRING\nSHELL "cmd /c (echo %s)1>&2" ERRVAR e\nPRINT TRIM(e)', t, motorlar='MIR x64', aciklama='ERRVAR hata çıktısını yakalar')
 # en az 5 sn: makine yükündeyken cmd'nin açılışı tek başına 1-2 sn sürebilir (1000/2000 ms paralel koşuda zaman aşımı verdi)
 for ms in (5000, 6000, 7000, 10000, 20000, 30000, 12000, 14000, 15000, 25000, 60000, 45000, 8000, 9000):
-    ekle('TIMEOUT', 'DIM c AS STRING\nSHELL "cmd /c echo T" TIMEOUT %d OUTVAR c\nPRINT TRIM(c)' % ms, 'T', motorlar='AST MIR x64 AST-x64',
+    ekle('TIMEOUT', 'DIM c AS STRING\nSHELL "cmd /c echo T" TIMEOUT %d OUTVAR c\nPRINT TRIM(c)' % ms, 'T', motorlar='MIR x64',
          aciklama='TIMEOUT süresi içinde biten komut normal sonuç verir')
 
 # ---------------------------------------------------------------- 15. DEF ailesi (harfe göre varsayılan tip)
@@ -354,7 +354,7 @@ for n in (1, 3):
 for n in range(1, 10):
     src = ('OPEN "ak_lof_%d.txt" FOR OUTPUT AS #3\nFOR i AS I32 = 1 TO %d\n    PRINT #3, "abc"\nNEXT\nCLOSE #3\n'
            'OPEN "ak_lof_%d.txt" FOR INPUT AS #3\nPRINT LOF(3) >= %d\nCLOSE #3' % (n, n, n, 4 * n))
-    ekle('LOF', src, '-1', motorlar='AST MIR x64 AST-x64', aciklama='LOF dosya boyu: her satır en az 4 bayt (abc + satır sonu)')
+    ekle('LOF', src, '-1', motorlar='MIR x64', aciklama='LOF dosya boyu: her satır en az 4 bayt (abc + satır sonu)')
 
 
 # ---------------------------------------------------------------- yaz
@@ -375,8 +375,12 @@ def yaz():
             # S-819 READONLY/IMMUTABLE ihlali derleme kodu 11, diğer retler 1'dir.
             rc = '11' if soz in ('READONLY', 'IMMUTABLE') and 'değiştirilemez' in acik else '1'
             open(os.path.join(EXP, ad + '.rc.txt'), 'w', encoding='utf-8', newline='\r\n').write('ALL=%s\n' % rc)
-        if mot is not None:
-            open(os.path.join(EXP, ad + '.engines.txt'), 'w', encoding='utf-8', newline='\r\n').write(mot + '\n')
+        # S-803/R2: engine scope is explicit for every generated test.  Native
+        # only surfaces retain their deliberate MIR/x64 subset from ekle(); all
+        # other tests name the four active product engines instead of relying on
+        # a runner default that can silently drift.
+        engine_scope = mot if mot is not None else URUN
+        open(os.path.join(EXP, ad + '.engines.txt'), 'w', encoding='utf-8', newline='\r\n').write(engine_scope + '\n')
     say = {}
     for t in TESTLER: say[t[0]] = say.get(t[0], 0) + 1
     print('üretilen test:', len(TESTLER), '| sözcük:', len(say), '| olumsuz:', sum(1 for t in TESTLER if t[4] is not None))

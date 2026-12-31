@@ -823,6 +823,20 @@ If Trim(runReportJsonOutPath) <> "" Or Trim(artifactReportJsonOutPath) <> "" The
         UxbTraceOutput "ARTIFACT_REPORT", "artifact_report", artifactReportJsonOutPath
         UxbTraceEnd "ARTIFACT_REPORT", "OK", "artifact report json written"
     End If
+
+    ' S-471: --run-manifest-json-out is a manifest surface, while
+    ' --run-report-json-out is the execution report.  When both are requested
+    ' keep both files and give the manifest its own schema instead of copying
+    ' the run report byte-for-byte.  The equality guard preserves the default
+    ' single-file compatibility route.
+    If Trim(outputContractPaths.runManifestJsonOutPath) <> "" And _
+       LCase(Trim(outputContractPaths.runManifestJsonOutPath)) <> LCase(Trim(runReportJsonOutPath)) Then
+        Dim explicitManifestErr As String
+        If UXBWriteRunAttemptState(outputContractPaths.runManifestJsonOutPath, "uxb.run_manifest.v1", outputContractPaths.runId, sourcePath, "PASS", "manifest", "Completed compiler run manifest", 0, outputContractPaths.allDiagnosticsJsonOutPath, outputContractPaths.vscodeDiagnosticsJsonOutPath, explicitManifestErr) = 0 Then
+            UxbError "run manifest JSON yazilamadi: " & explicitManifestErr
+            End 15
+        End If
+    End If
 End If
 
 Dim consoleFlushErr As String

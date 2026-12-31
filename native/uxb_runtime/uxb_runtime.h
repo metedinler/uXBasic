@@ -263,6 +263,7 @@ UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_dict_len(int64_t handle);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_dict_has(int64_t handle, const char* key);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_dict_get(int64_t handle, const char* key, int64_t* out_value);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_dict_set(int64_t handle, const char* key, int64_t kind, int64_t packed_value);
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_dict_remove(int64_t handle, const char* key);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_dict_clear(int64_t handle);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_dict_key_at(int64_t handle, int64_t index, const char** out_key);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_dict_value_at(int64_t handle, int64_t index, int64_t* out_value);

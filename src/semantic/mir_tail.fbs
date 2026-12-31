@@ -1,5 +1,7 @@
 ' Extracted tail from mir.fbs
 
+Declare Function MIRLowerProgramTaskPrelude(ByRef ps As ParseState, ByVal ownerNodeIdx As Integer, ByRef module As MIRModule, ByRef blkIdx As Integer, ByRef tempSeed As Integer, ByRef errText As String) As Integer
+
 Private Function MIRRoutineBodyStmtCount(ByRef ps As ParseState, ByVal routineNodeIdx As Integer) As Integer
     If routineNodeIdx < 0 Or routineNodeIdx >= ps.ast.count Then Return 0
 
@@ -647,16 +649,11 @@ Private Function MIRLowerProgramBodyRecursive( _
         ck = UCase(Trim(ps.ast.nodes(child).kind))
 
         If ck = "NAMESPACE_STMT" Or ck = "MODULE_STMT" Then
-            ' S-162: ad alani duzeyindeki DIM/REDIM calisir (NS.NV global depolari); rutinler ayri indirgenir.
-            Dim nsChild As Integer = ps.ast.nodes(child).firstChild
-            Do While nsChild <> -1
-                Dim nsKind As String = UCase(Trim(ps.ast.nodes(nsChild).kind))
-                If nsKind = "DIM_STMT" Or nsKind = "REDIM_STMT" Then
-                    If MIRLowerTopLevelStmt(ps, nsChild, module, 0, blkIdx, tempSeed, errText) = 0 Then Return 0
-                    loweredOut += 1
-                End If
-                nsChild = ps.ast.nodes(nsChild).nextSibling
-            Loop
+            ' S-162: namespace/module globals and slot-lane declarations share the
+            ' existing task prelude path.  In particular, a THREAD/PARALEL nested
+            ' here must create its canonical __SLOTLANE_* MIR routine before SPAWN
+            ' lowers its call; do not create a second module-specific lowering path.
+            If MIRLowerProgramTaskPrelude(ps, child, module, blkIdx, tempSeed, errText) = 0 Then Return 0
         ElseIf MIRIsRoutineDeclKindForProgramBody(ck) <> 0 Then
             ' Routines/classes are lowered by MIRLowerAllRoutineNodes or compile-time layers.
         ElseIf MIRIsCompileTimeOnlyProgramBodyKind(ck) <> 0 Then

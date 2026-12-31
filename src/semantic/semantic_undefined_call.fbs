@@ -138,7 +138,7 @@ Private Function SemUndefIsBuiltinName(ByRef nameUpper As String) As Integer
     Case "EOF", "LOF", "INKEY", "GETKEY", "CSRLIN", "POS"
         Return 1    ' console and file state
     Case "CHAIN", "ZIP", "LIST_LITERAL", "DICT_LITERAL", "SET_LITERAL", "TUPLE_LITERAL", "LIST_NEW", "DICT_NEW", "SET_NEW", "LISTLEN", "LISTGET", "LISTSET", "LISTADD", "LISTREMOVE", "LISTCLEAR", _
-         "DICTLEN", "DICTHAS", "DICTGET", "DICTSET", "DICTCLEAR", "SETLEN", "SETHAS", "SETADD", "SETREMOVE", "SETCLEAR"
+         "DICTLEN", "DICTHAS", "DICTGET", "DICTSET", "DICTCLEAR", "DICTREMOVE", "SETLEN", "SETHAS", "SETADD", "SETREMOVE", "SETCLEAR"
         Return 1    ' collections
     Case "DLL", "API", "CALL"
         Return 1    ' foreign function calls
@@ -150,6 +150,7 @@ End Function
 
 ' Collects the NAMESPACE / MODULE names a node sits in, innermost first (at most 6 levels). A node that is itself a NAMESPACE /
 ' MODULE counts as the innermost one. Returns the number of names.
+Dim Shared gSemUndefRealNestingOnly As Integer   ' S-354: 1 iken kapsayan ad alani kaydi eklenmez (bildirim yeri)
 Private Function SemUndefEnclosingNames(ByRef ps As ParseState, ByVal nodeIdx As Integer, names() As String) As Integer
     Dim depth As Integer = 0
     Dim up As Integer = nodeIdx
@@ -165,6 +166,13 @@ Private Function SemUndefEnclosingNames(ByRef ps As ParseState, ByVal nodeIdx As
         End If
         up = ps.ast.nodes(up).parent
         hop += 1
+    Loop
+    ' S-354: ic ice ad alani duzlestirilip program duzeyine tasindi (A_B); kapsayan ad alanlari kayittan eklenir.
+    Do While gSemUndefRealNestingOnly = 0 AndAlso depth > 0 AndAlso depth < 6
+        Dim outerNs As String = UxbNsParentOf(names(depth - 1))
+        If outerNs = "" Then Exit Do
+        names(depth) = outerNs
+        depth += 1
     Loop
     Return depth
 End Function
@@ -201,7 +209,9 @@ Private Function SemUndefContainerOf(ByRef ps As ParseState, ByVal declNode As I
         Dim upKind As String = UCase(Trim(ps.ast.nodes(up).kind))
         If upKind = "NAMESPACE_STMT" Or upKind = "MODULE_STMT" Then
             Dim names(5) As String
+            gSemUndefRealNestingOnly = 1
             Dim depth As Integer = SemUndefEnclosingNames(ps, up, names())
+            gSemUndefRealNestingOnly = 0
             textOut = SemUndefOuterPath(names(), depth, depth)
             Return 1
         End If

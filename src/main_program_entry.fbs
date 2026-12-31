@@ -38,6 +38,7 @@ Dim As String validateAllReportJsonOutPath
 Dim As Integer hookTraceMode
 Dim As String sessionLiveJsonOutPath
 Dim As String layerTimingJsonOutPath
+Dim As String traceJsonOutPath
 Dim As String consoleMode
 Dim As String programOutputOutPath
 Dim As String programOutputJsonOutPath
@@ -153,8 +154,11 @@ layerEventLogOutPath = ""
 ' Stage-3 Hook / Trace CLI
 sessionLiveJsonOutPath = ""
 layerTimingJsonOutPath = ""
+traceJsonOutPath = ""
 GetArgValue("--session-live-json-out", sessionLiveJsonOutPath)
 GetArgValue("--layer-timing-json-out", layerTimingJsonOutPath)
+GetArgValue("--trace-json", traceJsonOutPath)
+If Trim(traceJsonOutPath) <> "" Then sessionLiveJsonOutPath = traceJsonOutPath
 hookTraceMode = IIf(HasArg("--hook-trace") Or HasArg("--trace-json") Or Trim(sessionLiveJsonOutPath) <> "" Or Trim(layerTimingJsonOutPath) <> "", 1, 0)
 semanticMode = HasArg("--semantic")
 execMemMode = HasArg("--execmem")
@@ -532,6 +536,13 @@ If Trim(outputContractPaths.sessionLiveJsonOutPath) <> "" Then
     sessionLiveJsonOutPath = outputContractPaths.sessionLiveJsonOutPath
     hookTraceMode = 1
 End If
+' --trace-json is the explicit single-file trace alias.  Reapply it after
+' output-contract defaults are resolved so the default session path cannot
+' overwrite the user-selected destination.
+If Trim(traceJsonOutPath) <> "" Then
+    sessionLiveJsonOutPath = traceJsonOutPath
+    hookTraceMode = 1
+End If
 
 UxbConsoleConfigure consoleMode, programOutputOutPath, programOutputJsonOutPath, finalScreenJsonOutPath
 
@@ -766,6 +777,7 @@ UxbTraceSetSource sourcePath
 
 Dim frontendDiagnostics As UXBDiagnosticList
 UXBDiagnosticListInit frontendDiagnostics
+frontendDiagnostics.sessionId = outputContractPaths.runId
 
 UxbTraceBegin "SOURCE_LOAD", sourcePath
 UXBLayerEventBegin "SOURCE_LOAD", sourcePath
@@ -1394,6 +1406,15 @@ If needMirModule <> 0 Then
         Dim semanticMirJsonErr As String
         If MIRWriteModuleJson(mirModule, outputContractPaths.semanticMirJsonOutPath, semanticMirJsonErr) = 0 Then
             UxbError "semantic_mir.json yazilamadi: " & semanticMirJsonErr
+            End 16
+        End If
+        ' S-471: semantic-MIR is a public report distinct from the raw MIR
+        ' module report.  Preserve the real module JSON as payload, but give
+        ' this requested surface its own standard envelope and layer identity
+        ' instead of silently producing a byte-identical alias.
+        Dim semanticMirEnvelopeErr As String
+        If UXBArtifactWrapExistingJsonFile(outputContractPaths.semanticMirJsonOutPath, outputContractPaths.runId, sourcePath, "SEMANTIC_MIR", "PASS", gUxbArtifactRunDiagnosticsCount, semanticMirEnvelopeErr) = 0 Then
+            UxbError "semantic_mir.json sozlesme zarfi yazilamadi: " & semanticMirEnvelopeErr
             End 16
         End If
         UXBActiveBindPlanAdd activeBindPlan, "MIR", "semantic_mir_json", "MIRWriteModuleJson", "PASS", outputContractPaths.semanticMirJsonOutPath

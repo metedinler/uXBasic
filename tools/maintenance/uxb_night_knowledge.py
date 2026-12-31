@@ -127,18 +127,60 @@ def mix_jobs(groups, seed):
                 yield queues[kind].popleft()
 
 
-def collect_jobs(limit_chars, seed):
+def collect_jobs(limit_chars, seed, extra_roots=(), extra_only=False,
+                 extra_max_files=64, extra_max_bytes=4 * 1024 * 1024):
     groups = defaultdict(list)
     source_files = []
-    for directory in ('src', 'native', 'include', 'libsx', 'runtime_ext'):
-        source_files.extend(p for p in (ROOT / directory).rglob('*')
-                            if p.is_file() and p.suffix.lower() in {'.fbs', '.bas', '.bi', '.cpp', '.c', '.h', '.uxmh'}
-                            and not any(x in {'build', 'bin', 'dist', 'vendor', '__pycache__'} for x in p.relative_to(ROOT).parts))
+    if not extra_only:
+        for directory in ('src', 'native', 'include', 'libsx', 'runtime_ext'):
+            source_files.extend(p for p in (ROOT / directory).rglob('*')
+                                if p.is_file() and p.suffix.lower() in {'.fbs', '.bas', '.bi', '.cpp', '.c', '.h', '.uxmh'}
+                                and not any(x in {'build', 'bin', 'dist', 'vendor', '__pycache__'} for x in p.relative_to(ROOT).parts))
     document_files = []
-    for directory in ('docs', 'doc', 'ai_koordinasyon'):
-        document_files.extend(p for p in (ROOT / directory).rglob('*')
-                              if p.is_file() and p.suffix.lower() in {'.md', '.txt'}
-                              and not any(x in {'build', 'bin', 'dist', '__pycache__'} for x in p.relative_to(ROOT).parts))
+    if not extra_only:
+        for directory in ('docs', 'doc', 'ai_koordinasyon'):
+            document_files.extend(p for p in (ROOT / directory).rglob('*')
+                                  if p.is_file() and p.suffix.lower() in {'.md', '.txt'}
+                                  and not any(x in {'build', 'bin', 'dist', '__pycache__'} for x in p.relative_to(ROOT).parts))
+    # Extra roots are deliberately explicit and remain under the active uxb
+    # tree.  This keeps generated/package material on the same review path
+    # without creating a second analyzer or silently scanning the workspace.
+    extra_files = []
+    seen = set()
+    extra_skipped = []
+    for root in extra_roots:
+        root = Path(root).resolve()
+        if root != ROOT and ROOT not in root.parents:
+            raise ValueError('extra-root must be inside the active uxb tree: ' + str(root))
+        if not root.is_dir():
+            raise ValueError('extra-root is not a directory: ' + str(root))
+        for p in root.rglob('*'):
+            if not p.is_file() or p in seen:
+                continue
+            rel_parts = p.relative_to(ROOT).parts
+            if any(x in {'build', 'bin', 'dist', 'vendor', '__pycache__', '.git'} for x in rel_parts):
+                continue
+            if p.suffix.lower() in {'.md', '.txt', '.json', '.jsonl', '.csv', '.tsv',
+                                    '.py', '.ps1', '.js', '.uxb', '.uxmh', '.fbs',
+                                    '.bas', '.bi', '.c', '.cpp', '.h'}:
+                try:
+                    size = p.stat().st_size
+                except OSError:
+                    continue
+                if size > extra_max_bytes:
+                    extra_skipped.append({'path': p.relative_to(ROOT).as_posix(),
+                                          'reason': 'size_limit', 'bytes': size})
+                    continue
+                seen.add(p)
+                extra_files.append(p)
+    extra_files.sort(key=lambda p: (p.suffix.lower() not in {'.json', '.md', '.txt'},
+                                   p.stat().st_size, p.as_posix()))
+    if len(extra_files) > extra_max_files:
+        for p in extra_files[extra_max_files:]:
+            extra_skipped.append({'path': p.relative_to(ROOT).as_posix(),
+                                  'reason': 'file_limit', 'bytes': p.stat().st_size})
+        extra_files = extra_files[:extra_max_files]
+
     def add(path, kind, text, start=1, routine=None):
         raw = path.read_bytes()
         file_sha = sha(raw)
@@ -156,21 +198,27 @@ def collect_jobs(limit_chars, seed):
             add(p, 'belge' if p in document_files else 'modul', p.read_text(encoding='utf-8-sig'))
         except (OSError, UnicodeError):
             continue
-    try:
-        rows, _ = hd.pf.load_inventory()
-        cache = hd.pf.SourceCache()
-        for item in rows:
-            p = WORKSPACE / item['file']
-            if not p.is_relative_to(ROOT) or not p.is_file():
-                continue
-            lines = cache.lines(item['file'])
-            body = hd.pf.extract_body(lines or [], item['line'], item['name'])
-            if not body or body[0] != 'DEF':
-                continue
-            add(p, 'rutin', body[1], item['line'], item)
-    except (OSError, ValueError, KeyError):
-        pass
-    return list(mix_jobs(groups, seed))
+    for p in sorted(extra_files):
+        try:
+            add(p, 'ek', p.read_text(encoding='utf-8-sig'))
+        except (OSError, UnicodeError):
+            continue
+    if not extra_only:
+        try:
+            rows, _ = hd.pf.load_inventory()
+            cache = hd.pf.SourceCache()
+            for item in rows:
+                p = WORKSPACE / item['file']
+                if not p.is_relative_to(ROOT) or not p.is_file():
+                    continue
+                lines = cache.lines(item['file'])
+                body = hd.pf.extract_body(lines or [], item['line'], item['name'])
+                if not body or body[0] != 'DEF':
+                    continue
+                add(p, 'rutin', body[1], item['line'], item)
+        except (OSError, ValueError, KeyError):
+            pass
+    return list(mix_jobs(groups, seed)), extra_skipped
 
 
 def validate_answer(value):
@@ -233,8 +281,9 @@ def discover(cfg):
     return result
 
 
-def choose_provider(health, counts, cooldown, paid_cap, now):
-    for name in ('kimi', 'gemini', 'ollama'):
+def choose_provider(health, counts, cooldown, paid_cap, now, provider_filter=None):
+    order = (provider_filter,) if provider_filter else ('kimi', 'gemini', 'ollama')
+    for name in order:
         if not health.get(name, {}).get('enabled') or cooldown.get(name, 0) > now:
             continue
         if name != 'ollama' and counts.get(name, 0) >= paid_cap:
@@ -332,11 +381,22 @@ def main():
     p.add_argument('--request-timeout', type=int, default=120)
     p.add_argument('--chunk-chars', type=int, default=6500)
     p.add_argument('--seed', type=int, default=20261106)
+    p.add_argument('--extra-root', action='append', default=[],
+                   help='Inspect generated/package files under this uxb directory; repeatable')
+    p.add_argument('--provider', choices=('kimi', 'gemini', 'ollama'),
+                   help='Use only this existing provider for bounded review')
+    p.add_argument('--extra-only', action='store_true',
+                   help='Review only explicit extra roots; avoids rescanning the full source inventory')
+    p.add_argument('--extra-max-files', type=int, default=64,
+                   help='Maximum extra files to inspect (default: 64)')
+    p.add_argument('--extra-max-bytes', type=int, default=4 * 1024 * 1024,
+                   help='Skip extra files larger than this many bytes (default: 4 MiB)')
     p.add_argument('--dry-run', action='store_true')
     p.add_argument('--probe', action='store_true', help='One small request per enabled provider, no source sent')
     a = p.parse_args()
     if not (0 <= a.paid_cap <= 8 and 1 <= a.max_output_tokens <= 2048 and 1 <= a.request_timeout <= 180
-            and 500 <= a.chunk_chars <= 12000 and a.max_jobs > 0):
+            and 500 <= a.chunk_chars <= 12000 and a.max_jobs > 0
+            and a.extra_max_files > 0 and a.extra_max_bytes > 0):
         p.error('Invalid bounded limits')
     a.output = a.output.resolve()
     allowed = (ROOT / 'reports/knowledge_night').resolve()
@@ -367,12 +427,16 @@ def main():
         if provider in health:
             health[provider]['enabled'] = False
     atomic(a.output / 'provider_health.json', health)
+    extra_skipped = []
     if a.probe:
         jobs = [{'key': 'health-probe', 'kind': 'belge', 'path': 'probe', 'source_sha256': '',
                  'start_line': 1, 'end_line': 1, 'full_file': True, 'routine': None,
                  'text': 'Bu bir erişim testidir. Özet/amaç/rol=erişim testi; hedef ve kanıt=belirsiz; öneri ve test boş.'}]
     else:
-        jobs = collect_jobs(a.chunk_chars, a.seed)
+        if a.extra_only and not a.extra_root:
+            p.error('--extra-only requires at least one --extra-root')
+        jobs, extra_skipped = collect_jobs(a.chunk_chars, a.seed, a.extra_root, a.extra_only,
+                                           a.extra_max_files, a.extra_max_bytes)
     completed = set()
     ledger = a.output / 'reviews.jsonl'
     if ledger.exists():
@@ -383,16 +447,18 @@ def main():
                     completed.add(old['key'])
             except (ValueError, KeyError):
                 continue
-    state.update(phase='ready', queue_total=len(jobs), already_completed=len(completed), health=health)
+    state.update(phase='ready', queue_total=len(jobs), already_completed=len(completed), health=health,
+                 extra_roots=a.extra_root, extra_skipped=extra_skipped)
     atomic(state_path, state)
     if a.dry_run:
-        state.update(phase='dry_run', counts_by_kind={k: sum(j['kind'] == k for j in jobs) for k in {'belge', 'modul', 'rutin'}})
+        state.update(phase='dry_run', counts_by_kind={k: sum(j['kind'] == k for j in jobs) for k in {'belge', 'modul', 'rutin', 'ek'}})
         atomic(state_path, state)
         print(json.dumps(state, ensure_ascii=False, indent=2))
         return 0
     hd.pf.raise_to_background_priority()
     if a.probe:
-        providers = [n for n in ('kimi', 'gemini', 'ollama') if health.get(n, {}).get('enabled')]
+        provider_order = (a.provider,) if a.provider else ('kimi', 'gemini', 'ollama')
+        providers = [n for n in provider_order if health.get(n, {}).get('enabled')]
         results = []
         for provider in providers:
             if provider != 'ollama' and state['counts'].get(provider, 0) >= a.paid_cap:
@@ -417,7 +483,7 @@ def main():
         job = pending[0]
         if time.time() >= deadline or state['completed'] >= a.max_jobs:
             break
-        provider = choose_provider(health, state['counts'], state['cooldown'], a.paid_cap, time.time())
+        provider = choose_provider(health, state['counts'], state['cooldown'], a.paid_cap, time.time(), a.provider)
         if not provider:
             state['phase'] = 'waiting_for_provider'
             atomic(state_path, state)

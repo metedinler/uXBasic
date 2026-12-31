@@ -35,6 +35,13 @@ Private Function ParseNewPrimary(ByRef ps As ParseState, ByRef newTok As Token) 
 
     Dim classTypeName As String
     classTypeName = typeTok.lexeme
+    ' S-354: ad alanindaki tur noktali adla yazilabilir (`A.T`, `A.B.K`); onek ayrisma sonrasi
+    ' NormalizeNestedNamespaces'ta dogrulanip kaldirilir.
+    Do While CurToken(ps).kind = "OP" AndAlso CurToken(ps).lexeme = "." AndAlso (LookToken(ps, 1).kind = "IDENT" Or LookToken(ps, 1).kind = "KEYWORD")
+        AdvanceTok ps
+        classTypeName &= "." & CurToken(ps).lexeme
+        AdvanceTok ps
+    Loop
 
     Dim newNode As Integer
     newNode = MakeNodeFromToken(ps, "NEW_EXPR", classTypeName, "", newTok)
@@ -62,6 +69,7 @@ End Function
 ' S-030: SPAWN <gorevCagrisi> — THREAD/PARALEL gorevini ESZAMANSIZ baslatir ve
 ' bir TASK tutamaci doner (bugunku senkron TRIGGER'in aksine). Hedef, dugum/metot
 ' cagrisi degil, adiyla cagrilan duz bir THREAD/PARALEL rutini olmalidir.
+Declare Function ParsePostfix(ByRef ps As ParseState) As Integer
 Private Function ParseSpawnPrimary(ByRef ps As ParseState, ByRef spawnTok As Token) As Integer
     If IsKw(ps, "SPAWN") = 0 Then
         ps.lastError = "SPAWN expected"
@@ -70,7 +78,9 @@ Private Function ParseSpawnPrimary(ByRef ps As ParseState, ByRef spawnTok As Tok
     AdvanceTok ps
 
     Dim callExpr As Integer
-    callExpr = ParsePrimary(ps)
+    ' Parse the complete call suffix so MODULE.TASK(...) reaches the same
+    ' CALL_EXPR representation as ordinary dotted calls.
+    callExpr = ParsePostfix(ps)
     If callExpr = -1 Then Return -1
 
     If UCase(Trim(ps.ast.nodes(callExpr).kind)) <> "CALL_EXPR" Then
@@ -79,8 +89,17 @@ Private Function ParseSpawnPrimary(ByRef ps As ParseState, ByRef spawnTok As Tok
     End If
 
     If ps.ast.nodes(callExpr).left <> AST_NULL Then
-        ps.lastError = "SPAWN: hedef adlandirilmis bir THREAD/PARALEL gorevi olmali; metot/nokta cagrisi olamaz"
-        Return -1
+        ' S-314: a module/namespace-qualified task is still a named task,
+        ' e.g. SPAWN M.Kare(x). Only an identifier receiver is allowed here;
+        ' object/member receivers remain invalid SPAWN method calls.
+        Dim spawnLeftKind As String
+        spawnLeftKind = UCase(Trim(ps.ast.nodes(ps.ast.nodes(callExpr).left).kind))
+        If UCase(Trim(ps.ast.nodes(callExpr).op)) <> "." OrElse _
+           (spawnLeftKind <> "IDENT" And spawnLeftKind <> "KEYWORD_REF") OrElse _
+           InStr(Trim(ps.ast.nodes(callExpr).value), ".") = 0 Then
+            ps.lastError = "SPAWN: hedef adlandirilmis bir THREAD/PARALEL gorevi olmali; metot cagrisi olamaz"
+            Return -1
+        End If
     End If
 
     Dim spawnNode As Integer
@@ -177,6 +196,38 @@ Private Function ParseRoundFinishCall(ByRef ps As ParseState, ByVal callNode As 
 End Function
 
 Private Function ParseIdentOrKeywordPrimary(ByRef ps As ParseState, ByRef tk As Token) As Integer
+    ' S-705 / R2 D30-29: parse BUILTIN.Name(...) as one intrinsic call so
+    ' the qualifier never becomes an orphan symbol node.  The resulting AST
+    ' is identical to the ordinary Name(...) intrinsic call.
+    If UCase(Trim(tk.lexeme)) = "BUILTIN" AndAlso _
+       LookToken(ps, 1).kind = "OP" AndAlso LookToken(ps, 1).lexeme = "." AndAlso _
+       (LookToken(ps, 2).kind = "IDENT" Or LookToken(ps, 2).kind = "KEYWORD") AndAlso _
+       LookToken(ps, 3).kind = "OP" AndAlso LookToken(ps, 3).lexeme = "(" Then
+        AdvanceTok ps
+        AdvanceTok ps
+        Dim builtinMemberTok As Token = CurToken(ps)
+        AdvanceTok ps
+        AdvanceTok ps
+        Dim builtinCall As Integer
+        builtinCall = MakeNodeFromToken(ps, "CALL_EXPR", builtinMemberTok.lexeme, "BUILTIN", builtinMemberTok)
+        If builtinCall = -1 Then Return -1
+        If MatchOp(ps, ")") = 0 Then
+            Do
+                Dim builtinArg As Integer
+                builtinArg = ParseExpression(ps)
+                If builtinArg = -1 Then Return -1
+                ASTAddChild ps.ast, builtinCall, builtinArg
+                If MatchOp(ps, ",") = 0 Then Exit Do
+            Loop
+            If MatchOp(ps, ")") = 0 Then
+                ps.lastError = "missing ) in BUILTIN call"
+                Return -1
+            End If
+        End If
+        If ValidateCoreIntrinsicCall(ps, builtinCall) = 0 Then Return -1
+        Return builtinCall
+    End If
+
     If tk.kind = "IDENT" Then
         If IsLegacyInlineName(tk.lexeme) Then
             ps.lastError = "legacy inline forms are disabled; use INLINE(...)"
@@ -357,12 +408,20 @@ Private Function ParsePostfix(ByRef ps As ParseState) As Integer
                     dottedCallName = memberTok.lexeme
                 End If
 
+                Dim builtinQualified As Integer
+                builtinQualified = UXBParserNormalizeBuiltinCallName(dottedCallName)
+
                 Dim dottedCall As Integer
                 dottedCall = MakeNodeFromToken(ps, "CALL_EXPR", dottedCallName, ".", memberTok)
                 If dottedCall = -1 Then Return -1
 
                 ' RECEIVER_LIST contract: receiver in left, arguments in firstChild.
-                ASTSetLeft ps.ast, dottedCall, baseExpr
+                If builtinQualified <> 0 Then
+                    ' BUILTIN is a qualifier, not a runtime receiver.
+                    ASTSetLeft ps.ast, dottedCall, -1
+                Else
+                    ASTSetLeft ps.ast, dottedCall, baseExpr
+                End If
 
                 If MatchOp(ps, ")") = 0 Then
                     Do

@@ -422,3 +422,47 @@ fikstürleri dört motorda geçti. S-201 eski SDL3 fikstürü güncel AND sözle
 reddedildi, S-134 ve S-201 açık kaldı. G0 tamamlanmış değildir; anahtar kapsam
 matrisi henüz grup kapanışı olarak koşulmadı. Kanıt:
 `ai_koordinasyon/CODEX_G0_OLCUM_20261229.md`.
+
+### G15/S-731 — Aşama A envanteri, 2026-12-31
+
+S-731 için yarım metin+sayı geçişine girmeden, yalnız denetim amaçlı kimlik
+envanteri aracı eklendi. Canlı `ast_node_kinds.fbs` içinden **164 AST**,
+`mir_opcode.fbs` içinden **276 MIR** adı çıkarıldı; yinelenen ad bulunmadı.
+Araç compiler include zincirine bağlı değil, mevcut string kimliklerini
+değiştirmiyor ve çalışma davranışını değiştirmediğini raporluyor. Codex testi
+`tests/kv_codex/s731_numeric_identity_inventory.py` PASS.
+
+Bu yalnız Aşama A kanıtıdır. B (yetkili tabloya terfi) ve C (backend
+dispatch'lerinin sayısal kimliğe taşınması) Mete/Claude ortak kararı ve ayrı
+CLAIM olmadan başlatılmayacak. Ayrıntı:
+`ai_koordinasyon/CODEX_TO_CLAUDE_20261231_S731_PHASE_A.md`.
+
+### G8/S-465 — fail-fast negatif kanıtı, 2026-12-31
+
+`tests/kv_codex/s465_cli_fail_fast.py` ile geçici eksik kaynak kökü kullanıldı:
+manifest kapısı geçti, lifecycle kapısı başarısız oldu ve `-FailFast` nedeniyle
+üçüncü `full_surface_coverage` kapısı çalışmadı. `S465_FAIL_FAST_CHECKS` sonucu
+PASS. Bu, önceki 13/13 olumlu kapı koşusunu tamamlayan negatif erken-kesme
+kanıtıdır; S-465’in tüm seçenek/fiil matrisi hâlâ ayrı kapanış ölçümü ister.
+
+### G8/S-463 — tüm fiil/çıktı matrisi, 2026-12-31
+
+Codex koşucusu `tests/kv_codex/s463_all_route_options.py` altı fiil ve dört
+özel çıktı seçeneğinde **24/24 PASS** verdi. Genel üç seçenek her fiilde
+dosya oluşturdu; x64 AST raporu yalnız `x64`/`bld` AST rotasında yazıldı,
+diğer rotalarda açık `CLI_ROUTE_OPTION_MISMATCH` oluştu. Sessiz eksik çıktı
+bulunmadı. Ayrıntı: `ai_koordinasyon/CODEX_TO_CLAUDE_20261231_S463_TUM_FIIL_MATRISI.md`.
+
+### G8/S-501 — UTF-8 tanı matrisi, 2026-12-31
+
+Codex’in ayrı koşucusu `tests/kv_codex/s501_utf8_diagnostic_matrix.py`,
+`par/ast/mir/x64/jsw/wat/run` rotalarında **7/7 PASS** verdi. JSON zarfının
+`payload.diagnostics` alanındaki `message_tr`, gerçek UTF-8 Türkçe metin taşıyor
+ve ASCII indirgeme yok. Eski Claude/S-500 koşucusu değiştirilmedi.
+
+### G8/S-464 — tarihsel BOTH aday taraması, 2026-12-31
+
+22 tarihsel tanı fikstürü `AST+MIR` karşılaştırmasıyla tarandı. Karşılaştırmaya
+ulaşanların tamamı eşit; bilinen hata/karışık-tip vakaları karşılaştırma öncesi
+açık ret veriyor. Gerçek mismatch fikstürü bulunamadığı için S-464 kapanmadı;
+kanıt sınırı `ai_koordinasyon/CODEX_TO_CLAUDE_20261231_S464_ADAY_TARAMA.md` içinde.

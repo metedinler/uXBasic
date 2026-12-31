@@ -826,6 +826,40 @@ Function UXBTaskExprResultType(ByRef ps As ParseState, ByVal exprIdx As Integer,
         Dim targetName As String
         targetName = UCase(Trim(ps.ast.nodes(spawnCall).value))
         Dim ti As Integer
+        ' Nitelikli MODULE/NAMESPACE gorev adlari (`M.Kare`) icin once
+        ' kapsayici altindaki THREAD/PARALEL bildirimini ara. Unqualified
+        ' adlar icin asagidaki ortak AST taramasi aynen korunur.
+        If InStr(targetName, ".") > 0 Then
+            Dim dotAt As Integer
+            dotAt = InStrRev(targetName, ".")
+            Dim ownerName As String
+            Dim routineName As String
+            ownerName = Left(targetName, dotAt - 1)
+            routineName = Mid(targetName, dotAt + 1)
+            For ti = 0 To ps.ast.count - 1
+                Dim ownerKind As String
+                ownerKind = UCase(Trim(ps.ast.nodes(ti).kind))
+                If ownerKind <> "MODULE_STMT" And ownerKind <> "NAMESPACE_STMT" Then Continue For
+                If UCase(Trim(ps.ast.nodes(ti).value)) <> ownerName Then Continue For
+                Dim member As Integer
+                member = ps.ast.nodes(ti).firstChild
+                Do While member <> -1
+                    Dim memberKind As String
+                    memberKind = UCase(Trim(ps.ast.nodes(member).kind))
+                    If (memberKind = "THREAD_STMT" Or memberKind = "PARALEL_STMT") AndAlso _
+                       (UCase(Trim(ps.ast.nodes(member).value)) = routineName Or UCase(Trim(ps.ast.nodes(member).symbolName)) = routineName) Then
+                        Dim qrc As Integer
+                        qrc = ps.ast.nodes(member).firstChild
+                        Do While qrc <> -1
+                            If UCase(Trim(ps.ast.nodes(qrc).kind)) = "RETURN_TYPE" Then Return UCase(Trim(ps.ast.nodes(qrc).value))
+                            qrc = ps.ast.nodes(qrc).nextSibling
+                        Loop
+                        Return ""
+                    End If
+                    member = ps.ast.nodes(member).nextSibling
+                Loop
+            Next ti
+        End If
         For ti = 0 To ps.ast.count - 1
             Dim tk As String
             tk = UCase(Trim(ps.ast.nodes(ti).kind))

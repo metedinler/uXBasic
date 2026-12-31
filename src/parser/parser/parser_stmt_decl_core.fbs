@@ -323,12 +323,17 @@ Private Function ParseClassAccessSection(ByRef ps As ParseState, ByRef currentAc
     End If
 
     AdvanceTok ps
+    Dim sectionMarker As Integer = 0
     If MatchOp(ps, ":") Then
         ' optional access section marker
+        sectionMarker = 1
     End If
     If IsClassMemberTerminator(CurToken(ps)) = 0 Then
-        ps.lastError = accessName & ": unexpected trailing tokens"
-        Return -1
+        ' S-867: satir ici erisim eki (`PRIVATE DIM x`, `PUBLIC METHOD F()`): yalniz bu satirdaki uyeye uygulanir;
+        ' cagiran (ParseClassStmt) uye ayristirilinca bolumun erisimini geri koyar. `PRIVATE: DIM x` de ayni.
+        currentAccess = accessName
+        If sectionMarker <> 0 Then Return 1
+        Return 2
     End If
 
     currentAccess = accessName
@@ -1500,14 +1505,29 @@ Function ParseClassStmt(ByRef ps As ParseState, ByRef firstTok As Token) As Inte
     currentAccess = "PUBLIC"
 
     SkipSeparators ps
+    Dim inlineRestoreAccess As String = ""
+    Dim inlinePending As Integer = 0
     Do While CurToken(ps).kind <> "EOF"
+        ' S-867: satir ici erisim eki tek uyeye uygulandi; bolum erisimi geri gelir
+        If inlinePending > 0 Then
+            inlinePending -= 1
+        ElseIf inlineRestoreAccess <> "" Then
+            currentAccess = inlineRestoreAccess
+            inlineRestoreAccess = ""
+        End If
         If IsEndClassStart(ps) Then Exit Do
 
         Dim parseResult As Integer
 
+        Dim accessBefore As String = currentAccess
         parseResult = ParseClassAccessSection(ps, currentAccess)
         If parseResult = -1 Then Return -1
         If parseResult = 1 Then Continue Do
+        If parseResult = 2 Then
+            If inlineRestoreAccess = "" Then inlineRestoreAccess = accessBefore
+            inlinePending = 1
+            Continue Do
+        End If
 
         parseResult = ParseClassFriendStmt(ps, classNode, currentAccess)
         If parseResult = -1 Then Return -1

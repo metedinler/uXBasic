@@ -1983,16 +1983,27 @@ UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_file_print_text(const char* text, const
     return 0;
 }
 
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_runtime_error_exit(const char* message);
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_file_print_end(void) {
     const bool raw = (tl_filePrintLastSep == ";" || tl_filePrintLastSep == ",");
-    std::lock_guard<std::mutex> lock(file_mutex);
-    std::FILE* file = channel_file(tl_filePrintChannel);
-    tl_filePrintChannel = -1;
-    if (!file) return 0;
-    if (!tl_filePrintBuffer.empty()) std::fwrite(tl_filePrintBuffer.data(), 1, tl_filePrintBuffer.size(), file);
-    if (!raw) std::fputc('\n', file);
+    const int64_t channel = tl_filePrintChannel;
+    std::FILE* file = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(file_mutex);
+        file = channel_file(channel);
+        tl_filePrintChannel = -1;
+        if (file) {
+            if (!tl_filePrintBuffer.empty()) std::fwrite(tl_filePrintBuffer.data(), 1, tl_filePrintBuffer.size(), file);
+            if (!raw) std::fputc('\n', file);
+            tl_filePrintBuffer.clear();
+            return 1;
+        }
+    }
+    // S-873: acilmamis kanala PRINT # sessizce yutuluyordu; MIR/JS/WASM gibi calisma ani hatasi (TRY ile yakalanir).
     tl_filePrintBuffer.clear();
-    return 1;
+    const std::string message = "UXB_FILE_NOT_OPEN: channel " + std::to_string(channel) + " is not open";
+    __uxb_rt_runtime_error_exit(message.c_str());
+    return 0;
 }
 
 // INPUT #: bir satir (satir sonu olmadan); dosya sonunda bos metin.
@@ -2187,6 +2198,18 @@ UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_dict_set(int64_t handle, const char* ke
     collection_value_from_packed(v, kind, packed_value);
     c->keys.push_back(keyText);
     c->values.push_back(std::move(v));
+    return 1;
+}
+// S-552 (Mete 2026-12-31): DICTREMOVE -- SETREMOVE ile ayni sozlesme; olmayan anahtar basarili islem yok.
+UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_dict_remove(int64_t handle, const char* key) {
+    std::lock_guard<std::mutex> lock(collections_mutex);
+    UxbCollection* c = collection_at(handle, "DICT");
+    if (!c) return 0;
+    const std::ptrdiff_t idx = collection_key_index(*c, text_or_empty(key));
+    if (idx >= 0) {
+        c->keys.erase(c->keys.begin() + idx);
+        c->values.erase(c->values.begin() + idx);
+    }
     return 1;
 }
 UXB_RT_API int64_t UXB_RT_CDECL __uxb_rt_dict_clear(int64_t handle) {

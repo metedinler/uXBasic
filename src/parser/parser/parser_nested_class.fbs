@@ -33,7 +33,7 @@ Private Function UxbNcClassHeader(ByRef t As TokenList, ByVal i As Integer, ByRe
     Dim j As Integer = i
     Dim au As String = UCase(a.lexeme)
     If a.kind = "KEYWORD" Or a.kind = "IDENT" Then
-        If au = "PRIVATE" Or au = "PUBLIC" Then
+        If au = "PRIVATE" Or au = "PUBLIC" Or au = "PROTECTED" Or au = "RESTRICTED" Then
             If au = "PRIVATE" Then privOut = 1
             j += 1
             a = TokenListAt(t, j)
@@ -44,7 +44,8 @@ Private Function UxbNcClassHeader(ByRef t As TokenList, ByVal i As Integer, ByRe
             a = TokenListAt(t, j)
         End If
     End If
-    If a.kind <> "KEYWORD" OrElse UCase(a.lexeme) <> "CLASS" Then Return 0
+    ' PRIVATE/PUBLIC onekinden sonra sozcukleyici CLASS'i ad (IDENT) olarak verebilir
+    If UxbNcIsWord(a, "CLASS") = 0 Then Return 0
     If TokenListAt(t, j + 1).kind <> "IDENT" Then Return 0
     classAt = j
     Return 1
@@ -85,6 +86,12 @@ Private Function UxbNcClassEnd(ByRef t As TokenList, ByVal i As Integer) As Inte
     Return -1
 End Function
 
+' kaynakta yazildigi bicim (sozcukleyici lexeme'i kucuk harfe cevirebilir)
+Private Function UxbNcDisplayName(ByRef tk As Token) As String
+    If Trim(tk.rawLexeme) <> "" Then Return Trim(tk.rawLexeme)
+    Return tk.lexeme
+End Function
+
 Private Sub UxbNcSetName(ByRef tk As Token, ByRef nm As String)
     tk.lexeme = nm
     tk.rawLexeme = nm
@@ -110,7 +117,7 @@ Function ParserHoistNestedClasses(ByRef ps As ParseState) As Integer
                 Do While k < ce
                     Dim ca2 As Integer, pv2 As Integer
                     If UxbNcClassHeader(ps.lx.tokens, k, ca2, pv2) <> 0 Then
-                        o = i: oEnd = ce: oName = TokenListAt(ps.lx.tokens, ca + 1).lexeme
+                        o = i: oEnd = ce: oName = UxbNcDisplayName(TokenListAt(ps.lx.tokens, ca + 1))
                         s = k: sClassAt = ca2: sPriv = pv2
                         Exit Do
                     End If
@@ -126,7 +133,7 @@ Function ParserHoistNestedClasses(ByRef ps As ParseState) As Integer
 
         Dim sEnd As Integer = UxbNcClassEnd(ps.lx.tokens, s)
         If sEnd < 0 Then Return 1
-        Dim iName As String = TokenListAt(ps.lx.tokens, sClassAt + 1).lexeme
+        Dim iName As String = UxbNcDisplayName(TokenListAt(ps.lx.tokens, sClassAt + 1))
         Dim nName As String = oName & "__" & iName
         Dim oU As String = UCase(oName), iU As String = UCase(iName)
 
@@ -143,6 +150,11 @@ Function ParserHoistNestedClasses(ByRef ps As ParseState) As Integer
             If q < sClassAt AndAlso UxbNcIsWord(TokenListAt(ps.lx.tokens, q), "PRIVATE") <> 0 Then Continue For
             If q < sClassAt AndAlso UxbNcIsWord(TokenListAt(ps.lx.tokens, q), "PUBLIC") <> 0 Then Continue For
             TokenListEnsureCapacity nt, nt.count + 1: nt.items(nt.count) = TokenListAt(ps.lx.tokens, q): nt.count += 1
+            If q = sClassAt Then
+                nt.items(nt.count - 1).kind = "KEYWORD"
+                nt.items(nt.count - 1).tokKind = TokKindFromString("KEYWORD")
+                UxbNcSetName nt.items(nt.count - 1), "CLASS"
+            End If
         Next q
         If nt.count > 0 AndAlso nt.items(nt.count - 1).kind <> "EOL" Then
             Dim eolTok As Token = TokenListAt(ps.lx.tokens, sEnd)

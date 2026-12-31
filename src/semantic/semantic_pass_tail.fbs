@@ -1377,11 +1377,40 @@ End Function
 ' deneyimdir -- ayni satirda kalan diger tum yanlislar (BYREF parametre,
 ' dizi parametre) zaten AYRI, onceden var olan denetimlerden geciyor
 ' (THREAD/PARALEL govde derleme kapisinin kendisi).
-Private Function SemFindTaskDeclNodeByName(ByRef ps As ParseState, ByRef nameRaw As String, ByRef kindOut As String) As Integer
+Function UXBFindTaskDeclNodeByName(ByRef ps As ParseState, ByRef nameRaw As String, ByRef kindOut As String) As Integer
     Dim wanted As String
     wanted = UCase(Trim(nameRaw))
     kindOut = ""
     If wanted = "" Then Return -1
+
+    Dim dotPos As Integer
+    dotPos = InStrRev(wanted, ".")
+    If dotPos > 1 And dotPos < Len(wanted) Then
+        Dim ownerName As String
+        Dim routineName As String
+        ownerName = Trim(Left(wanted, dotPos - 1))
+        routineName = Trim(Mid(wanted, dotPos + 1))
+        Dim ci As Integer
+        For ci = 0 To ps.ast.count - 1
+            Dim containerKind As String
+            containerKind = UCase(Trim(ps.ast.nodes(ci).kind))
+            If containerKind <> "MODULE_STMT" And containerKind <> "NAMESPACE_STMT" Then Continue For
+            If UCase(Trim(ps.ast.nodes(ci).value)) <> ownerName Then Continue For
+            Dim qualifiedChild As Integer
+            qualifiedChild = ps.ast.nodes(ci).firstChild
+            Do While qualifiedChild <> -1
+                Dim qualifiedKind As String
+                qualifiedKind = UCase(Trim(ps.ast.nodes(qualifiedChild).kind))
+                If (qualifiedKind = "THREAD_STMT" Or qualifiedKind = "PARALEL_STMT") AndAlso _
+                   (UCase(Trim(ps.ast.nodes(qualifiedChild).value)) = routineName Or UCase(Trim(ps.ast.nodes(qualifiedChild).symbolName)) = routineName) Then
+                    kindOut = qualifiedKind
+                    Return qualifiedChild
+                End If
+                qualifiedChild = ps.ast.nodes(qualifiedChild).nextSibling
+            Loop
+        Next ci
+        Return -1
+    End If
 
     Dim i As Integer
     For i = 0 To ps.ast.count - 1
@@ -1414,15 +1443,21 @@ Private Function SemValidateSpawnCalls(ByRef ps As ParseState, ByRef errText As 
             Return 0
         End If
         If ps.ast.nodes(callExprIdx).left <> -1 Then
-            errText = "semantic: SPAWN: hedef adlandirilmis bir THREAD/PARALEL gorevi olmali; metot/nokta cagrisi olamaz"
-            Return 0
+            Dim spawnLeftKind As String
+            spawnLeftKind = UCase(Trim(ps.ast.nodes(ps.ast.nodes(callExprIdx).left).kind))
+            If UCase(Trim(ps.ast.nodes(callExprIdx).op)) <> "." OrElse _
+               (spawnLeftKind <> "IDENT" And spawnLeftKind <> "KEYWORD_REF") OrElse _
+               InStr(Trim(ps.ast.nodes(callExprIdx).value), ".") = 0 Then
+                errText = "semantic: SPAWN: hedef adlandirilmis bir THREAD/PARALEL gorevi olmali; metot cagrisi olamaz"
+                Return 0
+            End If
         End If
 
         Dim taskName As String
         taskName = Trim(ps.ast.nodes(callExprIdx).value)
         Dim declKind As String
         Dim declNode As Integer
-        declNode = SemFindTaskDeclNodeByName(ps, taskName, declKind)
+        declNode = UXBFindTaskDeclNodeByName(ps, taskName, declKind)
         If declNode = -1 Then
             errText = "semantic: SPAWN: hedef bulunamadi: " & taskName
             Return 0
@@ -1777,21 +1812,50 @@ End Function
 ' only at run time. Enforce it once, at compile time, for every engine. (Members with NO access
 ' marker are deliberately not judged here: the AST interpreter treats them as PRIVATE while
 ' the other engines allow them -- the default is an open design decision, see S-105.)
+
+' S-414 A (Codex+Claude ortak karar 2026-12-30): RESTRICTED siniri en ic MODULE/NAMESPACE blogudur; blok yoksa dosya
+' tek modul (-1). #INCLUDE metinsel oldugundan ayni modulde kalir.
+Private Function SemRestrictedModuleOf(ByRef ps As ParseState, ByVal nodeIdx As Integer) As Integer
+    Dim up As Integer = nodeIdx
+    Dim guard As Integer = 0
+    Do While up >= 0 AndAlso up < ps.ast.count AndAlso guard < 100000
+        guard += 1
+        Dim k As String = UCase(Trim(ps.ast.nodes(up).kind))
+        If k = "MODULE_STMT" Or k = "NAMESPACE_STMT" Then Return up
+        up = ps.ast.nodes(up).parent
+    Loop
+    Return -1
+End Function
+
 Private Function SemValidateExplicitMethodAccess(ByRef ps As ParseState, ByRef errText As String) As Integer
     Dim i As Integer
     For i = 0 To ps.ast.count - 1
         If UCase(Trim(ps.ast.nodes(i).kind)) <> "CALL_EXPR" And UCase(Trim(ps.ast.nodes(i).kind)) <> "CALL_STMT" Then Continue For
         Dim ownerName As String
         Dim methodName As String
-        If SemSplitMethodCallName(ps.ast.nodes(i).value, ownerName, methodName) = 0 Then Continue For
-        ownerName = UCase(Trim(ownerName))
-        methodName = UCase(Trim(methodName))
-        If ownerName = "" Or methodName = "" Or ownerName = "THIS" Or ownerName = "ME" Or ownerName = "SUPER" Then Continue For
-        If InStr(ownerName, ".") > 0 Then Continue For
-
-        Dim ownerType As String
-        If SemFindDimDeclTypeByName(ps, ownerName, ownerType) = 0 Then Continue For
-        ownerType = UCase(Trim(ownerType))
+        Dim ownerType As String = ""
+        Dim recvExpr As Integer = ps.ast.nodes(i).left
+        Dim recvKind As String = ""
+        If recvExpr >= 0 Then recvKind = UCase(Trim(ps.ast.nodes(recvExpr).kind))
+        If recvExpr >= 0 AndAlso UCase(Trim(ps.ast.nodes(i).op)) = "." AndAlso recvKind <> "IDENT" AndAlso recvKind <> "KEYWORD_REF" Then
+            ' S-414/S-866: alici bir IFADE (islev sonucu, NEW, CAST ...): turu tur cikarimiyla bulunur
+            ' (basit degisken alici `s.Gizli()` asagidaki eski yoldan denetlenir)
+            Dim fullName As String = Trim(ps.ast.nodes(i).value)
+            Dim lastDot As Integer = InStrRev(fullName, ".")
+            If lastDot <= 0 Then Continue For
+            methodName = UCase(Mid(fullName, lastDot + 1))
+            Dim recvErr As String
+            If UXBStep3InferExprType(ps, recvExpr, ownerType, recvErr) = 0 Then Continue For
+            ownerType = UCase(Trim(ownerType))
+        Else
+            If SemSplitMethodCallName(ps.ast.nodes(i).value, ownerName, methodName) = 0 Then Continue For
+            ownerName = UCase(Trim(ownerName))
+            methodName = UCase(Trim(methodName))
+            If ownerName = "" Or methodName = "" Or ownerName = "THIS" Or ownerName = "ME" Or ownerName = "SUPER" Then Continue For
+            If InStr(ownerName, ".") > 0 Then Continue For
+            If SemFindDimDeclTypeByName(ps, ownerName, ownerType) = 0 Then Continue For
+            ownerType = UCase(Trim(ownerType))
+        End If
         If SemFindClassNode(ps, ownerType) = -1 Then Continue For
 
         ' find the method along the base chain
@@ -1835,6 +1899,13 @@ Private Function SemValidateExplicitMethodAccess(ByRef ps As ParseState, ByRef e
             End If
             ac = ps.ast.nodes(ac).nextSibling
         Loop
+        If accessText = "RESTRICTED" Then
+            If SemRestrictedModuleOf(ps, SemFindClassNode(ps, declClass)) <> SemRestrictedModuleOf(ps, i) Then
+                errText = "semantic: UXB_ACCESS_DENIED: RESTRICTED method " & declClass & "." & methodName & " can only be called inside the module (MODULE/NAMESPACE) that declares class " & declClass
+                Return 0
+            End If
+            Continue For
+        End If
         If accessText <> "PRIVATE" And accessText <> "PROTECTED" Then Continue For
 
         ' where is the call? inside the declaring class (or, for PROTECTED, a derived one)

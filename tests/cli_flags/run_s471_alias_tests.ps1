@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param([string]$Uxb = (Join-Path $PSScriptRoot '..\bin\uxb.exe'))
 
-$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Continue'
 $source = Join-Path $PSScriptRoot '..\kv_codex\s470_outroot_two_char.uxb'
 $out = Join-Path $PSScriptRoot '..\reports\s471_alias_cli_20261230'
 New-Item -ItemType Directory -Force $out | Out-Null
@@ -9,8 +9,9 @@ New-Item -ItemType Directory -Force $out | Out-Null
 $args = @('run', $source, '--interpreter-backend', 'MIR', '--out-root', $out, '--run-id', 'probe',
   '--token-json-out', "$out\tokens.json", '--tokens-json-out', "$out\token-legacy.json",
   '--parser-ast-json-out', "$out\parser.json", '--ast-json-out', "$out\ast-legacy.json")
-$positive = @(& $Uxb @args 2>&1 | ForEach-Object { "$($_)" })
+$positiveRaw = @(& $Uxb @args 2>&1)
 $positiveRc = $LASTEXITCODE
+$positive = @($positiveRaw | ForEach-Object { "$($_)" })
 $required = @('tokens.json', 'token-legacy.json', 'parser.json', 'ast-legacy.json')
 if ($positiveRc -ne 0 -or @($required | Where-Object { -not (Test-Path -LiteralPath (Join-Path $out $_)) }).Count -ne 0) {
     throw "S-471 positive failed: rc=$positiveRc`n$($positive -join "`n")"
@@ -25,8 +26,9 @@ if ($tokenHash -eq $legacyTokenHash -or $astHash -eq $legacyAstHash) {
 
 $negDir = Join-Path $PSScriptRoot '..\reports\s471_alias_cli_negative_20261230'
 New-Item -ItemType Directory -Force $negDir | Out-Null
-$negative = @(& $Uxb run $source --interpreter-backend MIR --out-root $negDir --run-id negative --token-json-out "$negDir\token.json" --tokens-json-out $negDir 2>&1 | ForEach-Object { "$($_)" })
+$negativeRaw = @(& $Uxb run $source --interpreter-backend MIR --out-root $negDir --run-id negative --token-json-out "$negDir\token.json" --tokens-json-out $negDir 2>&1)
 $negativeRc = $LASTEXITCODE
+$negative = @($negativeRaw | ForEach-Object { "$($_)" })
 if ($negativeRc -ne 22 -or ($negative -join "`n") -notmatch 'tokens\.json yazilamadi') {
     throw "S-471 negative failed: rc=$negativeRc`n$($negative -join "`n")"
 }

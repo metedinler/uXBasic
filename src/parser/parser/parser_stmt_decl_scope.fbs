@@ -40,9 +40,59 @@ Private Function IsEndMainStart(ByRef ps As ParseState) As Integer
     Return IsKw(ps, "END") And (LookToken(ps, 1).kind = "KEYWORD") And (UCase(LookToken(ps, 1).lexeme) = "MAIN")
 End Function
 
-Function ParseUsingStmt(ByRef ps As ParseState, ByRef firstTok As Token) As Integer
-    Dim usingNode As Integer
-    usingNode = MakeNodeFromToken(ps, "USING_STMT", "", "", firstTok)
+' S-589 (OOP tasarimi, USING/RAII): `USING ad AS Tur = ifade ... END USING` kapsam bitince (normal cikis,
+' EXIT, hata) nesneyi DISPOSE eder. Ad uzayi bicimi `USING A.B` ile `AS` ayirir. Indirgeme ayristiricida:
+'   TRY: DIM ad AS Tur = ifade / govde / FINALLY: DISPOSE(ad) / END TRY
+' DISPOSE (S-811) yikiciyi tam bir kez calistirir, NONE icin etkisizdir.
+Private Function ParserUsingIsEnd(ByRef ps As ParseState) As Integer
+    If UCase(Trim(CurToken(ps).lexeme)) <> "END" Then Return 0
+    Return IIf(UCase(Trim(TokenListAt(ps.lx.tokens, ps.cursorIndex + 1).lexeme)) = "USING", 1, 0)
+End Function
+
+Private Function ParseUsingBlockStmt(ByRef ps As ParseState, ByRef firstTok As Token) As Integer
+    Dim nameText As String = CurToken(ps).lexeme
+    Dim dimNode As Integer = ParseDimStmt(ps, firstTok)
+    If dimNode = -1 Then
+        If ps.lastError = "" Then ps.lastError = "USING: resource declaration expected (USING name AS Type = expression)"
+        Return -1
+    End If
+    If IsDeclStmtTerminator(CurToken(ps)) = 0 Or ASTChildCount(ps, dimNode) <> 1 Then
+        ps.lastError = "UXB_USING_BLOCK: USING declares exactly one resource; nest USING blocks for more"
+        Return -1
+    End If
+    Dim tryNode As Integer = MakeNodeFromToken(ps, "TRY_STMT", "", "", firstTok)
+    Dim bodyNode As Integer = MakeNodeFromToken(ps, "TRY_BODY", "", "", firstTok)
+    ASTAddChild ps.ast, bodyNode, dimNode
+    SkipSeparators ps
+    Do While CurToken(ps).kind <> "EOF"
+        If ParserUsingIsEnd(ps) <> 0 Then Exit Do
+        Dim st As Integer = ParseSimpleStatement(ps)
+        If st = -1 Then Return -1
+        ASTAddChild ps.ast, bodyNode, st
+        SkipSeparators ps
+    Loop
+    If ParserUsingIsEnd(ps) = 0 Then
+        ps.lastError = "UXB_USING_BLOCK: missing END USING for resource " & nameText
+        Return -1
+    End If
+    AdvanceTok ps
+    AdvanceTok ps
+    ASTAddChild ps.ast, tryNode, bodyNode
+    Dim finNode As Integer = MakeNodeFromToken(ps, "FINALLY_PART", "", "", firstTok)
+    Dim callNode As Integer = MakeNodeFromToken(ps, "CALL_STMT", "DISPOSE", "", firstTok)
+    Dim argNode As Integer = MakeNodeFromToken(ps, "IDENT", nameText, "", firstTok)
+    ASTAddChild ps.ast, callNode, argNode
+    ASTAddChild ps.ast, finNode, callNode
+    ASTAddChild ps.ast, tryNode, finNode
+    Return tryNode
+End Function
+
+Function ParseUsingStmt(ByRef ps As ParseState, ByRef firstTok As Token) As Integer
+    Dim usingNode As Integer
+    usingNode = MakeNodeFromToken(ps, "USING_STMT", "", "", firstTok)
+    If CurToken(ps).kind = "IDENT" AndAlso UCase(Trim(TokenListAt(ps.lx.tokens, ps.cursorIndex + 1).lexeme)) = "AS" Then
+        Return ParseUsingBlockStmt(ps, firstTok)
+    End If
 
     Do
         Dim qn As String

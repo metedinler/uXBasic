@@ -1140,7 +1140,7 @@ Derleme alt süreci yerel UXB-Common.ps1 imzası nedeniyle staging aşamasında 
 <!-- UXB_TOOL_CATALOG_BEGIN -->
 ## Kaynaktan çıkarılan betik ve CLI dökümü
 
-716 betiğin tam içeriği okunarak Python/PowerShell sözdiziminden çıkarıldı. Bu döküm çalıştırma başarısı değildir. Ayrıntılı kaynak kimlikleri: `reports/egitim_20261206/tools.json`.
+819 betiğin tam içeriği okunarak Python/PowerShell sözdiziminden çıkarıldı. Bu döküm çalıştırma başarısı değildir. Ayrıntılı kaynak kimlikleri: `reports/egitim_20261206/tools.json`.
 
 Python satırlarında seçenek adları, varsayılanlar, zorunluluk ve choices kaynak ifadeleriyle; PowerShell satırlarında gerçek parametre bildirimleriyle gösterilir. BAT/CMD `%*` seçenekleri çağırdığı araca iletir. Dinamik seçenekler ve alt araçlar ayrıca okunmalıdır.
 
@@ -1324,6 +1324,16 @@ Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
 Rutinler: üst düzey komutlar.
 Çağrı/yol başvuruları: \uxb.exe, fbc.exe.
 
+### `build_all.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: dp0build_program.bat, dp0link_program.bat.
+
 ### `build_cbase_libraries.ps1`
 
 Batch/terminal çağrılarında -Modules uxsqlite,uxjson biçimini de kabul et.
@@ -1402,6 +1412,16 @@ Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
 ```
 Rutinler: üst düzey komutlar.
 Çağrı/yol başvuruları: build_matrix.bat, dp0build_32.bat, dp0build_64.bat.
+
+### `build_program.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: dp0interop\build_import.bat, dp0interop\toolchain.env.bat.
 
 ### `BUILD_UXB_C_FULL_API.bat`
 
@@ -1541,11 +1561,11 @@ Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
 [switch]$InstallDeps
 [switch]$Clean
 [switch]$RunTests
-[ValidateSet("stable", "experimental")]
+[ValidateSet("stable", "experimental")]
     [string]$Profile = "stable"
-[string[]]$Modules = @(
-        "uxsqlite", "uxhttp", "uxjson", "uxregex",
-        "uxcompress", "uxarchive", "uxcrypto"
+[string[]]$Modules = @(
+        "uxsqlite", "uxhttp", "uxjson", "uxregex",
+        "uxcompress", "uxarchive", "uxcrypto"
     )
 ```
 Rutinler: Resolve-Root, Ensure-Directory, Resolve-Tool, Invoke-Logged, Get-PkgTokens, Find-VendorDll, Get-ImportedDlls, Test-SystemDll, Copy-DependencyClosure, Assert-Pe64, Build-InlineShim.
@@ -1693,7 +1713,7 @@ YAMA: host compiler build is x64-only by default. Set UXB_BUILD_X86=1 to opt in.
 [switch]$StageRuntimeOnly
 [string[]]$HostLibraries = @('uxgsl.dll','uxraylib.dll','uxsdl3.dll','uxcapi.dll')
 ```
-Rutinler: Resolve-UxbRoot, Assert-UxbGeneratedRuntimeSource, Get-PeMachine, Invoke-FbcBuild, Copy-InterpreterBridge.
+Rutinler: Resolve-UxbRoot, Assert-UxbGeneratedRuntimeSource, Get-PeMachine, Get-UxbFileHash, Invoke-FbcBuild, Copy-InterpreterBridge.
 Çağrı/yol başvuruları: /msys64/ucrt64/bin/objdump.exe, Files/CodeBlocks/MinGW/bin/objdump.exe, UXB-Common.ps1, bin/uxb_x86.exe, bin/win64/objdump.exe, bin\uxb.exe, fbc32.exe, fbc64.exe, objdump.exe, tools/js_runtime/generate_js_runtime_fbs.py, tools/maintenance/uxb_embed_guard.py, tools/maintenance/uxb_wasm_value_runtime.py, uxb.exe, uxb_x64.new.exe, uxb_x86.exe, uxb_x86.new.exe.
 
 ### `compiler/scripts/build_uxjsruntime.ps1`
@@ -2524,10 +2544,11 @@ Rutinler: Read-TextSafe, Invoke-UxbRaw, Run-Case.
 
 ### `compiler/scripts/run_library_uxpython_smoke.ps1`
 
-Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+2026-12-12 (S-775): aday derleyiciyle kosmak icin (bos = bin\uxb.exe).
 
 ```text
 [string]$Root = ""
+[string]$Uxb = ""
 [switch]$SkipBuild
 [switch]$SkipWebFailClose
 ```
@@ -3129,6 +3150,16 @@ Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
 Rutinler: üst düzey komutlar.
 Çağrı/yol başvuruları: dp0vscode-extension\scripts\install_local.ps1, powershell.exe.
 
+### `link_program.bat`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: dp0codex_s215.exe, dp0interop\toolchain.env.bat, dp0uxb_loader_probe.exe.
+
 ### `LOCAL_PATCH_AGENT.bat`
 
 Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
@@ -3414,6 +3445,16 @@ S-079 tur ABI (SIZEOF, F80 yuk 10 / adim 16): her test AST, canonical-MIR, nativ
 Rutinler: Norm.
 Çağrı/yol başvuruları: .\bin\uxb.exe.
 
+### `tests/anahtar_kapsam/uret_anahtar_testleri.py`
+
+uXBasic anahtar sözcük kapsam testleri üreticisi (2026-12-17, Claude).  Amaç: tests/ ve xtestx/ altında 20'den az test dosyasında geçen anahtar sözcükler için olumlu ve olumsuz test programları üretmek. Beklenen değerler derleyicinin çıktısından ALINMAZ: Python'da bağımsız hesaplanır (64 bit tümleyen aritmetiği, math, ctypes) ya da tasarım belgelerindeki tanımdan yazılır. Böylece derleyici hatası beklentiye kopyalanmaz.  Biçim tests/kv_kapanis ile aynıdır (aynı koşucu -Kok ile koşar):   ak_<sozcuk>_<nn>.uxb                program   expected/ak_<...>.txt               birebir beklenen çıktı   expected/ak_<...>.contains.txt      ALL=<metin>: çıktı bu metni içermeli (olumsuz testler)   expected/ak_<...>.engines.txt       yalnız bu motorlar (yoksa dört ürün motoru)  Kullanım:   python tests/anahtar_kapsam/uret_anahtar_testleri.py            # klasörü yeniden üretir   python tests/anahtar_kapsam/uret_anahtar_testleri.py --liste    # sözcük başına test sayısı Koşma:   pwsh -NoProfile -File tests/kv_kapanis/run_kv_kapanis_tests.ps1 -Uxb bin/uxb.exe -Kok tests/anahtar_kapsam -Paralel 6
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: ekle, ii, f, yapi_src, yaz.
+Çağrı/yol başvuruları: bin/uxb.exe, tests/anahtar_kapsam/uret_anahtar_testleri.py, tests/kv_kapanis/run_kv_kapanis_tests.ps1.
+
 ### `tests/array_bounds/run_array_bounds_tests.ps1`
 
 S-101 LBOUND/UBOUND: her test AST, canonical-MIR, native x64 (bld), legacy AST-x64 ve JS (jsw + node) motorlarinda calistirilir; ciktilar expected/<ad>.txt ile birebir karsilastirilir. expected/<ad>.engines.txt: yalniz o motorlar ("AST MIR x64 AST-x64 JS"). expected/<ad>.contains.txt: "MOTOR=alt dize" - o motorun sonucu birebir degil, bu dizeyi ICERMELI (net red iletileri). WASM/WAT: derleme zamani sinirli diziler sabite katlanir (wasm_model paketi); calisma zamani sinirli dizi net reddedilir.
@@ -3435,6 +3476,18 @@ S-068 dizi parametreleri (arr AS T[]) + dizi argumani dogrulamasi: her test AST,
 ```
 Rutinler: Norm.
 Çağrı/yol başvuruları: .\bin\uxb.exe.
+
+### `tests/artifact_contract/run_artifact_contract_tests.ps1`
+
+S-759: artefakt sozlesmesi denetimi (tool_py\tools\Stools\artifact_schema_check.py). kaynak_kanonik   : derleyicinin kendi varsayilan cikti yollari R2 cekirdegini kapsiyor (PASS beklenir) kaynak_bos       : sozlesme okunamayan kaynak agaci FAIL vermeli (UXB_ARTIFACT_CONTRACT_NOT_FOUND) kaynak_eksik     : cekirdek yolu tanimlamayan kaynak FAIL vermeli (UXB_ARTIFACT_CORE_PATH_NOT_DECLARED) kosu             : -Uxb ile her fiil ornek.uxb'yi derler; tanimli dosyalar gercekten uretilir, her .json okunur; hata.uxb derleme hatasi verir ve error_summary.json status FAIL yazar. Kullanim: pwsh -File tests\artifact_contract\run_artifact_contract_tests.ps1 -Uxb bin\uxb.exe [-SkipRun]
+
+```text
+[string]$Uxb = ""
+[string]$Python = "python"
+[switch]$SkipRun
+```
+Rutinler: Invoke-Check.
+Çağrı/yol başvuruları: bin\uxb.exe, tests\artifact_contract\run_artifact_contract_tests.ps1, tool_py\tools\Stools\artifact_schema_check.py, uxb.exe.
 
 ### `tests/basicCodeTests/run_basiccodetest_matrix.ps1`
 
@@ -3523,6 +3576,36 @@ CLI bayrak/fiil testleri (Mete'nin CLI denetim programinin ilk parcasi): her dur
 Rutinler: Invoke-Uxb.
 Çağrı/yol başvuruları: .\bin\uxb.exe, \.cmd.
 
+### `tests/cli_flags/run_s470_outroot_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[string]$Uxb = (Join-Path $PSScriptRoot '..\bin\uxb.exe')
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: ..\bin\uxb.exe.
+
+### `tests/cli_flags/run_s471_alias_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[string]$Uxb = (Join-Path $PSScriptRoot '..\bin\uxb.exe')
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: ..\bin\uxb.exe.
+
+### `tests/cli_flags/run_s477_wasm_out_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[string]$Uxb = ""
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: bin\uxb.exe, tools\wabt\bin\wat2wasm.exe.
+
 ### `tests/cli_mir_semantic/historical/run_tests_pre_case_normalization.py`
 
 S-024: typed MIR verification must include the semantic gate on every CLI alias.
@@ -3576,6 +3659,17 @@ parser.add_argument('--output', required=True)
 Rutinler: main, run.
 Çağrı/yol başvuruları: tools/wabt/bin/wasm-validate.exe, tools/wabt/bin/wat2wasm.exe.
 
+### `tests/cli_redesign/run_cli_redesign_tests.ps1`
+
+R2 CLI yeniden tasarimi testleri (docs/analiz/UXB_CLI_YENIDEN_TASARIM_20261210.md). Olumlu durumlar: kisa secenekler, yeni fiiller, -o / -J yonlendirmesi, -D / -I, asama durma noktalari, dokumler, info, map, --run, --time-passes, fiilsiz run. Olumsuz durumlar: bilinmeyen kisa secenek, kaldirilan adlar, gecersiz --stop-after / --dump / --target, uygulanmamis fiil/secenek (exit 30), gecersiz -D adi, olmayan arac yolu, ayristirma hatasi. Kullanim: pwsh tests\cli_redesign\run_cli_redesign_tests.ps1 [-Uxb bin\uxb_<ad>.exe] [-SkipNative]
+
+```text
+[string]$Uxb = ''
+[switch]$SkipNative
+```
+Rutinler: Invoke-Uxb, Test-Case.
+Çağrı/yol başvuruları: \yok_boyle_klasor_r2\nasm.exe, b.exe, bin\uxb.exe, p.exe, tests\cli_redesign\run_cli_redesign_tests.ps1.
+
 ### `tests/compiler_consolidation/run_consolidation_tests.ps1`
 
 Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
@@ -3613,7 +3707,7 @@ parser.add_argument('--report', required=True)
 parser.add_argument('--runtime')
 parser.add_argument('--with-iff', action='store_true')
 ```
-Rutinler: json_records, main, invoke.
+Rutinler: json_records, diag_records, main, invoke.
 Çağrı/yol başvuruları: diagnostic_record_probe.exe, fbc64.exe, sys.exe.
 
 ### `tests/compiler_consolidation/run_host_package_contract.ps1`
@@ -3630,7 +3724,7 @@ Rutinler: Check.
 
 ### `tests/compiler_consolidation/run_matrix_export_tests.py`
 
-Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+S-781 (Mete 2026-12-16): the mtx status line is an INFO diagnostic, so it is read from stderr.
 
 ```text
 ap.add_argument('--compiler', required=True)
@@ -3651,6 +3745,18 @@ parser.add_argument('--child')
 ```
 Rutinler: child, main, callback.
 Çağrı/yol başvuruları: sys.exe.
+
+### `tests/console_key/run_console_key_tests.ps1`
+
+S-785 (R2 F-021/F-022, 2026-12-17): GETKEY() / INKEY(flags[, state]) on AST, MIR, native x64, legacy AST-x64, and (S-788) JS and WASM under Node (the Node terminal provider of runtime/js and runtime/wasm). Key source: the console keyboard, or redirected standard input (file/pipe) -- the stream INPUT reads. ck_getkey      GETKEY waits and returns each byte; Enter (CR LF) is one 13 on every engine   (positive) ck_inkey       INKEY never waits; a key gives its code and state 1, none gives 0 and state 0  (positive) ck_input_mix   GETKEY and INPUT share one stream                                              (positive) ck_input_types S-787: INPUT reads a whole line into text (with blanks), F64, I
+
+```text
+[string]$Uxb = ".\bin\uxb.exe"
+[string]$RuntimeDir = ""
+[string]$Motorlar = ""
+```
+Rutinler: Invoke-Ck, Lines, Check, Run-Engine, Bytes.
+Çağrı/yol başvuruları: .\bin\uxb.exe, neg.exe, tests\console_key\run_console_key_tests.ps1, tools\wabt\bin\wat2wasm.exe.
 
 ### `tests/const_scope/run_const_scope_tests.ps1`
 
@@ -4317,6 +4423,16 @@ Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
 Rutinler: Check.
 Çağrı/yol başvuruları: .\bin\uxb.exe.
 
+### `tests/diagnostics/run_s501_turkish_utf8_diagnostic_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[string]$Uxb = '.\bin\uxb.exe'
+```
+Rutinler: Check.
+Çağrı/yol başvuruları: .\bin\uxb.exe.
+
 ### `tests/diagnostics/run_s502_f32_array_direct_tests.ps1`
 
 Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
@@ -4713,6 +4829,36 @@ Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
 Rutinler: üst düzey komutlar.
 Çağrı/yol başvuruları: \fp_runtime_probe.exe, \msys64\ucrt64\bin\gcc.exe, uxb\runtime_ext\build_fp_runtime_all.bat.
 
+### `tests/hata_katalogu/run_hata_katalogu_tests.ps1`
+
+>
+
+```text
+[string]$Uxb = ".\bin\uxb.exe"
+```
+Rutinler: Sonuc, Invoke-Uxb.
+Çağrı/yol başvuruları: .\bin\uxb.exe, tools\maintenance\uxb_hata_kodlari.py.
+
+### `tests/iterators/check_iterator_binding_contract.py`
+
+Static K2 contract guard for the shared semantic iterator binding.
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: yok.
+
+### `tests/iterators/run_dict_pair_web_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[string]$Uxb = (Join-Path $PSScriptRoot '..\..\build\compiler\uxb_x64.new.exe')
+```
+Rutinler: Check.
+Çağrı/yol başvuruları: ..\..\build\compiler\uxb_x64.new.exe, tools\wabt\bin\wat2wasm.exe.
+
 ### `tests/iterators/run_iterator_tests.ps1`
 
 S-038 iterator sozlesmesi (FOR EACH / DO EACH: LIST, SET, DICT, dizi): her test AST, canonical-MIR, native x64 (bld) ve legacy AST-x64'te calistirilir; ciktilar expected/<ad>.txt ile birebir karsilastirilir.
@@ -4723,6 +4869,26 @@ S-038 iterator sozlesmesi (FOR EACH / DO EACH: LIST, SET, DICT, dizi): her test 
 ```
 Rutinler: Norm.
 Çağrı/yol başvuruları: .\bin\uxb.exe.
+
+### `tests/iterators/test_native_iterator_abi.py`
+
+Direct K4 native runtime ABI probe (positive and negative paths).
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: yok.
+
+### `tests/kalici_build/run_kalici_build_tests.ps1`
+
+S-773: kalici build klasoru testleri. --run-id verilmeyen calisma build/son yuvasina yazar; ayni anda calisan ikinci derleme son_2'yi alir; zaman damgali kimlik build/calisma_gunlugu.tsv satirinda ve run_manifest.json icinde kalir; --run-id verilirse klasor adi kimliktir (eski davranis). Testler gecici bir calisma klasorunde kosar, uxb/build'e dokunmaz.
+
+```text
+[string]$Uxb = (Join-Path $PSScriptRoot '..\..\bin\uxb.exe')
+```
+Rutinler: Test-Sonuc.
+Çağrı/yol başvuruları: ..\..\bin\uxb.exe.
 
 ### `tests/knowledge_pipeline/check_trained_model.py`
 
@@ -4829,14 +4995,19 @@ Rutinler: isolated_cloud_cycle, test_matching_compiler_pin_runs_cloud_and_rag, t
 
 ### `tests/kv_kapanis/run_kv_kapanis_tests.ps1`
 
-Kilavuz V2 kayitlarinin (SORUN_TAKIP S-numaralari) kapanis testleri. Dosya adi onekleri kaydi gosterir (s623_..., s569_...). Her program AST, MIR, native x64 (bld), eski AST-x64, JS ve WASM'da kosulur; expected\<ad>.engines.txt motor listesini daraltir. expected\<ad>.txt           : birebir beklenen cikti (INFO/WARN satirlari atilir) expected\<ad>.contains.txt  : "MOTOR=metin" satirlari -> cikti metni icermeli (birebir yerine) expected\<ad>.rc.txt        : "MOTOR=kod" satirlari -> programin cikis kodu (yorumlayicilar: uxb run cikisi; native: exe cikisi) Her program kendi gecici calisma dizininde kosar (dosya acan programlar depoyu kirletmez); her yol mutlaktir. Native yollar icin yalitilmis 
+-Kok <klasor> (2026-12-17): ayni bicimdeki baska bir paket klasorunu kosar (<klasor>\*.uxb + <klasor>\expected\); verilmezse bu betigin klasoru (tests\kv_kapanis). Ornek: -Kok tests\anahtar_kapsam Kilavuz V2 kayitlarinin (SORUN_TAKIP S-numaralari) kapanis testleri. Dosya adi onekleri kaydi gosterir (s623_..., s569_...). Secim (2026-12-11): -Filtre <parca> (ad icerir), -Programlar a,b (tam ad, uzantisiz), -Haric a,b* (joker), -Motorlar AST,MIR,x64,AST-x64,JS,WASM (expected listesiyle kesisim). -Paralel N: programlar N ayri surecte kosar (her program zaten kendi gecici klasorunde; varsayilan 0 = eskisi gibi sirali). Her program AST, MIR, native x64 (bld), eski AST-x64, JS ve WASM'da kosulur; e
 
 ```text
 [string]$Uxb = ".\bin\uxb.exe"
 [string]$Filtre = ""
+[int]$Paralel = 0
+[string]$Programlar = ""
+[string]$Haric = ""
+[string]$Motorlar = ""
+[string]$Kok = ""
 ```
 Rutinler: Norm, Kos, Motor, Harita.
-Çağrı/yol başvuruları: .\bin\uxb.exe, m.exe, tools\wabt\bin\wat2wasm.exe.
+Çağrı/yol başvuruları: ..\support\controlled_process.ps1, .\bin\uxb.exe, m.exe, tools\wabt\bin\wat2wasm.exe.
 
 ### `tests/language_guards/run_language_guard_tests.ps1`
 
@@ -5076,6 +5247,37 @@ Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
 Rutinler: üst düzey komutlar.
 Çağrı/yol başvuruları: bin/uxb.exe, tools/FreeBASIC-1.10.1-win64/fbc64.exe.
 
+### `tests/library_type_contract/run_rational_wasm_native_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[Alias('Uxb')][string]$Compiler = 'bin/uxb.exe'
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: bin/uxb.exe, build/son/exe/x64_build/program.exe, tools/wabt/bin/wat2wasm.exe.
+
+### `tests/library_type_contract/run_rational_web_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[Alias('Uxb')][string]$Compiler = 'bin/uxb.exe'
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: bin/uxb.exe.
+
+### `tests/logic_bridges/run_logic_bridges_tests.ps1`
+
+> S-775: logic_prolog_with "swipl" adini CreateProcess ile PATH'te arar; swipl klasoru PATH'in basina eklenir (UXB_SWIPL -> config\uxb_araclar.json 'swipl' -> ProgramFiles\swipl\bin).
+
+```text
+[string]$Uxb = (Join-Path $PSScriptRoot '..\..\bin\uxb.exe')
+[string]$Motorlar = 'ast,mir,x64'
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: ..\..\bin\uxb.exe, runtime_ext\uxlogic\build_uxlogic.bat, swipl\bin\swipl.exe.
+
 ### `tests/memory_model/run_memory_model_tests.ps1`
 
 S-069/S-071 bellek modeli regresyonu: her test AST, canonical-MIR, native x64 (bld) ve legacy AST-x64'te calistirilir; ciktilar expected/<ad>.txt ile birebir karsilastirilir.
@@ -5097,6 +5299,31 @@ S-056 MemoryRef (dizi isaretcisi sinir/omur denetimi): her test AST, canonical-M
 ```
 Rutinler: Norm.
 Çağrı/yol başvuruları: .\bin\uxb.exe.
+
+### `tests/metetests/testsistemi.py`
+
+uXBasic test arayüzü (2026-12-17, Claude) — görsel (tkinter) ve komut satırı (VS Code).  Ne yapar   * Test PAKETLERİ: tests/ altındaki koşucu betiklerini (run*.ps1) seçip sırayla koşar,     çıktıyı canlı gösterir, her paketin Toplam/PASS/FAIL özetini tablo yapar.   * MOTOR MATRİSİ: kv biçimindeki bir test klasörünü (<klasor>/*.uxb + <klasor>/expected/)     altı motorda (AST, MIR, x64, AST-x64, JS, WASM) koşar; her program x motor hücresine     GEÇTİ / KALDI / — yazar; bir satıra tıklayınca kaynak, beklenen ve her motorun gerçek     çıktısı alt alta görünür. Sonuç JSON / CSV / HTML olarak kaydedilir.   * TEK PROGRAM: herhangi bir .uxb dosyasını seçilen motorlarda çalıştırıp çıktıları gösterir.  Motor komutları ve beklenti kuralları tests/kv_kapanis/run_kv_kapanis_tests.ps1 ile aynıdır:   expected/<ad>.txt (birebir), <ad>.contains.txt (MOTOR=metin, ALL=metin), <ad>.rc.txt (MOTOR=kod),   <ad>.engines.txt (motor listesi). INFO/WARN ve boş satırlar karşılaştırmadan önce atılır.  Komut satırı (VS Code terminali):   python tools/test_arayuzu/uxb_test_arayuzu.py                       # pencereli arayüz   python tools/test_arayuzu/uxb_test_arayuzu.py derleyiciler          # bin altındaki uxb exe'leri   python tools/test_arayuzu/uxb_test_arayuzu.py paketler              # bilinen koşucu betikleri   python tools/test_arayuzu/uxb_test_arayuzu.py paket kv_kapanis cli_redesign --uxb bin/uxb_claude_a15o.exe   python tools/test_arayuzu/uxb_test_arayuzu.py matris tests/anahtar_kapsam --motorlar MIR,x64,JS,WASM --paralel 6 --html rapor.html   python tools/test_arayuzu/uxb_test_arayuzu.py program ornek.uxb --motorlar AST,MIR,x64 Ortak seçenekler (alt komuttan ÖNCE yazılır): --uxb <exe> (yoksa bin altındaki en yeni uxb_claude_*.exe,   o da yoksa bin/uxb.exe), --runtime <klasor> (UXB_NATIVE_RUNTIME_DIR; yoksa build/runtime/claude_s788 varsa o). Çıkış kodu: hepsi geçtiyse 0, en az bir KALDI varsa 1, kullanım hatası 2.
+
+```text
+ap.add_argument('--uxb', default='', help='derleyici exe (varsayılan: bin altındaki en yeni uxb_claude_*.exe)')
+ap.add_argument('--runtime', default=None, help='UXB_NATIVE_RUNTIME_DIR (varsayılan build/runtime/claude_s788)')
+pk.add_argument('adlar', nargs='+')
+pk.add_argument('--paralel', type=int, default=0, help='kv biçimli paketlerde paralel program sayısı')
+mt.add_argument('klasor')
+mt.add_argument('--motorlar', default=','.join(MOTORLAR))
+mt.add_argument('--paralel', type=int, default=4)
+mt.add_argument('--filtre', default='')
+mt.add_argument('--json', default='')
+mt.add_argument('--csv', default='')
+mt.add_argument('--recursive', action='store_true', help='Alt klasörleri de tara (xtestx için)')
+mt.add_argument('--html', default='')
+mt.add_argument('--sessiz', action='store_true', help='yalnız KALDI satırlarını yaz')
+pr.add_argument('dosya')
+pr.add_argument('--motorlar', default=','.join(MOTORLAR))
+positional: sys.argv[1:]
+```
+Rutinler: derleyiciler, varsayilan_uxb, varsayilan_runtime, node_yolu, wat2wasm_yolu, surec_durdur, kos, norm, motor_calistir, harita, beklenti, degerlendir, klasor_programlari, goreli, sha, beklenti_dosyalari, test_kimligi, test_sonucu, matris_kos, ozet, paketler, komut_kos, paket_kos, kaydet_json, kaydet_csv, kaydet_html, kosu_bilgisi, gecmis_dizini, gecmis_kaydet, rapor_oku, karsilastir, araclar, arac_komutu, dosya_kaydet, cli, arayuz, calis, tek, oku, dizin, geri, baslat, bos_mu, derleyici_secili, test_kok, tabloyu_doldur, ayrinti, matris_baslat, kaydet, matris_duzenle, paket_baslat, tek_baslat, ed_izin, ed_kirli, editor_ac, ed_ac_dialog, ed_kaydet, ed_bek_ac, ed_tek, arac_listele, arac_yenile, arac_baslat, gecmis_yenile, rapor_sec, fark_goster, rapor_goster, isle, kapat, worker, is_, is_, is_, is_, geri.
+Çağrı/yol başvuruları: bin/uxb.exe, bin/uxb_claude_a15o.exe, cmd.exe, run_kv_kapanis_tests.ps1, run_xtestx_expected_tests.py, run_xtestx_source_tests.py, s.exe, sys.exe, tests/kv_kapanis/run_kv_kapanis_tests.ps1, tools/test_arayuzu/uxb_test_arayuzu.py, uxb.exe, uxb_test.ps1, wat2wasm.exe.
 
 ### `tests/mir_full_json_v2/run_mir_full_json_v2_smoke.ps1`
 
@@ -5451,6 +5678,7 @@ Preprocessor directive effects: every directive that used to be "recorded only" 
 parser.add_argument('--uxb', required=True)
 parser.add_argument('--output', required=True)
 parser.add_argument('--only', default='', help='run only cases whose name contains this text')
+parser.add_argument('--runtime-dir', type=Path, default=Path(os.environ.get('UXB_NATIVE_RUNTIME_DIR', Path(__file__).resolve().parents[2] / 'bin')), help='Native runtime DLL/import-library directory for private compilers')
 ```
 Rutinler: fnv1a, case, rel_matches, run_case, main.
 Çağrı/yol başvuruları: wat2wasm.exe.
@@ -5503,6 +5731,17 @@ Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
 Rutinler: üst düzey komutlar.
 Çağrı/yol başvuruları: .\bin\uxb.exe, \.exe, run_contract.py.
 
+### `tests/print_bayt/run_print_bayt_tests.ps1`
+
+>
+
+```text
+[string]$Uxb = (Join-Path $PSScriptRoot '..\..\bin\uxb.exe')
+[string]$Motorlar = 'ast,mir,x64,js,wasm'
+```
+Rutinler: Get-StdoutHex.
+Çağrı/yol başvuruları: ..\..\bin\uxb.exe, tools\wabt\bin\wat2wasm.exe, x64\print_bayt.exe.
+
 ### `tests/print_zones/run_print_zone_tests.ps1`
 
 Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
@@ -5525,6 +5764,196 @@ S-156: END semantigi -- dort motorlu karsilastirma task_model kosucusuyla ayni (
 Rutinler: üst düzey komutlar.
 Çağrı/yol başvuruları: ..\task_model\run_task_model_tests.ps1, .\bin\uxb.exe.
 
+### `tests/program_env/run_program_env_tests.ps1`
+
+S-779 / S-781 / S-782 (Mete 2026-12-16): program environment and output channels. pe_args / pe_noargs : ENVIRON, ARGC, ARGV on AST, MIR, native x64, legacy AST-x64, JS (jsw --run -- args) and WASM under Node (positive) neg_*_parantezsiz   : S-783 (Mete 2026-12-16) built-ins always take parentheses; the bare form is a compile error neg_*               : wrong argument shape is one compile-time error on every engine (negative) pe_output           : diagnostics never on stdout (S-781); --stdout-out keeps the terminal clean (S-782) Interpreters get their arguments after `--` (uxb run p.uxb -- a b); compiled programs get them directly. Usage: pwsh -File tests\program_env\run_program_env_tests.ps1
+
+```text
+[string]$Uxb = ".\bin\uxb.exe"
+[string]$RuntimeDir = ""
+[string]$Motorlar = ""
+```
+Rutinler: Invoke-Pe, Lines, Check, Run-Engine.
+Çağrı/yol başvuruları: .\bin\uxb.exe, neg.exe, so.exe, tests\program_env\run_program_env_tests.ps1, tools\wabt\bin\wat2wasm.exe.
+
+### `tests/r2_cli_surface/run_r2_cli_surface_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[Alias('Uxb')][string]$Compiler = (Join-Path $PSScriptRoot '..\..\bin\uxb.exe')
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: ..\..\bin\uxb.exe, run_tests.py.
+
+### `tests/r2_cli_surface/run_tests.py`
+
+R2 CLI source-kind, include-path and header-surface acceptance tests.
+
+```text
+positional: sys.argv[1]
+```
+Rutinler: run, main, check.
+Çağrı/yol başvuruları: run_tests.py.
+
+### `tests/r2_collection_js/run_r2_collection_js_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[Alias('Uxb')][string]$Compiler = (Join-Path $PSScriptRoot '..\..\bin\uxb.exe')
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: ..\..\bin\uxb.exe, run_tests.py.
+
+### `tests/r2_collection_js/run_tests.py`
+
+JS collection STATIC host-binding acceptance.
+
+```text
+positional: sys.argv[1]
+positional: sys.argv[2]
+```
+Rutinler: norm, main.
+Çağrı/yol başvuruları: run_tests.py.
+
+### `tests/r2_collection_literals/run_collection_literal_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[string]$Compiler = (Join-Path $PSScriptRoot '../../bin/uxb.exe')
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: ../../bin/uxb.exe.
+
+### `tests/r2_collection_literals/run_native_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[string]$Compiler = '.\bin\uxb.exe'
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: .\bin\uxb.exe, \exe\x64_build\program.exe.
+
+### `tests/r2_collection_literals/run_wasm_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[string]$Compiler = '.\bin\uxb.exe'
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: ..\..\tools\wabt\bin\wat2wasm.exe, .\bin\uxb.exe.
+
+### `tests/r2_collection_wasm/run_r2_collection_wasm_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[Alias('Uxb')][string]$Compiler = (Join-Path $PSScriptRoot '..\..\bin\uxb.exe')
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: ..\..\bin\uxb.exe, run_tests.py.
+
+### `tests/r2_collection_wasm/run_tests.py`
+
+WASM LIST/DICT/SET STATIC host ABI acceptance.
+
+```text
+positional: sys.argv[1]
+positional: sys.argv[2]
+```
+Rutinler: norm, main.
+Çağrı/yol başvuruları: run_tests.py, tools/wabt/bin/wat2wasm.exe.
+
+### `tests/r2_contracts/run_tests.ps1`
+
+tests/r2_contracts: R2 D30-25 / N07 (yol haritasi A12) REQUIRES / ENSURES / OLD / RESULT. Her program alti yolda kosulur: AST, MIR yorumlayici; eski AST-x64 ve MIR-x64 native (bld --run); JS (js + node); WASM (wat --emit-wasm + tools\wabt\bin\wat2wasm.exe + node run_wasm.js). wat2wasm yoksa WASM durumlari "atlandi" sayilir. Olumlu durumlar ciktiyi satir satir denetler; olumsuz durumlar sifirdan farkli cikis + adli tani ister. Kullanim: pwsh tests\r2_contracts\run_tests.ps1 [-Uxb bin\uxb_<ad>.exe] [-RuntimeDir <klasor>] [-SkipNative] [-SkipJs] [-SkipWasm]
+
+```text
+[string]$Uxb = ''
+[string]$RuntimeDir = ''
+[switch]$SkipNative
+[switch]$SkipJs
+[switch]$SkipWasm
+```
+Rutinler: Get-CleanLines, Invoke-Route, Test-RouteSkipped, Test-Positive, Test-Negative.
+Çağrı/yol başvuruları: base.exe, bin\uxb.exe, tests\r2_contracts\run_tests.ps1, tools\wabt\bin\wat2wasm.exe.
+
+### `tests/r2_data_read_restore/run_native_tests.ps1`
+
+S-773: --run-id verilmeyen derleme kalici build/son yuvasina yazar; "en yeni klasor" aramasi yerine sabit kimlik verilir ve onceki program.exe once silinir (eski exe yanlislikla kosulmasin).
+
+```text
+[string]$Compiler = '.\bin\uxb.exe'
+```
+Rutinler: Invoke-Native.
+Çağrı/yol başvuruları: .\bin\uxb.exe, \exe\x64_build\program.exe, program.exe.
+
+### `tests/r2_data_read_restore/run_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[string]$Compiler = '.\bin\uxb.exe'
+```
+Rutinler: Invoke-Par, Invoke-Run, Invoke-Js.
+Çağrı/yol başvuruları: .\bin\uxb.exe.
+
+### `tests/r2_data_read_restore/run_wasm_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[string]$Compiler = '.\bin\uxb.exe'
+```
+Rutinler: Invoke-Wasm.
+Çağrı/yol başvuruları: ..\..\tools\wabt\bin\wat2wasm.exe, .\bin\uxb.exe.
+
+### `tests/r2_each_static/run_r2_each_static_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[Alias('Uxb')][string]$Compiler = (Join-Path $PSScriptRoot '..\..\bin\uxb.exe')
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: ..\..\bin\uxb.exe, run_tests.py.
+
+### `tests/r2_each_static/run_tests.py`
+
+R2 FOR EACH STATIC six-engine positive parity.
+
+```text
+positional: sys.argv[1]
+positional: sys.argv[2]
+```
+Rutinler: main.
+Çağrı/yol başvuruları: negative_ast_x64.exe, negative_x64.exe, run_tests.py, spec.loader.exe, sys.exe, tests/support/run_six_engine_parity.py.
+
+### `tests/r2_f80_storage/run_r2_f80_storage_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[Alias('Uxb')][string]$Compiler = (Join-Path $PSScriptRoot '..\..\bin\uxb.exe')
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: ..\..\bin\uxb.exe, run_tests.py.
+
+### `tests/r2_f80_storage/run_tests.py`
+
+R2 F80 storage: native payload contract plus portable value probe.
+
+```text
+positional: sys.argv[1]
+positional: sys.argv[2]
+```
+Rutinler: main.
+Çağrı/yol başvuruları: run_tests.py, spec.loader.exe, sys.exe, tests/support/run_six_engine_parity.py.
+
 ### `tests/r2_file_types/run_r2_file_type_tests.ps1`
 
 Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
@@ -5543,7 +5972,7 @@ R2 file roles: actual six-engine execution, negative admission and output writer
 ap.add_argument('--compiler', type=Path, required=True)
 ap.add_argument('--out', type=Path, required=True)
 ap.add_argument('--timeout', type=int, default=90)
-ap.add_argument('--runtime-dir', type=Path, default=ROOT / 'bin')
+ap.add_argument('--runtime-dir', type=Path, default=Path(env_runtime) if env_runtime else ROOT / 'bin')
 ```
 Rutinler: main, save, write, tag, check.
 Çağrı/yol başvuruları: spec.loader.exe, sys.exe, tests/support/run_six_engine_parity.py.
@@ -5570,6 +5999,315 @@ ap.add_argument('--runtime-dir', type=Path, default=Path(os.environ.get('UXB_NAT
 Rutinler: main, save, write, add, program.
 Çağrı/yol başvuruları: spec.loader.exe, sys.exe, tests/support/run_six_engine_parity.py.
 
+### `tests/r2_hex_float/run_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[Alias('Uxb')][string]$Compiler = (Join-Path $PSScriptRoot '..\..\bin\uxb.exe')
+```
+Rutinler: Check.
+Çağrı/yol başvuruları: ..\..\bin\uxb.exe.
+
+### `tests/r2_len_array/run_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[string]$Compiler = "bin\uxb.exe"
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: bin\uxb.exe, tools\wabt\bin\wat2wasm.exe.
+
+### `tests/r2_len_selectors/run_probe.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: .\bin\uxb_r2_generic.exe.
+
+### `tests/r2_len_selectors/run_r2_len_selectors_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[Alias('Uxb')][string]$Compiler = (Join-Path $PSScriptRoot '..\..\bin\uxb.exe')
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: ..\..\bin\uxb.exe.
+
+### `tests/r2_numeric_surface/run_r2_numeric_surface_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[Alias('Uxb')][string]$Compiler = (Join-Path $PSScriptRoot '..\..\bin\uxb.exe')
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: ..\..\bin\uxb.exe, run_tests.py.
+
+### `tests/r2_numeric_surface/run_tests.py`
+
+R2 radix text builtins: six-engine positive parity.
+
+```text
+positional: sys.argv[1]
+positional: sys.argv[2]
+```
+Rutinler: main.
+Çağrı/yol başvuruları: run_tests.py, spec.loader.exe, sys.exe, tests/support/run_six_engine_parity.py.
+
+### `tests/r2_option_result/run_frontend_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[string]$Compiler = (Join-Path $PSScriptRoot '../../bin/uxb.exe')
+```
+Rutinler: Check.
+Çağrı/yol başvuruları: ../../bin/uxb.exe.
+
+### `tests/r2_ptr_ref/run_inline_field_backend_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[string]$Compiler = (Join-Path $PSScriptRoot '..\..\build\compiler\uxb_x64.new.exe')
+```
+Rutinler: Check.
+Çağrı/yol başvuruları: ..\..\build\compiler\uxb_x64.new.exe, program.exe, tools\wabt\bin\wat2wasm.exe.
+
+### `tests/r2_ptr_ref/run_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[Alias('Uxb')][string]$Compiler = (Join-Path $PSScriptRoot '..\..\bin\uxb.exe')
+```
+Rutinler: Check.
+Çağrı/yol başvuruları: ..\..\bin\uxb.exe, program.exe.
+
+### `tests/r2_record_return/run_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[string]$Compiler = (Join-Path $PSScriptRoot '..\..\build\compiler\uxb_x64.new.exe')
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: ..\..\build\compiler\uxb_x64.new.exe.
+
+### `tests/r2_recursive_type/run_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[string]$Uxb = ''
+[string]$Compiler = (Join-Path $PSScriptRoot '..\..\build\compiler\uxb_x64.new.exe')
+```
+Rutinler: Check.
+Çağrı/yol başvuruları: ..\..\build\compiler\uxb_x64.new.exe.
+
+### `tests/r2_round/run_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[Alias('Uxb')][string]$Compiler = (Join-Path $PSScriptRoot '..\..\bin\uxb.exe')
+```
+Rutinler: Check.
+Çağrı/yol başvuruları: ..\..\bin\uxb.exe.
+
+### `tests/r2_s061/run_r2_s061_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[Alias('Uxb')][string]$Compiler = (Join-Path $PSScriptRoot '..\..\bin\uxb.exe')
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: ..\..\bin\uxb.exe, run_tests.py.
+
+### `tests/r2_s061/run_tests.py`
+
+R2 S-061 PEEKQ U64 surface and native-only policy.
+
+```text
+positional: sys.argv[1]
+positional: sys.argv[2]
+```
+Rutinler: main.
+Çağrı/yol başvuruları: run_tests.py, spec.loader.exe, sys.exe, tests/support/run_six_engine_parity.py.
+
+### `tests/r2_s086/run_r2_s086_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[Alias('Uxb')][string]$Compiler = (Join-Path $PSScriptRoot '..\..\bin\uxb.exe')
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: ..\..\bin\uxb.exe, run_tests.py.
+
+### `tests/r2_s086/run_tests.py`
+
+R2 S-086 numeric division/cast six-engine parity.
+
+```text
+positional: sys.argv[1]
+positional: sys.argv[2]
+```
+Rutinler: main.
+Çağrı/yol başvuruları: run_tests.py, spec.loader.exe, sys.exe, tests/support/run_six_engine_parity.py.
+
+### `tests/r2_s091/run_r2_s091_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[Alias('Uxb')][string]$Compiler = (Join-Path $PSScriptRoot '..\..\bin\uxb.exe')
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: ..\..\bin\uxb.exe, run_tests.py.
+
+### `tests/r2_s091/run_tests.py`
+
+R2 S-091 F80 print/link parity.
+
+```text
+positional: sys.argv[1]
+positional: sys.argv[2]
+```
+Rutinler: main.
+Çağrı/yol başvuruları: run_tests.py, spec.loader.exe, sys.exe, tests/support/run_six_engine_parity.py.
+
+### `tests/r2_s171/run_r2_s171_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[Alias('Uxb')][string]$Compiler = (Join-Path $PSScriptRoot '..\..\bin\uxb.exe')
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: ..\..\bin\uxb.exe, run_tests.py.
+
+### `tests/r2_s171/run_tests.py`
+
+S-171 loop-local DIM regression: positive six-engine parity plus a negative duplicate gate.
+
+```text
+positional: sys.argv[1]
+```
+Rutinler: run, main.
+Çağrı/yol başvuruları: run_six_engine_parity.py, run_tests.py, sys.exe.
+
+### `tests/r2_s424/run_r2_s424_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[Alias('Uxb')][string]$Compiler = (Join-Path $PSScriptRoot '..\..\bin\uxb.exe')
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: ..\..\bin\uxb.exe, run_tests.py.
+
+### `tests/r2_s424/run_tests.py`
+
+R2 S-424 external F80 arithmetic, compound and unary parity.
+
+```text
+positional: sys.argv[1]
+positional: sys.argv[2]
+```
+Rutinler: main.
+Çağrı/yol başvuruları: run_tests.py, spec.loader.exe, sys.exe, tests/support/run_six_engine_parity.py.
+
+### `tests/r2_string_edge/run_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[string]$Compiler = "bin\uxb.exe"
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: \exe\x64_build\program.exe, bin\uxb.exe.
+
+### `tests/r2_surface_registry/run_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: Check, Region, CaseNames.
+Çağrı/yol başvuruları: yok.
+
+### `tests/r2_typed_collections/run_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[Alias('Uxb')][string]$Compiler = (Join-Path $PSScriptRoot '..\..\bin\uxb.exe')
+```
+Rutinler: Check.
+Çağrı/yol başvuruları: ..\..\bin\uxb.exe, dict.exe, dict_set.exe, list.exe, negative_dict_key.exe, negative_dict_value.exe, negative_element.exe, negative_set.exe, nested.exe, program.exe, provider.exe, set.exe.
+
+### `tests/r2_uxclazz/run_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[string]$Python = 'python'
+[Alias('Compiler')][string]$Uxb = ''
+```
+Rutinler: Check.
+Çağrı/yol başvuruları: bin\uxb.exe, tools\uxclazz\uxclazz.py.
+
+### `tests/r2_val_radix/run_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[Alias('Uxb')][string]$Compiler = (Join-Path $PSScriptRoot '..\..\bin\uxb.exe')
+```
+Rutinler: Check.
+Çağrı/yol başvuruları: ..\..\bin\uxb.exe.
+
+### `tests/r2_wstring_each/run_r2_wstring_each_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[Alias('Uxb')][string]$Compiler = (Join-Path $PSScriptRoot '..\..\bin\uxb.exe')
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: ..\..\bin\uxb.exe, run_tests.py.
+
+### `tests/r2_wstring_each/run_tests.py`
+
+R2 WSTRING assignment and EACH six-engine parity.
+
+```text
+positional: sys.argv[1]
+positional: sys.argv[2]
+```
+Rutinler: main.
+Çağrı/yol başvuruları: run_tests.py, spec.loader.exe, sys.exe, tests/support/run_six_engine_parity.py.
+
+### `tests/r2_x64_controlflow_array/run_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[string]$Uxb = ''
+[string]$Compiler = (Join-Path $PSScriptRoot '..\..\build\compiler\uxb_x64.new.exe')
+```
+Rutinler: Check, RunX64.
+Çağrı/yol başvuruları: ..\..\build\compiler\uxb_x64.new.exe.
+
 ### `tests/routine_scope/run_routine_scope_tests.ps1`
 
 S-167 (BYREF takma ad) + S-168 (rutin yereli/parametresi globali golgeler): dort motorlu karsilastirma task_model kosucusuyla ayni (expected\_engines.txt, teste ozel expected\<ad>.engines.txt).
@@ -5592,7 +6330,7 @@ Yalnız belirli paketleri koşmak için: -Only oop_parity,iterators Selected pac
 [switch]$KeepBuildFolders
 ```
 Rutinler: üst düzey komutlar.
-Çağrı/yol başvuruları: .\bin\uxb.exe, tests\abi_model\run_abi_model_tests.ps1, tests\array_bounds\run_array_bounds_tests.ps1, tests\array_params\run_array_param_tests.ps1, tests\cli_flags\run_cli_flag_tests.ps1, tests\cli_mir_semantic\run_cli_mir_semantic_tests.ps1, tests\cli_mir_semantic\run_web_report_tests.ps1, tests\compiler_consolidation\run_consolidation_tests.ps1, tests\const_scope\run_const_scope_tests.ps1, tests\declare_siki\run_declare_siki_tests.ps1, tests\diagnostics\run_const_write_tests.ps1, tests\diagnostics\run_parenless_call_tests.ps1, tests\diagnostics\run_s219_rotate_width_tests.ps1, tests\diagnostics\run_s443_magic_tests.ps1, tests\diagnostics\run_s444_js_exception_tests.ps1, tests\diagnostics\run_s445_dll_type_list_tests.ps1, tests\diagnostics\run_s446_f32_tests.ps1, tests\diagnostics\run_s459_mixed_numeric_string_tests.ps1, tests\diagnostics\run_s464_interpreter_compare_tests.ps1, tests\diagnostics\run_s480_ast_regression_tests.ps1, tests\diagnostics\run_s499_libtype_target_gate_tests.ps1, tests\diagnostics\run_s500_libtype_diagnostic_consistency_tests.ps1, tests\diagnostics\run_s502_f32_array_direct_tests.ps1, tests\diagnostics\run_s503_f32_storage_tests.ps1, tests\diagnostics\run_s505_unary_comparison_tests.ps1, tests\diagnostics\run_s506_float_to_integer_tests.ps1, tests\diagnostics\run_s508_fix_type_tests.ps1, tests\diagnostics\run_s510_mir_f32_rounding_tests.ps1, tests\diagnostics\run_union_overlay_tests.ps1, tests\dosya_tutamaci\run_dosya_tutamaci_tests.ps1, tests\exceptions_cross\run_exceptions_cross_tests.ps1, tests\float_text\run_float_text_tests.ps1, tests\iterators\run_iterator_tests.ps1, tests\kv_kapanis\run_kv_kapanis_tests.ps1, tests\language_guards\run_language_guard_tests.ps1, tests\libraries\uxgsl\run_uxgsl_smoke_tests.ps1, tests\libraries\uxraylib\run_uxraylib_smoke_tests.ps1, tests\libraries\uxsdl3\run_uxsdl3_smoke_tests.ps1, tests\library_type_contract\run_library_type_tests.ps1, tests\memory_model\run_memory_model_tests.ps1, tests\memoryref_model\run_memoryref_model_tests.ps1, tests\native_nul\run_native_nul_tests.ps1, tests\numeric_model\run_numeric_model_tests.ps1, tests\oop_class_arrays\run_oop_class_array_tests.ps1, tests\oop_multidim\run_oop_multidim_tests.ps1, tests\oop_parity\run_oop_parity_tests.ps1, tests\oop_redim\run_oop_redim_tests.ps1, tests\oop_remaining\run_oop_remaining_tests.ps1, tests\output_isolation\run_output_isolation_tests.ps1, tests\preprocessor_effects\run_effects_tests.ps1, tests\preprocessor_unified\run_unified_tests.ps1, tests\print_zones\run_print_zone_tests.ps1, tests\program_end\run_program_end_tests.ps1, tests\r2_file_types\run_r2_file_type_tests.ps1, tests\r2_header_policy\run_header_policy_tests.ps1, tests\routine_scope\run_routine_scope_tests.ps1, tests\sadd_model\run_sadd_model_tests.ps1, tests\string_lifetime\run_string_lifetime_tests.ps1, tests\task_legacy_v2\run_task_legacy_v2_tests.ps1, tests\task_model\run_task_model_tests.ps1, tests\task_native\run_task_native_tests.ps1, tests\task_native\run_task_nul_tests.ps1, tests\task_provider_completion\run_aggregate_assign_tests.ps1, tests\task_provider_completion\run_argument_sync_tests.ps1, tests\task_provider_completion\run_loader_and_incdec_tests.ps1, tests\task_provider_completion\run_lvalue_sync_tests.ps1, tests\task_provider_completion\run_scalar_sync_tests.ps1, tests\task_sync\run_task_sync_tests.ps1, tests\turkce_ad\run_turkce_ad_tests.ps1, tests\typed_task_routines\run_typed_task_tests.ps1, tests\wasm_model\run_wasm_model_tests.ps1, tests\wasm_types\run_wasm_types_tests.ps1, tests\x86_emeklilik\run_x86_emeklilik_tests.ps1, uxb_wrap.cmd.
+Çağrı/yol başvuruları: .\bin\uxb.exe, tests\abi_model\run_abi_model_tests.ps1, tests\array_bounds\run_array_bounds_tests.ps1, tests\array_params\run_array_param_tests.ps1, tests\cli_flags\run_cli_flag_tests.ps1, tests\cli_mir_semantic\run_cli_mir_semantic_tests.ps1, tests\cli_mir_semantic\run_web_report_tests.ps1, tests\compiler_consolidation\run_consolidation_tests.ps1, tests\const_scope\run_const_scope_tests.ps1, tests\declare_siki\run_declare_siki_tests.ps1, tests\diagnostics\run_const_write_tests.ps1, tests\diagnostics\run_parenless_call_tests.ps1, tests\diagnostics\run_s219_rotate_width_tests.ps1, tests\diagnostics\run_s443_magic_tests.ps1, tests\diagnostics\run_s444_js_exception_tests.ps1, tests\diagnostics\run_s445_dll_type_list_tests.ps1, tests\diagnostics\run_s446_f32_tests.ps1, tests\diagnostics\run_s459_mixed_numeric_string_tests.ps1, tests\diagnostics\run_s464_interpreter_compare_tests.ps1, tests\diagnostics\run_s480_ast_regression_tests.ps1, tests\diagnostics\run_s499_libtype_target_gate_tests.ps1, tests\diagnostics\run_s500_libtype_diagnostic_consistency_tests.ps1, tests\diagnostics\run_s502_f32_array_direct_tests.ps1, tests\diagnostics\run_s503_f32_storage_tests.ps1, tests\diagnostics\run_s505_unary_comparison_tests.ps1, tests\diagnostics\run_s506_float_to_integer_tests.ps1, tests\diagnostics\run_s508_fix_type_tests.ps1, tests\diagnostics\run_s510_mir_f32_rounding_tests.ps1, tests\diagnostics\run_union_overlay_tests.ps1, tests\dosya_tutamaci\run_dosya_tutamaci_tests.ps1, tests\exceptions_cross\run_exceptions_cross_tests.ps1, tests\float_text\run_float_text_tests.ps1, tests\iterators\run_iterator_tests.ps1, tests\kv_kapanis\run_kv_kapanis_tests.ps1, tests\language_guards\run_language_guard_tests.ps1, tests\libraries\uxgsl\run_uxgsl_smoke_tests.ps1, tests\libraries\uxraylib\run_uxraylib_smoke_tests.ps1, tests\libraries\uxsdl3\run_uxsdl3_smoke_tests.ps1, tests\library_type_contract\run_library_type_tests.ps1, tests\memory_model\run_memory_model_tests.ps1, tests\memoryref_model\run_memoryref_model_tests.ps1, tests\native_nul\run_native_nul_tests.ps1, tests\numeric_model\run_numeric_model_tests.ps1, tests\oop_class_arrays\run_oop_class_array_tests.ps1, tests\oop_multidim\run_oop_multidim_tests.ps1, tests\oop_parity\run_oop_parity_tests.ps1, tests\oop_redim\run_oop_redim_tests.ps1, tests\oop_remaining\run_oop_remaining_tests.ps1, tests\output_isolation\run_output_isolation_tests.ps1, tests\preprocessor_effects\run_effects_tests.ps1, tests\preprocessor_unified\run_unified_tests.ps1, tests\print_zones\run_print_zone_tests.ps1, tests\program_end\run_program_end_tests.ps1, tests\r2_cli_surface\run_r2_cli_surface_tests.ps1, tests\r2_collection_js\run_r2_collection_js_tests.ps1, tests\r2_collection_wasm\run_r2_collection_wasm_tests.ps1, tests\r2_each_static\run_r2_each_static_tests.ps1, tests\r2_f80_storage\run_r2_f80_storage_tests.ps1, tests\r2_file_types\run_r2_file_type_tests.ps1, tests\r2_header_policy\run_header_policy_tests.ps1, tests\r2_hex_float\run_tests.ps1, tests\r2_len_selectors\run_r2_len_selectors_tests.ps1, tests\r2_numeric_surface\run_r2_numeric_surface_tests.ps1, tests\r2_ptr_ref\run_tests.ps1, tests\r2_recursive_type\run_tests.ps1, tests\r2_round\run_tests.ps1, tests\r2_s061\run_r2_s061_tests.ps1, tests\r2_s086\run_r2_s086_tests.ps1, tests\r2_s091\run_r2_s091_tests.ps1, tests\r2_s171\run_r2_s171_tests.ps1, tests\r2_s424\run_r2_s424_tests.ps1, tests\r2_surface_registry\run_tests.ps1, tests\r2_typed_collections\run_tests.ps1, tests\r2_uxclazz\run_tests.ps1, tests\r2_val_radix\run_tests.ps1, tests\r2_wstring_each\run_r2_wstring_each_tests.ps1, tests\r2_x64_controlflow_array\run_tests.ps1, tests\routine_scope\run_routine_scope_tests.ps1, tests\sadd_model\run_sadd_model_tests.ps1, tests\string_lifetime\run_string_lifetime_tests.ps1, tests\task_legacy_v2\run_task_legacy_v2_tests.ps1, tests\task_model\run_task_model_tests.ps1, tests\task_native\run_task_native_tests.ps1, tests\task_native\run_task_nul_tests.ps1, tests\task_provider_completion\run_aggregate_assign_tests.ps1, tests\task_provider_completion\run_argument_sync_tests.ps1, tests\task_provider_completion\run_loader_and_incdec_tests.ps1, tests\task_provider_completion\run_lvalue_sync_tests.ps1, tests\task_provider_completion\run_scalar_sync_tests.ps1, tests\task_sync\run_task_sync_tests.ps1, tests\turkce_ad\run_turkce_ad_tests.ps1, tests\typed_task_routines\run_typed_task_tests.ps1, tests\wasm_model\run_wasm_model_tests.ps1, tests\wasm_types\run_wasm_types_tests.ps1, tests\x86_emeklilik\run_x86_emeklilik_tests.ps1, uxb_wrap.cmd.
 
 ### `tests/s227_declared_20261118/historical/run_tests_pre_carrier_oracle.py`
 
@@ -5764,7 +6502,7 @@ Rutinler: üst düzey komutlar.
 
 ### `tests/support/controlled_process.ps1`
 
-Shared library-test process boundary: isolated working directory, exit code, bounded execution, and complete redirected output. No workspace cleanup. The all-model runner can supply its own temporary batch wrapper.
+Shared library-test process boundary: isolated working directory, exit code, bounded execution, and complete redirected output. No workspace cleanup. The all-model runner can supply its own temporary batch wrapper. Some host/runtime combinations expose ProcessStartInfo.ArgumentList as null even though the property exists. Keep the runner usable there by falling back to the legacy Arguments string contract.
 
 ```text
 Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
@@ -5797,6 +6535,16 @@ Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
 ```
 Rutinler: üst düzey komutlar.
 Çağrı/yol başvuruları: ..\..\bin\uxb.exe.
+
+### `tests/surum/run_surum_tests.ps1`
+
+S-770: surum numarasi tek kaynaktan gelir (YAPAY_ZEKA_KURALLARI.md §6). Denetimler: olumlu: src/common/uxb_version.fbs MAJOR.MINOR.PATCH = UXB_VERSION_TEXT = VERSION.json "surum" = gecmis[] son kaydi = `uxb --version` ("uXBasic <surum>"); gecmis surumleri benzersiz ve artan. olumsuz: denetleyici bozuk bir VERSION.json kopyasini (surum farkli / SemVer disi / azalan gecmis) reddeder.
+
+```text
+[string]$Uxb = ".\bin\uxb.exe"
+```
+Rutinler: Sonuc, Get-SemVer, Test-VersionJson.
+Çağrı/yol başvuruları: .\bin\uxb.exe.
 
 ### `tests/task_legacy_v2/run_task_legacy_v2_tests.ps1`
 
@@ -6068,6 +6816,24 @@ Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
 ```
 Rutinler: üst düzey komutlar.
 Çağrı/yol başvuruları: \msys64\ucrt64\bin\gcc.exe, \uxaimath_dll_probe.exe, uxb\runtime_ext\uxaimath\build_uxaimath_dll.bat, uxb\runtime_ext\uxaimath\build_uxaimath_fallback_dll.bat.
+
+### `tests/uxb_test.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[string]$Uxb = ''
+[string[]]$Paket = @()
+[string[]]$Haric = @()
+[string]$Aralik = ''
+[int]$Paralel = 0
+[int]$ZamanSiniri = 7200
+[switch]$Zorla
+[switch]$Liste
+[switch]$KatalogYenile
+```
+Rutinler: Split-Liste, Get-RunnerInfo, Build-Katalog, Get-PaketImza.
+Çağrı/yol başvuruları: _.exe, bin\uxb.exe, bin\uxb_claude_a12m.exe, e.exe, entry.exe, info.exe, r.exe, tests/uxb_test.ps1, tests\uxb_test.ps1, uxb.exe, x.exe.
 
 ### `tests/uxbasic_hamle1_chain_patch/uxbasic_hamle1_chain_patch/tools/tests/run_hamle1_chain_ast.bat`
 
@@ -6392,9 +7158,22 @@ Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
 Rutinler: üst düzey komutlar.
 Çağrı/yol başvuruları: \msys64\ucrt64\bin\gcc.exe, \uxtensor_probe.exe, uxb\runtime_ext\uxtensor\build_uxtensor_dll.bat.
 
+### `tests/validation/run_validation_tests.ps1`
+
+tests/validation: validate-all kapisinin "gerekli dogrulama testleri" (validation_required_tests_check.py) icin istedigi dort program + bir olumsuz durum, bes yolda gercekten kosulur ve degeri denetlenir. Yollar: AST, MIR yorumlayici; eski AST-x64 ve MIR-x64 native (bld --run); JS (js + node). Kullanim: pwsh tests\validation\run_validation_tests.ps1 [-Uxb bin\uxb_<ad>.exe] [-RuntimeDir <klasor>] [-SkipNative] [-SkipJs]
+
+```text
+[string]$Uxb = ''
+[string]$RuntimeDir = ''
+[switch]$SkipNative
+[switch]$SkipJs
+```
+Rutinler: Get-CleanLines, Invoke-Route, Test-Positive, Test-Negative.
+Çağrı/yol başvuruları: base.exe, bin\uxb.exe, tests\validation\run_validation_tests.ps1, validation_required_tests_check.py.
+
 ### `tests/wasm_model/run_wasm_model_tests.ps1`
 
-WASM/WAT ve JS davranis testleri (S-102: WASM/JS ciktisini GERCEKTEN calistiran guvenilir kosucu). Her program: AST yorumlayici (dil referansi), WASM (uxb wat --emit-wasm -> wat2wasm -> node run_wasm.js) ve JS (uxb jsw -> node p.js) ile calistirilir; ikisi de expected/<ad>.txt ile birebir eslesmeli. run_wasm.js ve ux_wasm_runtime.js her derlemede derleyici tarafindan TAZE uretilir (dist\wasm\ altindaki eski kopyalar kullanilmaz). expected\<ad>.contains.txt: "MOTOR=alt dize" -- o motorun sonucu birebir degil, bu dizeyi ICERMELI (net red iletileri)
+WASM/WAT ve JS davranis testleri (S-102: WASM/JS ciktisini GERCEKTEN calistiran guvenilir kosucu). Her program: AST yorumlayici (dil referansi), WASM (uxb wat --emit-wasm -> wat2wasm -> node run_wasm.js) ve JS (uxb jsw -> node p.js) ile calistirilir; ikisi de expected/<ad>.txt ile birebir eslesmeli. run_wasm.js ve ux_wasm_runtime.js her derlemede derleyici tarafindan TAZE uretilir (dist\wasm\ altindaki eski kopyalar kullanilmaz). Host runners differ in whether the final line carries spaces or a terminal newline.  Compare the program's logical lines, not transport whitespace; retain all non-empty diagnostic/output text verbatim otherwise.
 
 ```text
 [string]$Uxb = ".\bin\uxb.exe"
@@ -6423,6 +7202,28 @@ Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
 ```
 Rutinler: üst düzey komutlar.
 Çağrı/yol başvuruları: ..\turkce_ad\run_tests.py, .\bin\uxb.exe, \.exe.
+
+### `tests/wasm_yonlendirme/run_s347_wasm_import_prune_tests.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[string]$Uxb = '..\bin\uxb.exe'
+```
+Rutinler: Check.
+Çağrı/yol başvuruları: ..\bin\uxb.exe, s347_uxwasmrt_open.py, tools\wabt\bin\wat2wasm.exe.
+
+### `tests/wasm_yonlendirme/s347_uxwasmrt_open.py`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+ap.add_argument('--root', required=True)
+ap.add_argument('--wasm', required=True)
+ap.add_argument('--expect-unsupported', action='store_true')
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: yok.
 
 ### `tests/x86_emeklilik/run_x86_emeklilik_tests.ps1`
 
@@ -6548,16 +7349,130 @@ Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
 Rutinler: Get-P95, Run-One.
 Çağrı/yol başvuruları: tests/run_class_method_dispatch_exec_ast_64.exe, tests/run_collection_engine_exec_64.exe, tests/run_percent_preprocess_exec_64.exe.
 
+### `tools/claude/g_calisma/acik_basliklar.py`
+
+YAPILDI olmayan kayıtların numara + durum + kısa başlık + etkilenen alanı (gruplama için).
+
+```text
+positional: sys.argv[1]
+positional: sys.argv[2]
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: yok.
+
+### `tools/claude/g_calisma/durum_sayim.py`
+
+SORUN_TAKIP durum sayımı + belgelerdeki ◇ HEDEF işaretleri.
+
+```text
+positional: sys.argv[1]
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: yok.
+
+### `tools/claude/g_calisma/fntype_patch.ps1`
+
+1) parser_shared: ortak tur ayristirici
+
+```text
+[string]$Root
+```
+Rutinler: Get-Nl, Fix-Nl, Swap-Once.
+Çağrı/yol başvuruları: yok.
+
+### `tools/claude/g_calisma/g0_isle.py`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+positional: sys.argv[1]
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: yok.
+
+### `tools/claude/g_calisma/g1_isle.py`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+positional: sys.argv[1]
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: yok.
+
+### `tools/claude/g_calisma/g1_olc.py`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+positional: sys.argv[1:]
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: bin/uxb_claude_a18u.exe, sys.exe, tools/test_arayuzu/uxb_test_arayuzu.py.
+
+### `tools/claude/g_calisma/karar_notlari.py`
+
+2026-12-29 Mete kararlarini SORUN_TAKIP kayitlarina ekler (durum + not); eski metni silmez.
+
+```text
+positional: sys.argv[1]
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: yok.
+
+### `tools/claude/g_calisma/karsilastir.py`
+
+Duşen programları iki adayla koşar, sonucu (GECTI/KALDI) karşılaştırır.
+
+```text
+positional: sys.argv[1:6]
+```
+Rutinler: koş, iş.
+Çağrı/yol başvuruları: sys.exe, tools/test_arayuzu/uxb_test_arayuzu.py.
+
+### `tools/claude/g_calisma/kayit_s841.py`
+
+S-841 — JS `CHR(n)` 128…255 için UTF-8 baytı değil UTF-16 karakteri üretir; bayt birleştirmesi diğer motorlardan ayrışır
+
+```text
+positional: sys.argv[1]
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: yok.
+
+### `tools/claude/g_calisma/kayit_s842.py`
+
+S-842 — `CHAIN` tipli listeleri (`LIST OF STRING`, `LIST OF I32`) reddediyor
+
+```text
+positional: sys.argv[1]
+```
+Rutinler: üst düzey komutlar.
+Çağrı/yol başvuruları: yok.
+
+### `tools/claude/g_calisma/wordop_envanter.py`
+
+R2 v5 madde 6: AND/OR/XOR sozcuklerinin tamsayi (maske) kullanim envanteri.  Her .uxb dosyasini aday derleyiciyle `sem` asamasina kadar derler ve UXB_WORDOP_INTEGER tanisini veren yerleri listeler. Cikti: JSON + okunur ozet.
+
+```text
+positional: sys.argv[1]
+positional: sys.argv[2]
+positional: sys.argv[3]
+```
+Rutinler: run.
+Çağrı/yol başvuruları: yok.
+
 ### `tools/claude/uxb_build.ps1`
 
-uXBasic derleyicisini (FreeBASIC) bin\uxb_<Name>.exe olarak derler. .\tools\claude\uxb_build.ps1 -Name claude1_f2g Hedef exe o anda calisiyorsa (baska bir test/oturum kullaniyor) DERLEMEZ: 2026-09-27'de ayni exe'ye iki derleme ayni anda yazdi. Cikti: "rc=<kod>" + ilk 15 hata satiri. bin\uxb.exe (Codex'in ana derleyicisi) -Name ile hedeflenemez. Kaynak kok (src/wrappers iceren). Bos = bu deponun canli agaci. Ozel calisma kopyasindan derlemek icin (Codex'in canli agac hash dogrulamasini bozmamak icin): -SourceRoot <kopya>. Cikti HEP bu deponun bin\ klasorune yazilir.
+uXBasic derleyicisini (FreeBASIC) bin\uxb_<Name>.exe olarak derler. .\tools\claude\uxb_build.ps1 -Name claude1_f2g Hedef exe o anda calisiyorsa (baska bir test/oturum kullaniyor) DERLEMEZ: 2026-09-27'de ayni exe'ye iki derleme ayni anda yazdi. Cikti: "rc=<kod>" + ilk 15 hata satiri. bin\uxb.exe (Codex'in ana derleyicisi) -Name ile hedeflenemez. Kaynak kok (src/wrappers iceren). Bos = bu deponun canli agaci. Ozel calisma kopyasindan derlemek icin (Codex'in canli agac hash dogrulamasini bozmamak icin): -SourceRoot <kopya>. Cikti HEP bu deponun bin\ klasorune yazilir. Mete 2026-12-19: bin'de aday birikmesin. Basarili derlemeden sonra bin\uxb_claude_*.exe adaylarindan en yeni $Tut tanesi kalir, 
 
 ```text
 [Parameter(Mandatory = $true)][ValidatePattern('^[A-Za-z0-9_]+$')][string]$Name
 [string]$SourceRoot = ''
+[ValidateRange(0, 50)][int]$Tut = 3
 ```
 Rutinler: üst düzey komutlar.
-Çağrı/yol başvuruları: .\tools\claude\uxb_build.ps1, Name.exe, bin\uxb.exe, fbc64.exe.
+Çağrı/yol başvuruları: .\tools\claude\uxb_build.ps1, Name.exe, _.Exe, bin\uxb.exe, build_64.ps1, compiler\scripts\build_uxb_main_64.ps1, fbc64.exe, uxb.exe.
 
 ### `tools/claude/uxb_regression.ps1`
 
@@ -6665,6 +7580,22 @@ positional: sys.argv[5]
 ```
 Rutinler: name.
 Çağrı/yol başvuruları: yok.
+
+### `tools/claude/uxb_yedek_github.py`
+
+uXBasic yerel calisma kopyasinin GitHub yedegi (Claude'un kendi kolu).  Ne yapar:   * Asil dala, asil indekse ve calisma dosyalarina DOKUNMAZ (gecici GIT_INDEX_FILE).   * Yedek dali (varsayilan yedek/claude-yerel) uzerine yeni bir commit ekler:     tabanin agaci + secili kok klasorlerdeki degisen/yeni/silinen dosyalar.   * Buyuk ucuncu parti klasorlerini, derleme ciktilarini ve ikili dosyalari almaz.   * Gizli anahtar desenlerini [GIZLI-SILINDI] ile degistirir (yerel dosya degismez).   * --gonder verilirse dali origin'e (zorlamasiz) gonderir.  Kullanim:   python tools/claude/uxb_yedek_github.py --kok <uxb klasoru> [--dal yedek/claude-yerel]          [--taban <commit>] [--mesaj "..."] [--gonder] [--kuru] [--genis]   --kuru : yalniz ne yedeklenecegini ve tarama sonucunu yazar, commit olusturmaz.   Varsayilan (Mete 2026-12-30): yalniz DEGISEN dosyalar gider; izlenen kokler KOKLER + GENIS_KOKLER.   --genis: ayrica .gitignore'un gizledigi dosyalari da toplu tarar (yalniz Mete isterse; ilk genis yedek 83a97dbf).
+
+```text
+ap.add_argument('--kok', required=True)
+ap.add_argument('--dal', default='yedek/claude-yerel')
+ap.add_argument('--taban', default='')
+ap.add_argument('--mesaj', default='')
+ap.add_argument('--gonder', action='store_true')
+ap.add_argument('--kuru', action='store_true')
+ap.add_argument('--genis', action='store_true')
+```
+Rutinler: git, main.
+Çağrı/yol başvuruları: git.exe, tools/claude/uxb_yedek_github.py.
 
 ### `tools/control/apply_adim44_remaining_gaps.py`
 
@@ -7388,6 +8319,186 @@ ap.add_argument('--apply', action='store_true')
 Rutinler: main.
 Çağrı/yol başvuruları: yok.
 
+### `tools/maintenance/atolye_ekler_20261230/install_expected_surface_tests_FIXED.py`
+
+uXBasic xtestx beklenen-değer testlerini güvenli kurar.  Bu sürüm eski installer'daki sessiz hata durumunu düzeltir: - ready_to_copy klasörü gerçekten var mı kontrol eder. - script proje kökünde de, toolkit klasöründe de çalışabilir. - gerekirse uxb_expected_surface_tests_paketi.zip içinden otomatik çıkarır. - kopyalamadan sonra runner dosyasının gerçekten oluştuğunu doğrular.
+
+```text
+ap.add_argument('--root', default='.', help='uXBasic proje kökü')
+ap.add_argument('--tests', default='xtestx', help='hedef temiz test klasörü')
+ap.add_argument('--toolkit', default=None, help='uxb_expected_surface_toolkit klasörü veya paket kökü')
+ap.add_argument('--clean-generated', action='store_true', help='önce generated_expected_surface klasörünü sil')
+```
+Rutinler: copytree_merge, find_ready_to_copy, main.
+Çağrı/yol başvuruları: run_xtestx_expected_tests.py.
+
+### `tools/maintenance/atolye_ekler_20261230/install_uxb_project_packs.py`
+
+install_uxb_project_packs.py 30 uXBasic proje paketini xtestx/project_packs altina kurar.
+
+```text
+ap.add_argument('--root', default='.', help='uXBasic proje koku')
+ap.add_argument('--tests', default='xtestx', help='xtestx/tests klasoru')
+ap.add_argument('--clean-project-packs', action='store_true', help='Mevcut project_packs klasorunu temizle')
+```
+Rutinler: copytree, main.
+Çağrı/yol başvuruları: \\_runners\\run_xtestx_project_packs.py, install_uxb_project_packs.py, run_xtestx_project_packs.py.
+
+### `tools/maintenance/atolye_ekler_20261230/patch_xtestx_runner_prefer_bin_FIXED.py`
+
+patch_xtestx_runner_prefer_bin_FIXED.py  Amaç:   xtestx/_runners/run_xtestx_expected_tests.py içinde uXBasic exe arama sırasını   yamalı derleyicinin üretildiği bin/uxb.exe lehine düzeltir.  Kullanım:   python patch_xtestx_runner_prefer_bin_FIXED.py --root .   python patch_xtestx_runner_prefer_bin_FIXED.py --root . --dry-run  Not:   Bu betik proje kökünden çalıştırılmalıdır.
+
+```text
+ap.add_argument('--root', default='.', help='uXBasic proje kökü')
+ap.add_argument('--runner', default=None, help='Runner yolu; verilmezse xtestx/_runners/run_xtestx_expected_tests.py')
+ap.add_argument('--dry-run', action='store_true')
+```
+Rutinler: read_text, write_text, patch_runner, main.
+Çağrı/yol başvuruları: .\\bin\\uxb.exe, bin/uxb.exe, build_64.bat, patch_xtestx_runner_prefer_bin_FIXED.py, run_xtestx_expected_tests.py, uxb.exe, uxb\.exe, uxb_main_wrapper.exe, uxb_main_wrapper_64.exe, xtestx/_runners/run_xtestx_expected_tests.py, xtestx\\_runners\\run_xtestx_expected_tests.py.
+
+### `tools/maintenance/atolye_ekler_20261230/prepare_uxb_xtestx.py`
+
+prepare_uxb_xtestx.py  uXBasic tests/ klasörünü temiz, koşulabilir ve raporlanabilir yeni bir xtestx/ test altyapısına dönüştürür.  Bu betik varsayılan olarak YIKICI DEĞİLDİR: - Eski tests/ klasörünü silmez. - Dosyaları tests/ içinden kaldırmaz. - xtestx/ klasörüne sınıflandırılmış kopya üretir.  Önerilen kullanım:     python prepare_uxb_xtestx.py --root . --src tests --dst xtestx --clean     python xtestx/_runners/run_xtestx_source_tests.py --root . --tests xtestx  Doğruladıktan sonra emeklilik işini sen yap:     mkdir retired     Compress-Archive -Path .\tests -DestinationPath .\retired\tests_YYYYMMDD_HHMMSS.zip     Rename-Item .\tests tests_old_YYYYMMDD_HHMMSS     Rename-Item .\xtestx tests  Sonra:     python tests/_runners/run_xtestx_source_tests.py --root . --tests tests
+
+```text
+ap.add_argument('--root', default='.', help='Proje kökü')
+ap.add_argument('--src', default='tests', help='Eski test klasörü')
+ap.add_argument('--dst', default='xtestx', help='Yeni test klasörü')
+ap.add_argument('--clean', action='store_true', help='Var olan dst klasörünü silip yeniden üret')
+ap.add_argument('--dry-run', action='store_true', help='Dosya kopyalama yapmadan sadece sınıflandır')
+ap.add_argument('--no-retired-copy', action='store_true', help='_retired_candidates ve _harness dosyalarını kopyalama; yalnız aktif/support kopyala')
+```
+Rutinler: norm_rel, read_text, sha256_file, safe_copy, is_under_any, looks_like_support_path, looks_like_harness, detect_polarity, detect_target, detect_suite, expected_phases_for, gather_refs, should_skip_file, classify_file, write_manifest, write_policy, runner_code, write_runners, copy_files, write_summary, main.
+Çağrı/yol başvuruları: dp0run_xtestx_source_tests.py, prepare_uxb_xtestx.py, run_xtestx_source_tests.bat, run_xtestx_source_tests.py, tests/_runners/run_xtestx_source_tests.py, uxb.exe, uxb_main_wrapper.exe, uxb_main_wrapper_64.exe, xtestx/_runners/run_xtestx_source_tests.py, xtestx\\_runners\\run_xtestx_source_tests.py.
+
+### `tools/maintenance/atolye_ekler_20261230/RAGVeriHazirlayici_TAM_SURUM.py`
+
+===================================================================    RAG VERİ HAZIRLAYICI - EMBEDDING, CONTEXT & VECTOR EXPORT =================================================================== Mimar: Zühtü Mete Dinler & Gemini PRO Sürüm: 3.1  Bu modül, tüm analiz sonuçlarını birleştirerek RAG (Retrieval-Augmented Generation) ve LLM sistemleri için optimize edilmiş veri hazırlar:      - Tüm Analiz Sonuçlarını Birleştirme     - Embedding için Metin Normalizasyonu     - Context Window Optimizasyonu     - JSON/JSONL Export     - Chunking ve Batching (YENİ)     - Metadata Zenginleştirme (YENİ)     - Vektör Database Hazırlığı (YENİ)     - Sorgu Optimizasyonu (YENİ)     - RAG Pipeline Konfigürasyonu (YENİ)  NOT: Bu modül, StatikAnalizor, DavranissalAnalizor, CLIAnalizor, TopolojikAnalizor, KaliteAnalizor ve GuvenlikAnalizor çıktılarını kullanır.
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: rag_verisi_hazirla, _load_all_analysis, _build_rag_data, _parse_static_analysis, _add_behavioral_data, _add_cli_data, _add_topological_data, _add_quality_data, _add_security_data, _generate_embeddings, _create_embedding_text, _get_function_context, _optimize_context_windows, _module_to_text, _enrich_metadata, _export_data, _generate_pipeline_config, _collect_recommendations, _calculate_statistics, _create_summary, _extract_section, _parse_list.
+Çağrı/yol başvuruları: yok.
+
+### `tools/maintenance/atolye_ekler_20261230/run_xtestx_project_packs.py`
+
+run_xtestx_project_packs.py uXBasic proje-paket test runner.  Bu runner xtestx/project_packs/_expected/project_pack_manifest.json dosyasini okur. Her paketi ilgili fazda calistirir ve beklenen rc/stdout/diagnostic karsilastirmasi yapar.
+
+```text
+ap.add_argument('--root', default='.', help='Proje koku')
+ap.add_argument('--tests', default='xtestx', help='xtestx veya tests klasoru')
+ap.add_argument('--manifest', default='', help='manifest yolu')
+ap.add_argument('--uxb', default='', help='uxb exe/wrapper yolu')
+ap.add_argument('--backend', default='AST', choices=['AST', 'MIR'])
+ap.add_argument('--only', default='', help='id/package/tag filtresi')
+ap.add_argument('--limit', type=int, default=0)
+ap.add_argument('--timeout', type=int, default=60)
+```
+Rutinler: norm_lines, find_uxb, load_manifest, cmd_for, run, compare, main.
+Çağrı/yol başvuruları: run_xtestx_project_packs.py, uxb.exe, uxb_main_wrapper.exe, uxb_main_wrapper_64.exe.
+
+### `tools/maintenance/atolye_ekler_20261230/test_uxb_test_arayuzu.py`
+
+Isolated test-centre checks; uses temporary fake compiler, not uXBasic. Run: python tools/test_arayuzu/test_uxb_test_arayuzu.py
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: setUp, tearDown, expect, run_test, test_six_motors, test_no_expected_empty_not_pass, test_explicit_empty_pass, test_rc_without_expectation_fails_positive, test_explicit_negative, test_missing_compiler_not_negative_pass, test_excluded_engine, test_missing_node, test_recursive_distinct, test_same_basename_different_paths, test_cancel_before_start, test_terminate_silent, test_timeout, test_tool_exit_nonzero, test_tool_missing, test_pkg_manifest_discovery, test_pkg_reported, test_pkg_zero, test_native_csv, test_history_diff, test_legacy_report, test_atomic_save_and_stale, test_tools_discovery_and_args, test_cli_unknown_expectation_exit_one, portable_kos.
+Çağrı/yol başvuruları: r.py, run_xtestx_expected_tests.py, run_xtestx_source_tests.py, self.exe, skip.py, spec.loader.exe, sys.exe, tool.py, tools/test_arayuzu/test_uxb_test_arayuzu.py, tools/third_party/skip.py, uxb_test_arayuzu.py, wat2wasm.exe.
+
+### `tools/maintenance/atolye_ekler_20261230/uxb_ast_json_js_transpiler.py`
+
+uXBasic AST JSON -> JavaScript Transpiler =========================================  Amaç ---- Bu araç, uXBasic compiler'ın `--ast-json-out` çıktısını okuyup çalıştırılabilir JavaScript üretir. Tasarım ilkesi şudur:  1. Parser/AST yüzeyindeki her node türü transpile edilir. 2. Tam JS karşılığı güvenli olan komutlar doğrudan JS'e indirilir. 3. Platforma, runtime'a veya native davranışa bağlı komutlar `__ux` runtime çağrısına    indirilir; yani hiçbir parser komutu "unsupported" bırakılmaz. 4. AST JSON sözleşmesindeki `left/right/children/role/type/symbol` alanları birlikte    desteklenir. 5. Çıktı tarayıcıda veya Node.js'te çalışabilir.  Kullanım --------     python uxb_ast_json_js_transpiler.py input.ast.json -o program.js     node program.js  Opsiyonel:     python uxb_ast_json_js_transpiler.py input.ast.json -o program.mjs --module esm     python uxb_ast_json_js_transpiler.py input.ast.json -o program.js --no-runtime  Not --- Bu dosya uXBasic kaynak ağacına şu konumla eklenebilir:     uxb/tools/uxb_ast_json_js_transpiler.py  Compiler çağrısı tipik olarak:     uxb_main_wrapper_64.exe program.bas --ast-json-out dist/program.ast.json     python uxb/tools/uxb_ast_json_js_transpiler.py dist/program.ast.json -o dist/program.js
+
+```text
+ap.add_argument('ast_json', type=Path, help='Input AST JSON produced by --ast-json-out')
+ap.add_argument('-o', '--out', type=Path, default=None, help='Output JS file. Defaults to stdout')
+ap.add_argument('--module', choices=['iife', 'esm', 'cjs', 'bare'], default='iife')
+ap.add_argument('--no-runtime', action='store_true', help='Do not embed UXBasicRuntime')
+ap.add_argument('--strict', action='store_true', help='Fail if any AST kind has no direct emitter')
+ap.add_argument('--main-name', default='main')
+ap.add_argument('--runtime-name', default='__ux')
+ap.add_argument('--no-comments', action='store_true')
+```
+Rutinler: js_string, js_obj, normalize_kind, normalize_role, sanitize_identifier, indent, strip_stmt_semicolon, load_ast_json, transpile_ast, main, warn, __init__, loc, child_by_role, children_by_role, non_role_children, payload, text_hint, __init__, emit_program, emit_stmt, emit_expr, emit_block, collect_labels, coverage_report, walk_kinds, wrap_output, comment, fallback_stmt, fallback_expr, expr_number, expr_string, expr_boolean, expr_ident, expr_type_ref, js_lvalue, expr_binary, expr_unary, expr_ternary_expr, expr_call_expr, expr_field_expr, expr_member_expr, expr_index_expr, expr_new_expr, expr_range_expr, expr_incdec_expr, expr_cast_expr, expr_sizeof_expr, stmt_program, stmt_block, stmt_expr_stmt, stmt_print_stmt, stmt_assign_stmt, assignment_op_expr, stmt_dim_stmt, stmt_redim_stmt, stmt_const_stmt, stmt_type_stmt, stmt_class_stmt, stmt_interface_stmt, stmt_sub_stmt, stmt_function_stmt, stmt_declare_sub_stmt, stmt_declare_function_stmt, stmt_namespace_stmt, stmt_module_stmt, stmt_main_stmt, stmt_include_stmt, stmt_import_stmt, stmt_using_stmt, stmt_alias_stmt, stmt_deftype_stmt, stmt_setstringsize_stmt, stmt_if_stmt, stmt_select_stmt, stmt_for_stmt, stmt_for_each_stmt, stmt_do_stmt, stmt_do_each_stmt, stmt_exit_stmt, stmt_return_stmt, stmt_end_stmt, stmt_label_stmt, stmt_goto_stmt, stmt_gosub_stmt, stmt_try_stmt, stmt_throw_stmt, stmt_assert_stmt, stmt_delete_stmt, stmt_input_stmt, stmt_open_stmt, stmt_close_stmt, stmt_get_stmt, stmt_put_stmt, stmt_seek_stmt, stmt_locate_stmt, stmt_color_stmt, stmt_cls_stmt, stmt_inc_stmt, stmt_dec_stmt, stmt_incdec_stmt, stmt_randomize_stmt, memory_width, stmt_poke_stmt, stmt_memcopyb_stmt, stmt_memcopyw_stmt, stmt_memcopyd_stmt, stmt_memfillb_stmt, stmt_memfillw_stmt, stmt_memfilld_stmt, mem_call, stmt_setnewoffset_stmt, stmt_call_stmt, stmt_inline_stmt, stmt_event_stmt, stmt_slot_stmt, stmt_pipe_stmt, stmt_thread_stmt, stmt_paralel_stmt, stmt_on_stmt, stmt_off_stmt, stmt_trigger_stmt, stmt_else_part, stmt_elseif_part, stmt_case_block, stmt_case_else, stmt_try_body, stmt_catch_part, stmt_finally_part, stmt_type_field, stmt_class_field, stmt_param_decl.
+Çağrı/yol başvuruları: this.exe, uxb/tools/uxb_ast_json_js_transpiler.py, uxb_ast_json_js_transpiler.py, uxb_main_wrapper_64.exe.
+
+### `tools/maintenance/atolye_ekler_20261230/uxb_ast_json_js_transpiler_pro.py`
+
+uxb_ast_json_js_transpiler_pro.py  Industrial-grade uXBasic AST JSON -> standalone JavaScript transpiler/runtime bridge.  Design rules: - It does NOT implement a second BASIC parser. - Input is only the AST JSON emitted by the uXBasic parser/compiler (`--ast-json-out`). - It emits executable JavaScript with a real uXBasic-compatible runtime over the AST contract. - It includes a parser-surface coverage gate for AST node kinds known from uxb/src/parser. - For advanced native-only features (DLL, inline ASM, WinAPI callbacks), it provides explicit runtime hooks   and fail-closed diagnostics instead of silent success.  Usage:   python uxb_ast_json_js_transpiler_pro.py --ast dist/program.ast.json --out dist/program.js   node dist/program.js  Coverage audit against a uXBasic source tree:   python uxb_ast_json_js_transpiler_pro.py --uxb-root C:\path\to\UXBc\uxb --coverage-out coverage.json --ast dist/program.ast.json --out dist/program.js  This file is intentionally self-contained and uses only Python standard library. Generated JavaScript uses only standard ECMAScript / Node optional APIs.
+
+```text
+src.add_argument('--ast', help='AST JSON emitted by uXBasic parser/compiler')
+src.add_argument('--source', help='uXBasic .bas source; requires --compiler to emit AST JSON first')
+ap.add_argument('--compiler', help='uXBasic compiler executable used with --source')
+ap.add_argument('--compiler-arg', action='append', default=[], help='Extra argument passed to uXBasic compiler; may be repeated')
+ap.add_argument('--out', required=True, help='Output JavaScript file')
+ap.add_argument('--report-out', help='Coverage/transpile report JSON')
+ap.add_argument('--coverage-out', help='Alias for --report-out')
+ap.add_argument('--uxb-root', help='uXBasic root folder for parser surface audit')
+ap.add_argument('--strict-coverage', action='store_true', help='Fail if parser AST kinds are not runtime-handled')
+ap.add_argument('--keep-ast', help='When --source is used, keep generated AST JSON here')
+```
+Rutinler: _read_text, discover_parser_ast_kinds, walk_ast, ast_stats, js_string_literal, run_uxbasic_to_ast, load_ast, write_json, main, __init__, root, coverage_report, transpile.
+Çağrı/yol başvuruları: this.exe, uxb_ast_json_js_transpiler_pro.py.
+
+### `tools/maintenance/atolye_ekler_20261230/uxb_derin_analiz.py`
+
+uXBasic run klasörü derin analiz aracı.  Bu sürüm, eski uxbrarp.py betiğinin Türkçeleştirilmiş ve yol bağımlılığı azaltılmış hâlidir. Çıktılar varsayılan olarak kısa bir yola yazılır:      reports/uxbrarp/  Kısa kullanım:     python uxb_derin_analiz.py     python uxb_derin_analiz.py -r runs     python uxb_derin_analiz.py -r "C:\\UXBc\\uxb\\_work\\projects\\default\\runs"     python uxb_derin_analiz.py -r runs -o reports\\uxbrarp     python uxb_derin_analiz.py --help
+
+```text
+parser.add_argument('-h', '--help', action='help', help='Bu yardım ekranını göster ve çık.')
+parser.add_argument('runs_yolu', nargs='?', help='İsteğe bağlı kısa runs klasörü yolu. Örnek: runs')
+parser.add_argument('-r', '--runs-dir', dest='runs_dir', help='Analiz edilecek runs klasörü.')
+parser.add_argument('-o', '--out-dir', dest='out_dir', default='reports/uxbrarp', help='Raporların yazılacağı klasör. Varsayılan: reports/uxbrarp')
+parser.add_argument('--runs-ara', action='store_true', help='Geçerli klasör altında bulunabilen runs klasörlerini listele ve çık.')
+parser.add_argument('--max-derinlik', type=int, default=6, help='-r verilmezse runs araması için en fazla klasör derinliği. Varsayılan: 6')
+parser.add_argument('--surum', action='version', version=f'%(prog)s {SURUM}', help='Program sürümünü göster ve çık.')
+positional: sys.argv[1:]
+```
+Rutinler: oku_metin, oku_json, guvenli_oran, kisa_yol, durum_tr, ozellik_tr, kirilma_tr, ozellikleri_bul, log_hatalarini_bul, mir_x64_kullanici_cagrisi_sinifla, hatayi_sinifla, csv_yaz, md_tablo, calisma_klasoru_mu, calisma_kokundeki_calisma_klasorleri, runs_klasoru_adaylari, varsayilan_runs_dir, argumanlari_oku, calisma_satiri_uret, ozetleri_uret, rapor_yaz, main, ozellik_anahtari_var.
+Çağrı/yol başvuruları: uxb_derin_analiz.py, uxbrarp.py.
+
+### `tools/maintenance/atolye_ekler_20261230/uxb_full_coverage_analyzer.py`
+
+uXBasic Full Coverage Analyzer ==============================  Bu araç uXBasic kaynak klasörünü tarar ve lexer/surface/preprocessor/parser/AST/ semantic/MIR/interpreter/backend/runtime/JS/WASM/browser katmanlarında her yüzey öğesinin gerçekten karşılığı var mı sorusuna kanıtlı CSV cevabı üretir.  Temel amaç: - Lexer ve surface registry içinde görünen keyword/operator/type/library/file-extension öğelerini çıkarmak. - Kaynak ağacındaki tüm dosyaları envanterlemek. - Her öğeyi her mimari katmanda aramak. - Sadece "bulundu/bulunmadı" demek yerine, hedef katmanın doğasına göre   DIRECT / RUNTIME_SHIM / HOST_BRIDGE / COMPILE_TIME_ONLY / UNSUPPORTED gibi   açıklamalı sonuç üretmek. - JS, WAT ve WASM için ayrı referans sözlüğü de yazmak.  Kullanım örnekleri:     python uxb_full_coverage_analyzer.py --src C:\uxb     python uxb_full_coverage_analyzer.py --src C:\uxb\src --out C:\raporlar\coverage     python uxb_full_coverage_analyzer.py --zip src.zip --out coverage_out  Not: - Bu bir derleyici değildir; statik analiz ve kanıt matrisi üretir. - Kanıtlar regex ve kaynak metin eşleşmesine dayanır; sonuçlar "tasarım/uygulama   kokusu" verir, son hüküm için derleme/test kapısı ile birlikte okunmalıdır.
+
+```text
+ap.add_argument('--src', type=Path, help='uXBasic kaynak/proje klasörü. src klasörü de verilebilir.')
+ap.add_argument('--zip', type=Path, help='Kaynak zip dosyası. Geçici klasöre açılarak analiz edilir.')
+ap.add_argument('--out', type=Path, default=None, help='Çıktı klasörü. Varsayılan: <project>/dist/full_coverage/<timestamp>')
+ap.add_argument('--include-dist', action='store_true', help='dist/build/release gibi klasörleri de tara. Normalde kapalıdır.')
+```
+Rutinler: read_text, norm_rel, find_project_root, iter_source_files, layer_files, add_item, classify_group, classify_kind, example_for, extract_case_strings_from_function, extract_lexer_items, surface_candidate_strings, surface_patterns, find_evidence, has_real_implementation_evidence, infer_target_decision, target_reference_rows, function_names, make_duplicate_report, csv_write, write_file_inventory, build_coverage, write_layer_summary, write_target_reference, write_duplicate_report, make_markdown_summary, write_json_summary, analyze, main, add.
+Çağrı/yol başvuruları: tools/uxb_js_transpiler_wasm_backend.py, tools/uxb_json_to_js.py, tools/uxb_json_to_wasm.py, uxb_full_coverage_analyzer.py.
+
+### `tools/maintenance/atolye_ekler_20261230/uxb_test_arayuzu.py`
+
+uXBasic test arayüzü (2026-12-17, Claude) — görsel (tkinter) ve komut satırı (VS Code).  Ne yapar   * Test PAKETLERİ: tests/ altındaki koşucu betiklerini (run*.ps1) seçip sırayla koşar,     çıktıyı canlı gösterir, her paketin Toplam/PASS/FAIL özetini tablo yapar.   * MOTOR MATRİSİ: kv biçimindeki bir test klasörünü (<klasor>/*.uxb + <klasor>/expected/)     altı motorda (AST, MIR, x64, AST-x64, JS, WASM) koşar; her program x motor hücresine     GEÇTİ / KALDI / — yazar; bir satıra tıklayınca kaynak, beklenen ve her motorun gerçek     çıktısı alt alta görünür. Sonuç JSON / CSV / HTML olarak kaydedilir.   * TEK PROGRAM: herhangi bir .uxb dosyasını seçilen motorlarda çalıştırıp çıktıları gösterir.  Motor komutları ve beklenti kuralları tests/kv_kapanis/run_kv_kapanis_tests.ps1 ile aynıdır:   expected/<ad>.txt (birebir), <ad>.contains.txt (MOTOR=metin, ALL=metin), <ad>.rc.txt (MOTOR=kod),   <ad>.engines.txt (motor listesi). INFO/WARN ve boş satırlar karşılaştırmadan önce atılır.  Komut satırı (VS Code terminali):   python tools/test_arayuzu/uxb_test_arayuzu.py                       # pencereli arayüz   python tools/test_arayuzu/uxb_test_arayuzu.py derleyiciler          # bin altındaki uxb exe'leri   python tools/test_arayuzu/uxb_test_arayuzu.py paketler              # bilinen koşucu betikleri   python tools/test_arayuzu/uxb_test_arayuzu.py paket kv_kapanis cli_redesign --uxb bin/uxb_claude_a15o.exe   python tools/test_arayuzu/uxb_test_arayuzu.py matris tests/anahtar_kapsam --motorlar MIR,x64,JS,WASM --paralel 6 --html rapor.html   python tools/test_arayuzu/uxb_test_arayuzu.py program ornek.uxb --motorlar AST,MIR,x64 Ortak seçenekler (alt komuttan ÖNCE yazılır): --uxb <exe> (yoksa bin altındaki en yeni uxb_claude_*.exe,   o da yoksa bin/uxb.exe), --runtime <klasor> (UXB_NATIVE_RUNTIME_DIR; yoksa build/runtime/claude_s788 varsa o). Çıkış kodu: hepsi geçtiyse 0, en az bir KALDI varsa 1, kullanım hatası 2.
+
+```text
+ap.add_argument('--uxb', default='', help='derleyici exe (varsayılan: bin altındaki en yeni uxb_claude_*.exe)')
+ap.add_argument('--runtime', default=None, help='UXB_NATIVE_RUNTIME_DIR (varsayılan build/runtime/claude_s788)')
+pk.add_argument('adlar', nargs='+')
+pk.add_argument('--paralel', type=int, default=0, help='kv biçimli paketlerde paralel program sayısı')
+mt.add_argument('klasor')
+mt.add_argument('--motorlar', default=','.join(MOTORLAR))
+mt.add_argument('--paralel', type=int, default=4)
+mt.add_argument('--filtre', default='')
+mt.add_argument('--json', default='')
+mt.add_argument('--csv', default='')
+mt.add_argument('--recursive', action='store_true', help='Alt klasörleri de tara (xtestx için)')
+mt.add_argument('--html', default='')
+mt.add_argument('--sessiz', action='store_true', help='yalnız KALDI satırlarını yaz')
+pr.add_argument('dosya')
+pr.add_argument('--motorlar', default=','.join(MOTORLAR))
+positional: sys.argv[1:]
+```
+Rutinler: derleyiciler, varsayilan_uxb, varsayilan_runtime, node_yolu, wat2wasm_yolu, surec_durdur, kos, norm, motor_calistir, harita, beklenti, degerlendir, klasor_programlari, goreli, sha, beklenti_dosyalari, test_kimligi, test_sonucu, matris_kos, ozet, paketler, komut_kos, paket_kos, kaydet_json, kaydet_csv, kaydet_html, kosu_bilgisi, gecmis_dizini, gecmis_kaydet, rapor_oku, karsilastir, araclar, arac_komutu, dosya_kaydet, cli, arayuz, calis, tek, oku, dizin, geri, baslat, bos_mu, derleyici_secili, test_kok, tabloyu_doldur, ayrinti, matris_baslat, kaydet, matris_duzenle, paket_baslat, tek_baslat, ed_izin, ed_kirli, editor_ac, ed_ac_dialog, ed_kaydet, ed_bek_ac, ed_tek, arac_listele, arac_yenile, arac_baslat, gecmis_yenile, rapor_sec, fark_goster, rapor_goster, isle, kapat, worker, is_, is_, is_, is_, geri.
+Çağrı/yol başvuruları: bin/uxb.exe, bin/uxb_claude_a15o.exe, cmd.exe, run_kv_kapanis_tests.ps1, run_xtestx_expected_tests.py, run_xtestx_source_tests.py, s.exe, sys.exe, tests/kv_kapanis/run_kv_kapanis_tests.ps1, tools/test_arayuzu/uxb_test_arayuzu.py, uxb.exe, uxb_test.ps1, wat2wasm.exe.
+
 ### `tools/maintenance/capture_uxb_fault.ps1`
 
 Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
@@ -7517,8 +8628,8 @@ find.add_argument('query')
 find.add_argument('--limit', type=int, default=6)
 find.add_argument('--chars', type=int, default=6000)
 ```
-Rutinler: connect, paths, build, search, flush.
-Çağrı/yol başvuruları: db.exe.
+Rutinler: connect, paths, document_text, build, search, _first_paragraph, summarize, flush.
+Çağrı/yol başvuruları: db.exe, tools/maintenance/uxb_context_index.py, uxb_context_index.py.
 
 ### `tools/maintenance/uxb_coordination_inventory.py`
 
@@ -7557,6 +8668,18 @@ ap.add_argument('--force', action='store_true', help='korumalari gec; ustune yaz
 ```
 Rutinler: _sha, _norm, _split_stamp, basic_string_lines, run, main_for, build.
 Çağrı/yol başvuruları: generate_js_runtime_fbs.py, uxb_wasm_value_runtime.py.
+
+### `tools/maintenance/uxb_hata_kodlari.py`
+
+uXBasic hata kodu envanteri ve iki dilli katalog denetimi (S-771).  Kaynakta (`src/**/*.fbs`) metin sabiti olarak geçen tanı kodlarını (`"UXB_XXX: ..."`, `"UXB_XXX"`, `"E.0300"`) toplar ve tek katalog dosyası `i18n/hata_katalogu.csv` (`kod;sinif;en;tr`) ile karşılaştırır.  Kullanım:   python tools/maintenance/uxb_hata_kodlari.py                 # özet + eksik kodlar (ilk geçtiği yer, örnek metin)   python tools/maintenance/uxb_hata_kodlari.py --json reports/hata_kodlari.json   python tools/maintenance/uxb_hata_kodlari.py --denetle       # eksik kod, boş çeviri ya da yinelenen kayıt varsa çıkış 1 Yalnız standart kütüphane kullanır; derleyiciye dokunmaz.
+
+```text
+parser.add_argument('--json', help='sonucu bu JSON dosyasına yaz')
+parser.add_argument('--denetle', action='store_true', help='eksik/boş/yinelenen varsa çıkış 1')
+parser.add_argument('--katalog', default=str(CATALOG))
+```
+Rutinler: read_catalog, scan_source, main.
+Çağrı/yol başvuruları: tools/maintenance/uxb_hata_kodlari.py.
 
 ### `tools/maintenance/uxb_knowledge_watch.py`
 
@@ -7800,7 +8923,7 @@ Rutinler: Resolve-ExecutablePath, Get-ExecutableTargets, Get-PercentileValue, Co
 Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
 
 ```text
-[Parameter(Mandatory = $true)]
+[Parameter(Mandatory = $true)]
     [string]$Message
 [switch]$SkipGate
 [switch]$SkipPush
@@ -7943,7 +9066,7 @@ Rutinler: Invoke-Step.
 Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
 
 ```text
-[ValidateSet("testdisk", "photorec", "qphotorec", "recuva", "wise")]
+[ValidateSet("testdisk", "photorec", "qphotorec", "recuva", "wise")]
     [string]$Tool = "qphotorec"
 ```
 Rutinler: üst düzey komutlar.
@@ -8007,6 +9130,65 @@ Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
 ```
 Rutinler: üst düzey komutlar.
 Çağrı/yol başvuruları: \fbc.exe, curl.exe, fbc.exe.
+
+### `tools/test_arayuzu/test_uxb_test_arayuzu.py`
+
+Isolated test-centre checks; uses temporary fake compiler, not uXBasic. Run: python tools/test_arayuzu/test_uxb_test_arayuzu.py
+
+```text
+Parametre bildirimi yok; alt araç/ortam değişkeni kullanımı olabilir.
+```
+Rutinler: setUp, tearDown, expect, run_test, test_six_motors, test_no_expected_empty_not_pass, test_explicit_empty_pass, test_rc_without_expectation_fails_positive, test_explicit_negative, test_missing_compiler_not_negative_pass, test_excluded_engine, test_missing_node, test_recursive_distinct, test_same_basename_different_paths, test_cancel_before_start, test_terminate_silent, test_timeout, test_tool_exit_nonzero, test_tool_missing, test_pkg_manifest_discovery, test_pkg_reported, test_pkg_zero, test_native_csv, test_history_diff, test_legacy_report, test_atomic_save_and_stale, test_tools_discovery_and_args, test_cli_unknown_expectation_exit_one, portable_kos.
+Çağrı/yol başvuruları: r.py, run_xtestx_expected_tests.py, run_xtestx_source_tests.py, self.exe, skip.py, spec.loader.exe, sys.exe, tool.py, tools/test_arayuzu/test_uxb_test_arayuzu.py, tools/third_party/skip.py, uxb_test_arayuzu.py, wat2wasm.exe.
+
+### `tools/test_arayuzu/uxb_test_arayuzu(eski).py`
+
+uXBasic test arayüzü (2026-12-17, Claude) — görsel (tkinter) ve komut satırı (VS Code).  Ne yapar   * Test PAKETLERİ: tests/ altındaki koşucu betiklerini (run*.ps1) seçip sırayla koşar,     çıktıyı canlı gösterir, her paketin Toplam/PASS/FAIL özetini tablo yapar.   * MOTOR MATRİSİ: kv biçimindeki bir test klasörünü (<klasor>/*.uxb + <klasor>/expected/)     altı motorda (AST, MIR, x64, AST-x64, JS, WASM) koşar; her program x motor hücresine     GEÇTİ / KALDI / — yazar; bir satıra tıklayınca kaynak, beklenen ve her motorun gerçek     çıktısı alt alta görünür. Sonuç JSON / CSV / HTML olarak kaydedilir.   * TEK PROGRAM: herhangi bir .uxb dosyasını seçilen motorlarda çalıştırıp çıktıları gösterir.  Motor komutları ve beklenti kuralları tests/kv_kapanis/run_kv_kapanis_tests.ps1 ile aynıdır:   expected/<ad>.txt (birebir), <ad>.contains.txt (MOTOR=metin, ALL=metin), <ad>.rc.txt (MOTOR=kod),   <ad>.engines.txt (motor listesi). INFO/WARN ve boş satırlar karşılaştırmadan önce atılır.  Komut satırı (VS Code terminali):   python tools/test_arayuzu/uxb_test_arayuzu.py                       # pencereli arayüz   python tools/test_arayuzu/uxb_test_arayuzu.py derleyiciler          # bin altındaki uxb exe'leri   python tools/test_arayuzu/uxb_test_arayuzu.py paketler              # bilinen koşucu betikleri   python tools/test_arayuzu/uxb_test_arayuzu.py paket kv_kapanis cli_redesign --uxb bin/uxb_claude_a15o.exe   python tools/test_arayuzu/uxb_test_arayuzu.py matris tests/anahtar_kapsam --motorlar MIR,x64,JS,WASM --paralel 6 --html rapor.html   python tools/test_arayuzu/uxb_test_arayuzu.py program ornek.uxb --motorlar AST,MIR,x64 Ortak seçenekler (alt komuttan ÖNCE yazılır): --uxb <exe> (yoksa bin altındaki en yeni uxb_claude_*.exe,   o da yoksa bin/uxb.exe), --runtime <klasor> (UXB_NATIVE_RUNTIME_DIR; yoksa build/runtime/claude_s788 varsa o). Çıkış kodu: hepsi geçtiyse 0, en az bir KALDI varsa 1, kullanım hatası 2.
+
+```text
+ap.add_argument('--uxb', default='', help='derleyici exe (varsayılan: bin altındaki en yeni uxb_claude_*.exe)')
+ap.add_argument('--runtime', default=None, help='UXB_NATIVE_RUNTIME_DIR (varsayılan build/runtime/claude_s788)')
+pk.add_argument('adlar', nargs='+')
+pk.add_argument('--paralel', type=int, default=0, help='kv biçimli paketlerde paralel program sayısı')
+mt.add_argument('klasor')
+mt.add_argument('--motorlar', default=','.join(MOTORLAR))
+mt.add_argument('--paralel', type=int, default=4)
+mt.add_argument('--filtre', default='')
+mt.add_argument('--json', default='')
+mt.add_argument('--csv', default='')
+mt.add_argument('--html', default='')
+mt.add_argument('--sessiz', action='store_true', help='yalnız KALDI satırlarını yaz')
+pr.add_argument('dosya')
+pr.add_argument('--motorlar', default=','.join(MOTORLAR))
+positional: sys.argv[1:]
+```
+Rutinler: derleyiciler, varsayilan_uxb, varsayilan_runtime, node_yolu, wat2wasm_yolu, kos, norm, motor_calistir, harita, beklenti, degerlendir, klasor_programlari, matris_kos, ozet, paketler, paket_kos, kaydet_json, kaydet_csv, kaydet_html, cli, arayuz, tek, geri, tabloyu_doldur, ayrinti, matris_baslat, kaydet, paket_baslat, tek_baslat, isle, is_, is_, is_.
+Çağrı/yol başvuruları: bin/uxb.exe, bin/uxb_claude_a15o.exe, run_kv_kapanis_tests.ps1, s.exe, tests/kv_kapanis/run_kv_kapanis_tests.ps1, tools/test_arayuzu/uxb_test_arayuzu.py, uxb.exe, uxb_test.ps1, wat2wasm.exe.
+
+### `tools/test_arayuzu/uxb_test_arayuzu.py`
+
+uXBasic test arayüzü (2026-12-17, Claude) — görsel (tkinter) ve komut satırı (VS Code).  Ne yapar   * Test PAKETLERİ: tests/ altındaki koşucu betiklerini (run*.ps1) seçip sırayla koşar,     çıktıyı canlı gösterir, her paketin Toplam/PASS/FAIL özetini tablo yapar.   * MOTOR MATRİSİ: kv biçimindeki bir test klasörünü (<klasor>/*.uxb + <klasor>/expected/)     altı motorda (AST, MIR, x64, AST-x64, JS, WASM) koşar; her program x motor hücresine     GEÇTİ / KALDI / — yazar; bir satıra tıklayınca kaynak, beklenen ve her motorun gerçek     çıktısı alt alta görünür. Sonuç JSON / CSV / HTML olarak kaydedilir.   * TEK PROGRAM: herhangi bir .uxb dosyasını seçilen motorlarda çalıştırıp çıktıları gösterir.  Motor komutları ve beklenti kuralları tests/kv_kapanis/run_kv_kapanis_tests.ps1 ile aynıdır:   expected/<ad>.txt (birebir), <ad>.contains.txt (MOTOR=metin, ALL=metin), <ad>.rc.txt (MOTOR=kod),   <ad>.engines.txt (motor listesi). INFO/WARN ve boş satırlar karşılaştırmadan önce atılır.  Komut satırı (VS Code terminali):   python tools/test_arayuzu/uxb_test_arayuzu.py                       # pencereli arayüz   python tools/test_arayuzu/uxb_test_arayuzu.py derleyiciler          # bin altındaki uxb exe'leri   python tools/test_arayuzu/uxb_test_arayuzu.py paketler              # bilinen koşucu betikleri   python tools/test_arayuzu/uxb_test_arayuzu.py paket kv_kapanis cli_redesign --uxb bin/uxb_claude_a15o.exe   python tools/test_arayuzu/uxb_test_arayuzu.py matris tests/anahtar_kapsam --motorlar MIR,x64,JS,WASM --paralel 6 --html rapor.html   python tools/test_arayuzu/uxb_test_arayuzu.py program ornek.uxb --motorlar AST,MIR,x64 Ortak seçenekler (alt komuttan ÖNCE yazılır): --uxb <exe> (yoksa bin altındaki en yeni uxb_claude_*.exe,   o da yoksa bin/uxb.exe), --runtime <klasor> (UXB_NATIVE_RUNTIME_DIR; yoksa build/runtime/claude_s788 varsa o). Çıkış kodu: hepsi geçtiyse 0, en az bir KALDI varsa 1, kullanım hatası 2.
+
+```text
+ap.add_argument('--uxb', default='', help='derleyici exe (varsayılan: bin altındaki en yeni uxb_claude_*.exe)')
+ap.add_argument('--runtime', default=None, help='UXB_NATIVE_RUNTIME_DIR (varsayılan build/runtime/claude_s788)')
+pk.add_argument('adlar', nargs='+')
+pk.add_argument('--paralel', type=int, default=0, help='kv biçimli paketlerde paralel program sayısı')
+mt.add_argument('klasor')
+mt.add_argument('--motorlar', default=','.join(MOTORLAR))
+mt.add_argument('--paralel', type=int, default=4)
+mt.add_argument('--filtre', default='')
+mt.add_argument('--json', default='')
+mt.add_argument('--csv', default='')
+mt.add_argument('--recursive', action='store_true', help='Alt klasörleri de tara (xtestx için)')
+mt.add_argument('--html', default='')
+mt.add_argument('--sessiz', action='store_true', help='yalnız KALDI satırlarını yaz')
+pr.add_argument('dosya')
+pr.add_argument('--motorlar', default=','.join(MOTORLAR))
+positional: sys.argv[1:]
+```
+Rutinler: derleyiciler, varsayilan_uxb, varsayilan_runtime, node_yolu, wat2wasm_yolu, surec_durdur, kos, norm, motor_calistir, harita, beklenti, degerlendir, klasor_programlari, goreli, sha, beklenti_dosyalari, test_kimligi, test_sonucu, matris_kos, ozet, paketler, komut_kos, paket_kos, kaydet_json, kaydet_csv, kaydet_html, kosu_bilgisi, gecmis_dizini, gecmis_kaydet, rapor_oku, karsilastir, araclar, arac_komutu, dosya_kaydet, cli, arayuz, calis, tek, oku, dizin, geri, baslat, bos_mu, derleyici_secili, test_kok, tabloyu_doldur, ayrinti, matris_baslat, kaydet, matris_duzenle, paket_baslat, tek_baslat, ed_izin, ed_kirli, editor_ac, ed_ac_dialog, ed_kaydet, ed_bek_ac, ed_tek, arac_listele, arac_yenile, arac_baslat, gecmis_yenile, rapor_sec, fark_goster, rapor_goster, isle, kapat, worker, is_, is_, is_, is_, geri.
+Çağrı/yol başvuruları: bin/uxb.exe, bin/uxb_claude_a15o.exe, cmd.exe, run_kv_kapanis_tests.ps1, run_xtestx_expected_tests.py, run_xtestx_source_tests.py, s.exe, sys.exe, tests/kv_kapanis/run_kv_kapanis_tests.ps1, tools/test_arayuzu/uxb_test_arayuzu.py, uxb.exe, uxb_test.ps1, wat2wasm.exe.
 
 ### `tools/tests/check_yama6_runtime_dll.py`
 
@@ -8155,6 +9337,20 @@ parser.add_argument('--json-out', default='')
 Rutinler: main, check.
 Çağrı/yol başvuruları: run_uxwasmrt_gate.ps1, runtime_ext/uxwasmrt/build_uxwasmrt.ps1, runtime_ext/uxwasmrt/fetch_wasm_deps.ps1, tests/libraries/uxwasmrt/test_uxwasmrt.py, tests/libraries/uxwasmrt/verify_distribution.py, tools/package_uxwasm_distribution.ps1.
 
+### `tools/uxb_arac_bul.ps1`
+
+Açıklama başlığı yok; aşağıdaki giriş ve alt araçları inceleyin.
+
+```text
+[switch]$PathEkle
+[switch]$Denetle
+[switch]$Derin
+[switch]$DllTopla
+[string]$Cikti = ''
+```
+Rutinler: Test-Bit64, Get-Surum, Find-Alternatif, Find-Arac.
+Çağrı/yol başvuruları: fbc64.exe, gcc.exe, lua.exe, nasm.exe, node.exe, python.exe, swipl.exe, t.exe, tools\uxb_arac_bul.ps1, uxb.exe, wat2wasm.exe.
+
 ### `tools/uxb_local_patch_agent.py`
 
 Local, API-key-free patch agent for Python, FreeBASIC and C sources.  Dry-run is the default.  The model may propose only a unified diff; this tool validates paths, applies through ``git apply`` and keeps timestamped backups.
@@ -8196,7 +9392,7 @@ parser.add_argument('--manifest', type=Path)
 parser.add_argument('--check', action='store_true', help='parse and report without writing generated source')
 parser.add_argument('--version', action='version', version=VERSION)
 ```
-Rutinler: strip_comment, split_names, validate_classes, parse_text, is_string, is_float, backing_name, value_to_string, hash_expr, render_constructor, render_equals, render_hash, render_clone, render_tostring, render_json, render_trait_accessors, render_metadata, render_class, render, manifest, main, reserve.
+Rutinler: strip_comment, split_names, validate_classes, parse_text, is_string, is_float, uxb_string, backing_name, value_to_string, hash_expr, render_constructor, render_equals, render_hash, render_clone, render_tostring, render_json, render_trait_accessors, render_metadata, render_class, render, manifest, main, visit_json, reserve.
 Çağrı/yol başvuruları: yok.
 
 ### `tools/uxotcc_final_release/bootstrap/scripts/bootstrap_windows.ps1`
