@@ -5,6 +5,36 @@ Tam belge: `C:\Users\mete\Downloads\BasicOyunSource\UXBc_Clean\UXBc\uxb\ai_koord
 - Ortak dosya gerekirse: önce `ai_koordinasyon\CLAIM_<ajan>_<tarih>_<konu>.md`, sonra değişiklik. Aday adları `codex_*` / `claude_*`.
 # uXBasic çalışma durumu
 
+## 2026-12-31 — S-879 BIGF/BIGD/BALL dört motor kapanışı (YAPILDI)
+
+Claude’un S-878/F80-F128 çalışmasıyla çakışmadan, Codex alanındaki JS emitter,
+JS runtime ve WASM değer runtime’ında `BIGF(n)`, `BIGD(n)`, `BALL(n)` duyarlık
+ekleri korundu. Ayrı aday `build/compilers/codex_s879_20261231/` ile BIGF ve
+BIGD/BALL testleri MIR/JS/WASM’da geçti; Claude’un `a24w` + `claude_s317`
+runtime’ı ile x64 pozitifleri geçti. `s879_bigd_divzero` ve
+`s879_ball_divzero` negatifleri MIR/x64/JS/WASM’da ayrı ayrı 4/4 PASS;
+`s854_bigf_div_zero` dört motorda 4/4 PASS. Claude testleri ve `kv_kapanis`
+değiştirilmedi; S-879 YAPILDI.
+
+## 2026-12-31 — S-215 I32 sarma (YAPILDI)
+
+`s215_i32_wrap` ve `s215_i32_wrap_negative` Codex adayında MIR/JS/WASM’da
+6/6 PASS; Claude `a24w` + `claude_s317` runtime ile x64’da 2/2 PASS. Olumlu
+I32 iki tümleyen sarma, olumsuz tür kapısı ve rc=1 doğrulandı.
+
+## 2026-12-31 — S-245 I64/U64 JS kesinliği (YAPILDI)
+
+`s245_i64_u64_exact` ve `s245_i64_u64_negative` Codex adayında MIR/JS/WASM’da
+6/6 PASS; Claude `a24w` + `claude_s317` runtime ile x64’da 2/2 PASS. 64-bit
+değerlerin kesin metin taşıyıcısı ve yanlış STRING atamasının ortak ret kapısı
+doğrulandı.
+
+## 2026-12-31 — S-249 sınıf alanı DICT (YAPILDI)
+
+`s249_class_dict_js` ve `s249_class_dict_negative` Codex adayında MIR/JS/WASM’da
+6/6 PASS; Claude `a24w` + `claude_s317` runtime ile x64’da 2/2 PASS. Sınıf
+alanı DICT çoklu anahtar koruması ve eksik anahtar hata kapısı doğrulandı.
+
 ## 2026-12-16 — R2-A6 ISTYPE OPTION/RESULT (DOĞRULANDI)
 
 `ISTYPE(value, OPTION)` ve `ISTYPE(outcome, RESULT)` artık erken tip çıkarımında

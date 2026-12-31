@@ -104,3 +104,13 @@ Bir grup çalışılırken bulunan HER hata aynı anda düzeltilir; ayrıca:
 - Yeni bulgu S-878 (grubun ilk işi): F80 dört motorda sessizce F64, F128 hiçbir motorda bağlı değil; S-424 kapanışı duyarlığı sınamamıştı. S-387 ve S-495 buna bağlı. Öneri ve iş bölümü: `ai_koordinasyon/CLAUDE_TO_CODEX_20261231_S878_F80_F128.md`.
 - Codex'in: S-365, S-352 (RATIONAL).
 - Açık: S-079 kalanları (S-091, S-092).
+
+### İlerleme — G11 (FFI, bellek, işaretçi), Claude, 2026-12-31 (aday a24x, çalışma zamanı claude_s317)
+- YAPILDI: S-273 (F64 yuvasına tamsayı), S-380 (mutlak DLL yolu), S-330 (`@x`, bileşik bit atama, AND=/INC adım retleri), S-316 (STRPTR geri yazım), S-355 (`DECLARE ... LIB`).
+- KISMEN: S-317 (x64 NATIVE adres denetimi; kayıklıklı DLL adresi açık), S-491 (aynı adres aynı tutamaç, tutamaca POKE reddi; sağlayıcı işlemi açık), S-391 (`ADDR` var; `PTR TO T` açık), S-076, S-056.
+- KARAR: S-113 (`PTR TO T` eleman adımlı aritmetik).
+- AÇIK: S-546 (MIR kayıt dizisine bayt tamponu; plan kayıtta), S-358 (CODEPTR yorumlayıcı/JS/WASM), S-272 (IMPORT(C/CPP/ASM) derleme), S-315, S-357, S-094.
+
+### G10 güncellemesi — 2026-12-31 — S-854/S-865/S-879 kapanışı
+- S-854 ve S-865 dört motor kabul kanıtıyla tamamlandı.
+- S-879 BIGF/BIGD/BALL duyarlık ekleri, x64 eşliği ve dört motor negatif kapılarıyla YAPILDI. Ayrıntı: `ai_koordinasyon/CLAIM_CODEX_20261231_S879_JS_WASM_PRECISION.md`.

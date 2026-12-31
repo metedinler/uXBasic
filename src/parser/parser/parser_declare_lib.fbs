@@ -171,4 +171,185 @@ Function ParserLowerDeclareLibCalls(ByRef ps As ParseState) As Integer
     Return 1
 End Function
 
+' S-391 (2026-12-31): ADDR(base, index, scale, offset) = base + index * scale + offset, the general
+' effective-address helper of the PTR design. Rewritten into ordinary BINARY nodes after parsing, so
+' every engine computes it with the PTR arithmetic it already has (PTR + integer -> PTR, byte based).
+' A program that defines its own ADDR routine keeps it.
+Private Function ParserAddrNewBinary(ByRef ps As ParseState, ByVal anchor As Integer, ByRef opText As String, ByVal leftIdx As Integer, ByVal rightIdx As Integer) As Integer
+    Dim n As Integer = ASTNewNode(ps.ast, "BINARY", "", opText, ps.ast.nodes(anchor).lineNo, ps.ast.nodes(anchor).colNo, ps.ast.nodes(anchor).sourceFile)
+    ps.ast.nodes(n).left = leftIdx
+    ps.ast.nodes(n).right = rightIdx
+    ps.ast.nodes(leftIdx).nextSibling = AST_NULL
+    ps.ast.nodes(rightIdx).nextSibling = AST_NULL
+    Return n
+End Function
+
+Function ParserLowerAddrCalls(ByRef ps As ParseState) As Integer
+    Dim i As Integer
+    Dim nodeTotal As Integer = ps.ast.count
+    For i = 0 To nodeTotal - 1
+        Dim k As String = UCase(ps.ast.nodes(i).kind)
+        If (k = "FUNCTION_STMT" Or k = "SUB_STMT" Or k = "DECLARE_FUNCTION_STMT" Or k = "DECLARE_SUB_STMT") AndAlso UCase(Trim(ps.ast.nodes(i).value)) = "ADDR" Then Return 1
+    Next i
+    For i = 0 To nodeTotal - 1
+        If UCase(ps.ast.nodes(i).kind) <> "CALL_EXPR" Then Continue For
+        If UCase(Trim(ps.ast.nodes(i).value)) <> "ADDR" Then Continue For
+        Dim args(0 To 3) As Integer
+        Dim argCount As Integer = 0
+        Dim a As Integer = ps.ast.nodes(i).firstChild
+        Do While a <> AST_NULL
+            If argCount < 4 Then args(argCount) = a
+            argCount += 1
+            a = ps.ast.nodes(a).nextSibling
+        Loop
+        If argCount <> 4 Then
+            ps.lastError = "UXB_ADDR_ARGC: ADDR takes (base, index, scale, offset) and gives base + index * scale + offset; got " & LTrim(Str(argCount)) & " argument(s) [" & LTrim(Str(ps.ast.nodes(i).lineNo)) & ":" & LTrim(Str(ps.ast.nodes(i).colNo)) & "]"
+            Return 0
+        End If
+        Dim scaled As Integer = ParserAddrNewBinary(ps, i, "*", args(1), args(2))
+        Dim based As Integer = ParserAddrNewBinary(ps, i, "+", args(0), scaled)
+        ps.ast.nodes(args(3)).nextSibling = AST_NULL
+        ps.ast.nodes(i).kind = "BINARY"
+        ps.ast.nodes(i).value = ""
+        ps.ast.nodes(i).op = "+"
+        ps.ast.nodes(i).firstChild = AST_NULL
+        ps.ast.nodes(i).left = based
+        ps.ast.nodes(i).right = args(3)
+    Next i
+    Return 1
+End Function
+
+' S-113 (Mete, 2026-12-31): `PTR TO T` steps by the size of T -- `p + 1` moves SIZEOF(T) bytes and
+' `p - q` of two `PTR TO T` counts elements. Raw PTR stays byte based. Rewritten after parsing into
+' ordinary byte arithmetic (`p + n * SIZEOF(T)`, `(p - q) \ SIZEOF(T)`), so every engine runs the PTR
+' arithmetic it already has. Names resolve per routine first, then at module level; a plain local
+' declaration shadows a module-level typed pointer.
+Type ParserTypedPtrDecl
+    scopeNode As Integer
+    nameKey As String
+    elemType As String
+End Type
+
+Private Sub ParserTypedPtrCollect(ByRef ps As ParseState, ByVal n As Integer, ByVal scopeNode As Integer, decls() As ParserTypedPtrDecl, ByRef declCount As Integer)
+    Do While n <> AST_NULL
+        Dim k As String = UCase(ps.ast.nodes(n).kind)
+        Dim childScope As Integer = scopeNode
+        If Left(k, 8) <> "DECLARE_" AndAlso (InStr(k, "FUNCTION") > 0 Or InStr(k, "SUB_") > 0 Or InStr(k, "METHOD") > 0 Or InStr(k, "CONSTRUCTOR") > 0 Or InStr(k, "PROPERTY") > 0 Or InStr(k, "OPERATOR") > 0) Then childScope = n
+        If k = "DIM_DECL" Or k = "PARAM_DECL" Then
+            Dim t As String = ""
+            Dim ch As Integer = ps.ast.nodes(n).firstChild
+            Do While ch <> AST_NULL
+                If UCase(ps.ast.nodes(ch).kind) = "TYPE_REF" Then t = UCase(Trim(ps.ast.nodes(ch).value)): Exit Do
+                ch = ps.ast.nodes(ch).nextSibling
+            Loop
+            Dim elem As String = ""
+            If Left(t, 7) = "PTR TO " Then elem = Trim(Mid(t, 8))
+            ReDim Preserve decls(declCount)
+            decls(declCount).scopeNode = scopeNode
+            decls(declCount).nameKey = UCase(Trim(ps.ast.nodes(n).value))
+            decls(declCount).elemType = elem
+            declCount += 1
+        End If
+        If ps.ast.nodes(n).firstChild <> AST_NULL Then ParserTypedPtrCollect ps, ps.ast.nodes(n).firstChild, childScope, decls(), declCount
+        If ps.ast.nodes(n).left <> AST_NULL Then ParserTypedPtrCollect ps, ps.ast.nodes(n).left, childScope, decls(), declCount
+        If ps.ast.nodes(n).right <> AST_NULL Then ParserTypedPtrCollect ps, ps.ast.nodes(n).right, childScope, decls(), declCount
+        n = ps.ast.nodes(n).nextSibling
+    Loop
+End Sub
+
+Private Function ParserTypedPtrLookup(ByRef nameKey As String, ByVal scopeNode As Integer, decls() As ParserTypedPtrDecl, ByVal declCount As Integer) As String
+    Dim d As Integer
+    For d = 0 To declCount - 1
+        If decls(d).scopeNode = scopeNode AndAlso decls(d).nameKey = nameKey Then Return decls(d).elemType
+    Next d
+    If scopeNode <> AST_NULL Then
+        For d = 0 To declCount - 1
+            If decls(d).scopeNode = AST_NULL AndAlso decls(d).nameKey = nameKey Then Return decls(d).elemType
+        Next d
+    End If
+    Return ""
+End Function
+
+' Element type of a typed-pointer expression: a typed pointer name, or (typed pointer +/- integer).
+Private Function ParserTypedPtrOf(ByRef ps As ParseState, ByVal n As Integer, ByVal scopeNode As Integer, decls() As ParserTypedPtrDecl, ByVal declCount As Integer) As String
+    If n = AST_NULL Then Return ""
+    Dim k As String = UCase(ps.ast.nodes(n).kind)
+    If k = "IDENT" Then Return ParserTypedPtrLookup(UCase(Trim(ps.ast.nodes(n).value)), scopeNode, decls(), declCount)
+    If k = "PAREN_EXPR" Or k = "GROUP" Then Return ParserTypedPtrOf(ps, ps.ast.nodes(n).firstChild, scopeNode, decls(), declCount)
+    If k = "BINARY" Then
+        Dim o As String = ps.ast.nodes(n).op
+        Dim lt As String = ParserTypedPtrOf(ps, ps.ast.nodes(n).left, scopeNode, decls(), declCount)
+        Dim rt As String = ParserTypedPtrOf(ps, ps.ast.nodes(n).right, scopeNode, decls(), declCount)
+        If o = "+" AndAlso lt <> "" AndAlso rt = "" Then Return lt
+        If o = "+" AndAlso rt <> "" AndAlso lt = "" Then Return rt
+        If o = "-" AndAlso lt <> "" AndAlso rt = "" Then Return lt
+    End If
+    Return ""
+End Function
+
+Private Function ParserTypedPtrSizeNode(ByRef ps As ParseState, ByVal anchor As Integer, ByRef elemType As String) As Integer
+    Dim s As Integer = ASTNewNode(ps.ast, "CALL_EXPR", "SIZEOF", "", ps.ast.nodes(anchor).lineNo, ps.ast.nodes(anchor).colNo, ps.ast.nodes(anchor).sourceFile)
+    Dim argKind As String = "IDENT"
+    Select Case elemType
+    Case "I8", "U8", "I16", "U16", "I32", "U32", "I64", "U64", "F32", "F64", "F80", "F128", "PTR", "BOOLEAN", "STRING"
+        argKind = "KEYWORD_REF"
+    End Select
+    Dim a As Integer = ASTNewNode(ps.ast, argKind, elemType, "", ps.ast.nodes(anchor).lineNo, ps.ast.nodes(anchor).colNo, ps.ast.nodes(anchor).sourceFile)
+    ps.ast.nodes(a).parent = s
+    ps.ast.nodes(s).firstChild = a
+    Return s
+End Function
+
+Private Function ParserTypedPtrRewrite(ByRef ps As ParseState, ByVal n As Integer, ByVal scopeNode As Integer, decls() As ParserTypedPtrDecl, ByVal declCount As Integer) As Integer
+    Do While n <> AST_NULL
+        Dim k As String = UCase(ps.ast.nodes(n).kind)
+        Dim childScope As Integer = scopeNode
+        If Left(k, 8) <> "DECLARE_" AndAlso (InStr(k, "FUNCTION") > 0 Or InStr(k, "SUB_") > 0 Or InStr(k, "METHOD") > 0 Or InStr(k, "CONSTRUCTOR") > 0 Or InStr(k, "PROPERTY") > 0 Or InStr(k, "OPERATOR") > 0) Then childScope = n
+        If ps.ast.nodes(n).firstChild <> AST_NULL Then If ParserTypedPtrRewrite(ps, ps.ast.nodes(n).firstChild, childScope, decls(), declCount) = 0 Then Return 0
+        If ps.ast.nodes(n).left <> AST_NULL Then If ParserTypedPtrRewrite(ps, ps.ast.nodes(n).left, childScope, decls(), declCount) = 0 Then Return 0
+        If ps.ast.nodes(n).right <> AST_NULL Then If ParserTypedPtrRewrite(ps, ps.ast.nodes(n).right, childScope, decls(), declCount) = 0 Then Return 0
+        If k = "BINARY" AndAlso (ps.ast.nodes(n).op = "+" Or ps.ast.nodes(n).op = "-") Then
+            Dim l As Integer = ps.ast.nodes(n).left
+            Dim r As Integer = ps.ast.nodes(n).right
+            Dim lt As String = ParserTypedPtrOf(ps, l, childScope, decls(), declCount)
+            Dim rt As String = ParserTypedPtrOf(ps, r, childScope, decls(), declCount)
+            If lt <> "" AndAlso rt <> "" Then
+                If ps.ast.nodes(n).op = "+" Then
+                    ps.lastError = "UXB_TYPED_PTR_ARITH: two pointers cannot be added [" & LTrim(Str(ps.ast.nodes(n).lineNo)) & ":" & LTrim(Str(ps.ast.nodes(n).colNo)) & "]"
+                    Return 0
+                End If
+                If lt <> rt Then
+                    ps.lastError = "UXB_TYPED_PTR_ARITH: PTR TO " & lt & " - PTR TO " & rt & " has no element count; subtract pointers of one element type [" & LTrim(Str(ps.ast.nodes(n).lineNo)) & ":" & LTrim(Str(ps.ast.nodes(n).colNo)) & "]"
+                    Return 0
+                End If
+                ' (p - q) \ SIZEOF(T): the old node becomes the division, a copy keeps the byte difference.
+                Dim diff As Integer = ParserAddrNewBinary(ps, n, "-", l, r)
+                ps.ast.nodes(n).op = "\"
+                ps.ast.nodes(n).left = diff
+                ps.ast.nodes(n).right = ParserTypedPtrSizeNode(ps, n, lt)
+            ElseIf lt <> "" Then
+                ps.ast.nodes(n).right = ParserAddrNewBinary(ps, n, "*", r, ParserTypedPtrSizeNode(ps, n, lt))
+            ElseIf rt <> "" AndAlso ps.ast.nodes(n).op = "+" Then
+                ps.ast.nodes(n).left = ParserAddrNewBinary(ps, n, "*", l, ParserTypedPtrSizeNode(ps, n, rt))
+            End If
+        End If
+        n = ps.ast.nodes(n).nextSibling
+    Loop
+    Return 1
+End Function
+
+Function ParserLowerTypedPtrArith(ByRef ps As ParseState) As Integer
+    Dim decls() As ParserTypedPtrDecl
+    Dim declCount As Integer = 0
+    If ps.ast.count = 0 Then Return 1
+    ParserTypedPtrCollect ps, 0, AST_NULL, decls(), declCount
+    Dim d As Integer
+    Dim anyTyped As Integer = 0
+    For d = 0 To declCount - 1
+        If decls(d).elemType <> "" Then anyTyped = 1: Exit For
+    Next d
+    If anyTyped = 0 Then Return 1
+    Return ParserTypedPtrRewrite(ps, 0, AST_NULL, decls(), declCount)
+End Function
+
 #endif
